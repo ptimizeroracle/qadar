@@ -420,6 +420,65 @@ export function verifySignedKeySet(signedKeySet, authorityPubkeyHex, nowEpoch) {
 /** Rule id of the denial returned by sync `verify()` when an async external store is set. */
 export const ASYNC_NONCE_STORE_RULE_ID = "async_nonce_store_requires_async_verify";
 
+/** Valid guard rollout modes: `"enforce"` blocks denials, `"audit"` only records them. */
+export const GUARD_MODES = Object.freeze(["enforce", "audit"]);
+
+/**
+ * Validate a guard `mode`, throwing `TypeError` unless it is `"enforce"` or `"audit"`.
+ *
+ * @param {unknown} mode
+ * @returns {"enforce" | "audit"}
+ */
+export function validateGuardMode(mode) {
+  if (mode !== "enforce" && mode !== "audit") {
+    let shown;
+    try {
+      shown = typeof mode === "string" ? JSON.stringify(mode) : String(mode);
+    } catch {
+      shown = typeof mode;
+    }
+    throw new TypeError(`mode must be "enforce" or "audit", got ${shown}`);
+  }
+  return mode;
+}
+
+/**
+ * Validate an optional audit-violation callback (`function`, `null` or `undefined`).
+ *
+ * @param {unknown} callback
+ * @returns {Function | null}
+ */
+export function validateAuditCallback(callback) {
+  if (callback === null || callback === undefined) {
+    return null;
+  }
+  if (typeof callback !== "function") {
+    throw new TypeError("onAuditViolation must be a function or null");
+  }
+  return callback;
+}
+
+/**
+ * Invoke an audit-violation callback without ever letting it break the
+ * fail-safe flow: synchronous throws and rejected Promises are swallowed.
+ *
+ * @param {Function | null} callback
+ * @param {Record<string, unknown>} outcome
+ */
+export function invokeAuditCallback(callback, outcome) {
+  if (typeof callback !== "function") {
+    return;
+  }
+  try {
+    const result = callback(outcome);
+    if (result !== null && typeof result === "object" && typeof result.then === "function") {
+      result.then(undefined, () => {});
+    }
+  } catch {
+    // Contained: an audit callback never changes the verdict or blocks the call.
+  }
+}
+
 const NONCE_STORE_SHAPE_ERROR =
   "nonceStore must provide claimBatch(entries, nowEpoch) (external async store) or " +
   "contains(issuer, nonce, nowEpoch) and recordBatch(entries, nowEpoch) (synchronous store)";
@@ -554,6 +613,8 @@ export class QadarWasmGuard {
    *     claimBatch: (entries: Array<[string, string, number]>, nowEpoch: number) => { ok: boolean, conflict?: [string, string] | null } | Promise<{ ok: boolean, conflict?: [string, string] | null }>,
    *     contains?: (issuer: string, nonce: string, nowEpoch: number) => boolean | Promise<boolean>,
    *   } | null,
+   *   mode?: "enforce" | "audit",
+   *   onAuditViolation?: ((outcome: Record<string, unknown>) => unknown) | null,
    * }} options
    */
   constructor({
@@ -566,7 +627,11 @@ export class QadarWasmGuard {
     revokedKids = [],
     oidcPolicies = {},
     jwksSnapshots = {},
+    mode = "enforce",
+    onAuditViolation = null,
   } = {}) {
+    const guardMode = validateGuardMode(mode);
+    const auditCallback = validateAuditCallback(onAuditViolation);
     if (!isPlainObject(trustedIssuers)) {
       throw new TypeError("trustedIssuers must be a plain object mapping issuerId -> pubkeyHex");
     }
@@ -625,6 +690,10 @@ export class QadarWasmGuard {
     this.jwksSnapshots = structuredClone(jwksSnapshots);
     /** @type {Map<string, number>} */
     this._lastKeySetSeq = new Map();
+    /** @type {"enforce" | "audit"} */
+    this._mode = guardMode;
+    /** @type {Function | null} */
+    this._onAuditViolation = auditCallback;
     /** @type {Map<string, [string, string, number]>} */
     this._consumedNonces = new Map();
     /** External async store (`claimBatch`), or null for the synchronous modes. */
@@ -650,6 +719,14 @@ export class QadarWasmGuard {
         return { ok: true, conflict: null };
       },
     };
+  }
+
+  /**
+   * Guard rollout mode: `"enforce"` (default) or `"audit"` (shadow mode).
+   * @returns {"enforce" | "audit"}
+   */
+  get mode() {
+    return this._mode;
   }
 
   /**
@@ -730,8 +807,39 @@ export class QadarWasmGuard {
    *   expectedAud?: string,
    *   maxTtlSecs?: number | bigint | null,
    * }} params
+   * @returns {Record<string, unknown> & { allowed: boolean, mode: "enforce" | "audit", wouldBlock: boolean }}
+   *   Every outcome carries `mode` and `wouldBlock` (`allowed !== true`);
+   *   `allowed` stays truthful in audit mode. In audit mode a denied outcome
+   *   is also passed to `onAuditViolation` (a throwing callback is contained).
    */
   verify(params) {
+    return this._finalizeOutcome(this._verifyRaw(params));
+  }
+
+  /**
+   * Stamp `mode` / `wouldBlock` on an outcome and, in audit mode, report a
+   * denial to `onAuditViolation` (with a copy, so the callback cannot alter
+   * the verdict returned to the caller).
+   */
+  _finalizeOutcome(outcome) {
+    const allowed = outcome.allowed === true;
+    outcome.allowed = allowed;
+    outcome.mode = this._mode;
+    outcome.wouldBlock = !allowed;
+    if (this._mode === "audit" && !allowed && this._onAuditViolation !== null) {
+      let snapshot;
+      try {
+        snapshot = structuredClone(outcome);
+      } catch {
+        snapshot = { ...outcome };
+      }
+      invokeAuditCallback(this._onAuditViolation, snapshot);
+    }
+    return outcome;
+  }
+
+  /** `verify()` without the `mode` / `wouldBlock` stamp or the audit callback. */
+  _verifyRaw(params) {
     if (this._externalNonceStore !== null) {
       return failClosedOutcome(
         ASYNC_NONCE_STORE_RULE_ID,
@@ -781,12 +889,17 @@ export class QadarWasmGuard {
    * @returns {Promise<ReturnType<QadarWasmGuard["verify"]>>}
    */
   async verifyAndClaimAsync(params) {
+    return this._finalizeOutcome(await this._verifyAndClaimRaw(params));
+  }
+
+  /** `verifyAndClaimAsync()` without the `mode` / `wouldBlock` stamp or the audit callback. */
+  async _verifyAndClaimRaw(params) {
     const store = this._externalNonceStore;
     const entityKeyHint = isPlainObject(params) ? params.entityKey : undefined;
     const eventIdHint = isPlainObject(params) ? params.eventId : undefined;
     if (store === null) {
       try {
-        return this.verify(params);
+        return this._verifyRaw(params);
       } catch (err) {
         return failClosedOutcome("verify_error", errorMessage(err), entityKeyHint, eventIdHint);
       }

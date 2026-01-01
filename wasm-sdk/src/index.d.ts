@@ -115,6 +115,56 @@ export interface VerifyOutcome {
   accepted_attestation_count: number;
 }
 
+/** Guard rollout mode: `"enforce"` blocks denied actions, `"audit"` only records them. */
+export type GuardMode = "enforce" | "audit";
+
+/**
+ * Outcome returned by `QadarWasmGuard.verify()` / `verifyAndClaimAsync()`.
+ * `allowed` stays truthful in audit mode; `wouldBlock` is `allowed !== true`.
+ */
+export interface GuardVerifyOutcome extends VerifyOutcome {
+  mode: GuardMode;
+  wouldBlock: boolean;
+}
+
+/** Callback invoked with a denied outcome in audit mode. Throws are contained. */
+export type AuditViolationCallback = (outcome: GuardVerifyOutcome) => unknown;
+
+/** Denied call reported by `createMcpHandler({ mode: "audit" })`. */
+export interface McpAuditViolation extends GuardVerifyOutcome {
+  allowed: false;
+  mode: "audit";
+  wouldBlock: true;
+  missing_proof: boolean;
+  tool: string;
+  entity_key: string;
+  state_hash: string;
+}
+
+/** Audit-mode fields added to `createMcpHandler` tool results. */
+export interface McpAuditFields {
+  audit_mode: true;
+  would_block: boolean;
+  allowed: boolean;
+  missing_proof: boolean;
+  violations: RuleViolation[];
+  rejected_attestations: RejectedAttestation[];
+}
+
+/** Valid `GuardMode` values. */
+export const GUARD_MODES: readonly GuardMode[];
+/** Return `mode` when it is a valid `GuardMode`; throw `TypeError` otherwise. */
+export function validateGuardMode(mode: unknown): GuardMode;
+/** Return `callback` (a function) or `null`; throw `TypeError` for anything else. */
+export function validateAuditCallback<T extends (...args: never[]) => unknown>(
+  callback: T | null | undefined,
+): T | null;
+/** Call `callback(outcome)`, swallowing throws and rejected Promises. */
+export function invokeAuditCallback<T>(
+  callback: ((outcome: T) => unknown) | null | undefined,
+  outcome: T,
+): void;
+
 export interface VerifyStatus {
   valid: boolean;
   error: string | null;
@@ -171,6 +221,10 @@ export interface QadarWasmGuardOptions {
   revokedKids?: string[];
   oidcPolicies?: Record<string, GithubOidcPolicy>;
   jwksSnapshots?: Record<string, JwksSnapshot>;
+  /** Default `"enforce"`. Any other value than `"enforce"` / `"audit"` throws `TypeError`. */
+  mode?: GuardMode;
+  /** Called once per denied outcome in audit mode; throws are contained. */
+  onAuditViolation?: AuditViolationCallback | null;
 }
 
 export interface VerifyParams {
@@ -244,6 +298,8 @@ export class QadarWasmGuard {
   readonly consumedNonces: Array<[string, string]>;
   /** True when an `ExternalNonceStore` (`claimBatch`) is configured. */
   readonly hasExternalNonceStore: boolean;
+  /** Guard rollout mode set at construction. */
+  readonly mode: GuardMode;
   constructor(options?: QadarWasmGuardOptions);
   applySignedKeySet(
     signedKeySet: SignedKeySet,
@@ -255,15 +311,15 @@ export class QadarWasmGuard {
    * With an `ExternalNonceStore` it always denies (rule id
    * `async_nonce_store_requires_async_verify`); use `verifyAndClaimAsync`.
    */
-  verify(params: VerifyParams): VerifyOutcome;
+  verify(params: VerifyParams): GuardVerifyOutcome;
   /**
    * Verify in WASM, then atomically claim all admitted nonces with one awaited
    * `ExternalNonceStore.claimBatch` call. Without an external store it resolves
    * to the same outcome as `verify`. Never rejects.
    */
-  verifyAndClaimAsync(params: VerifyParams): Promise<VerifyOutcome>;
+  verifyAndClaimAsync(params: VerifyParams): Promise<GuardVerifyOutcome>;
   /** Alias of `verifyAndClaimAsync`. */
-  verifyAsync(params: VerifyParams): Promise<VerifyOutcome>;
+  verifyAsync(params: VerifyParams): Promise<GuardVerifyOutcome>;
 }
 
 export type FieldResolver =
@@ -339,7 +395,7 @@ export interface JsonRpcErrorResponse {
 
 export type JsonRpcResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
 
-export interface McpHandlerConfig {
+export interface CreateMcpHandlerOptions {
   trustedIssuers: Record<string, string>;
   nowEpoch?: number | null;
   rules?: Array<Record<string, unknown>>;
@@ -350,7 +406,18 @@ export interface McpHandlerConfig {
   revokedKids?: string[];
   oidcPolicies?: Record<string, GithubOidcPolicy>;
   jwksSnapshots?: Record<string, JwksSnapshot>;
+  /**
+   * Default `"enforce"` (`-32001` on a missing proof or denial). `"audit"`
+   * runs the tool anyway and adds `McpAuditFields` to `structuredContent`.
+   * Any other value throws `TypeError`.
+   */
+  mode?: GuardMode;
+  /** Called once per denied tool call in audit mode; throws are contained. */
+  onAuditViolation?: ((violation: McpAuditViolation) => unknown) | null;
 }
+
+/** Alias of `CreateMcpHandlerOptions` kept for backward compatibility. */
+export type McpHandlerConfig = CreateMcpHandlerOptions;
 
 export type McpMessageHandler = (
   msg: unknown,

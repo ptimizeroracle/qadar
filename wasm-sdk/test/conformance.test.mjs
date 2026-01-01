@@ -1923,3 +1923,326 @@ test("Test 17: stdio MCP receiver writes pipelined responses in request order", 
   }
   assert.equal(stderrOutput, "");
 });
+
+// ============================================================================
+// Tests 18-24: Shadow / audit-only rollout mode (issue #45)
+// ============================================================================
+function auditToolResult(res) {
+  assert.equal(res.error, undefined, `expected a tool result, got ${JSON.stringify(res)}`);
+  assert.equal(res.result.isError, false);
+  const content = res.result.structuredContent;
+  assert.deepEqual(JSON.parse(res.result.content[0].text), content);
+  assert.equal(content.deployed, true);
+  assert.equal(content.audit_mode, true);
+  return content;
+}
+
+test("Test 18: QadarWasmGuard mode validation, default enforce, and read-only mode", () => {
+  const issuers = makeHaIssuers();
+  const make = (extra) =>
+    new QadarWasmGuard({ trustedIssuers: issuers.trustedIssuers, rules: [DEPLOY_PROD_RULE], ...extra });
+
+  for (const bad of ["", "Audit", "ENFORCE", "shadow", null, 1, true, {}, ["audit"]]) {
+    assert.throws(() => make({ mode: bad }), TypeError, `mode ${String(bad)} must throw`);
+  }
+  for (const bad of ["callback", 1, {}, true]) {
+    assert.throws(() => make({ onAuditViolation: bad }), TypeError);
+  }
+  const guard = make({});
+  assert.equal(guard.mode, "enforce");
+  assert.equal(make({ mode: "audit" }).mode, "audit");
+  assert.equal(make({ mode: "audit", onAuditViolation: null }).mode, "audit");
+  assert.throws(() => {
+    guard.mode = "audit";
+  }, TypeError);
+  assert.equal(guard.mode, "enforce");
+});
+
+test("Test 19: audit verify() returns truthful denials with mode/wouldBlock and fires onAuditViolation", () => {
+  const issuers = makeHaIssuers();
+  const seen = [];
+  const audit = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    mode: "audit",
+    onAuditViolation: (outcome) => seen.push(outcome),
+  });
+
+  const onlyCi = makeHaBundle(issuers, { ciNonce: "a19-ci", humanNonce: "a19-hu" });
+  onlyCi.attestations.pop();
+  const denied = audit.verify(haVerifyParams(onlyCi));
+  assert.equal(denied.allowed, false);
+  assert.equal(denied.mode, "audit");
+  assert.equal(denied.wouldBlock, true);
+  assert.ok(denied.violations.some((v) => v.rule_id === "proof_carrying_deploy"));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].allowed, false);
+  assert.equal(seen[0].wouldBlock, true);
+  assert.equal(seen[0].mode, "audit");
+  assert.equal(audit.consumedNonces.length, 0, "denied calls burn no nonce");
+
+  // Fail-closed outcomes are stamped too and reported once each.
+  const corrupt = audit.verify(haVerifyParams("!!!corrupt-header!!!"));
+  assert.deepEqual([corrupt.allowed, corrupt.mode, corrupt.wouldBlock], [false, "audit", true]);
+  assert.equal(corrupt.violations[0].rule_id, "proof_parse_error");
+  const badEpoch = audit.verify({ ...haVerifyParams(null), nowEpoch: -1 });
+  assert.deepEqual([badEpoch.allowed, badEpoch.wouldBlock], [false, true]);
+  assert.equal(seen.length, 3);
+
+  const bundle = makeHaBundle(issuers, { ciNonce: "a19-ok-ci", humanNonce: "a19-ok-hu" });
+  const ok = audit.verify(haVerifyParams(bundle));
+  assert.deepEqual([ok.allowed, ok.mode, ok.wouldBlock], [true, "audit", false]);
+  assert.equal(audit.consumedNonces.length, 2, "allowed calls consume nonces in audit mode");
+  assert.equal(seen.length, 3);
+
+  const replay = audit.verify(haVerifyParams(bundle));
+  assert.deepEqual([replay.allowed, replay.wouldBlock], [false, true]);
+  assert.equal(seen.length, 4);
+
+  // Enforce mode: same verdicts, stamped "enforce", callback never fired.
+  const enforceSeen = [];
+  const enforce = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    onAuditViolation: (outcome) => enforceSeen.push(outcome),
+  });
+  const enforceDenied = enforce.verify(haVerifyParams(onlyCi));
+  assert.deepEqual(
+    [enforceDenied.allowed, enforceDenied.mode, enforceDenied.wouldBlock],
+    [false, "enforce", true],
+  );
+  const enforceOk = enforce.verify(haVerifyParams(makeHaBundle(issuers, { ciNonce: "e19-ci", humanNonce: "e19-hu" })));
+  assert.deepEqual([enforceOk.allowed, enforceOk.mode, enforceOk.wouldBlock], [true, "enforce", false]);
+  assert.equal(enforceSeen.length, 0);
+});
+
+test("Test 20: audit verifyAndClaimAsync with an external store stamps every outcome and claims only allowed", async () => {
+  const issuers = makeHaIssuers();
+  const store = createSharedAsyncNonceStore();
+  const seen = [];
+  const guard = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    nonceStore: store,
+    mode: "audit",
+    onAuditViolation: (outcome) => seen.push(outcome),
+  });
+
+  const tampered = makeHaBundle(issuers, { ciNonce: "a20-t-ci", humanNonce: "a20-t-hu" });
+  tampered.attestations[0].signature_hex = "00".repeat(64);
+  const badSig = await guard.verifyAndClaimAsync(haVerifyParams(tampered));
+  assert.deepEqual([badSig.allowed, badSig.mode, badSig.wouldBlock], [false, "audit", true]);
+  assert.equal(badSig.rejected_attestations[0].reason, "invalid_signature");
+  assert.equal(store.calls.claimBatch.length, 0, "denied bundles never reach claimBatch");
+
+  const missing = await guard.verifyAsync(haVerifyParams(null));
+  assert.deepEqual([missing.allowed, missing.wouldBlock], [false, true]);
+
+  // The sync verify() fail-closed outcome for an external store is stamped too.
+  const syncDenied = guard.verify(haVerifyParams(makeHaBundle(issuers)));
+  assert.deepEqual([syncDenied.allowed, syncDenied.mode, syncDenied.wouldBlock], [false, "audit", true]);
+  assert.equal(syncDenied.violations[0].rule_id, ASYNC_NONCE_STORE_RULE_ID);
+  assert.equal(seen.length, 3);
+
+  const bundle = makeHaBundle(issuers, { ciNonce: "a20-ok-ci", humanNonce: "a20-ok-hu" });
+  const ok = await guard.verifyAndClaimAsync(haVerifyParams(bundle));
+  assert.deepEqual([ok.allowed, ok.mode, ok.wouldBlock], [true, "audit", false]);
+  assert.equal(store.calls.claimBatch.length, 1);
+  assert.equal(store.backing.size, 2);
+
+  const replay = await guard.verifyAndClaimAsync(haVerifyParams(bundle));
+  assert.deepEqual([replay.allowed, replay.wouldBlock], [false, true]);
+  assert.ok(replay.violations.some((v) => v.rule_id === "replay_protection"));
+  assert.equal(seen.length, 4);
+  assert.equal(store.backing.size, 2);
+
+  const broken = await guard.verifyAndClaimAsync(undefined);
+  assert.deepEqual([broken.allowed, broken.mode, broken.wouldBlock], [false, "audit", true]);
+  assert.equal(seen.length, 5);
+});
+
+test("Test 21: throwing, rejecting, or mutating onAuditViolation callbacks never change the verdict", async () => {
+  const issuers = makeHaIssuers();
+  const onlyCi = makeHaBundle(issuers, { ciNonce: "a21-ci", humanNonce: "a21-hu" });
+  onlyCi.attestations.pop();
+  let calls = 0;
+  const callbacks = [
+    () => {
+      calls += 1;
+      throw new Error("pager down");
+    },
+    async () => {
+      calls += 1;
+      throw new Error("async pager down");
+    },
+    (outcome) => {
+      calls += 1;
+      outcome.allowed = true;
+      outcome.wouldBlock = false;
+    },
+  ];
+  for (const onAuditViolation of callbacks) {
+    const guard = new QadarWasmGuard({
+      trustedIssuers: issuers.trustedIssuers,
+      rules: [DEPLOY_PROD_RULE],
+      mode: "audit",
+      onAuditViolation,
+    });
+    const verdict = guard.verify(haVerifyParams(onlyCi));
+    assert.deepEqual([verdict.allowed, verdict.wouldBlock], [false, true]);
+    const asyncVerdict = await guard.verifyAndClaimAsync(haVerifyParams(onlyCi));
+    assert.deepEqual([asyncVerdict.allowed, asyncVerdict.wouldBlock], [false, true]);
+
+    const handler = createMcpHandler({
+      trustedIssuers: issuers.trustedIssuers,
+      nowEpoch: SPEC_NOW_EPOCH,
+      mode: "audit",
+      onAuditViolation,
+    });
+    const content = auditToolResult(handler(haToolCall(1, undefined)));
+    assert.deepEqual([content.allowed, content.would_block], [false, true]);
+  }
+  assert.equal(calls, 9);
+  // Let the rejected async callback promises settle without unhandled rejections.
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
+test("Test 22: createMcpHandler audit mode lets missing/invalid proof calls run with would_block (sync)", () => {
+  const issuers = makeHaIssuers();
+  const seen = [];
+  const handler = createMcpHandler({
+    trustedIssuers: issuers.trustedIssuers,
+    nowEpoch: SPEC_NOW_EPOCH,
+    mode: "audit",
+    onAuditViolation: (violation) => seen.push(violation),
+  });
+
+  const missingRes = handler(haToolCall(1, undefined));
+  assert.ok(!(missingRes instanceof Promise));
+  const missing = auditToolResult(missingRes);
+  assert.equal(missing.would_block, true);
+  assert.equal(missing.allowed, false);
+  assert.equal(missing.missing_proof, true);
+  assert.ok(missing.violations.some((v) => v.rule_id === "missing_proof"));
+  assert.deepEqual(missing.rejected_attestations, []);
+  assert.equal(seen.length, 1, "missing proof fires the callback exactly once");
+  assert.deepEqual(
+    [seen[0].allowed, seen[0].mode, seen[0].wouldBlock, seen[0].missing_proof],
+    [false, "audit", true, true],
+  );
+
+  const tampered = makeHaBundle(issuers, { ciNonce: "a22-t-ci", humanNonce: "a22-t-hu" });
+  tampered.attestations[1].signature_hex = "00".repeat(64);
+  const invalid = auditToolResult(handler(haToolCall(2, tampered)));
+  assert.deepEqual([invalid.would_block, invalid.allowed, invalid.missing_proof], [true, false, false]);
+  assert.equal(invalid.rejected_attestations[0].reason, "invalid_signature");
+  assert.ok(invalid.violations.some((v) => v.rule_id === "proof_carrying_deploy"));
+
+  const corrupt = auditToolResult(handler(haToolCall(3, "!!!corrupt-header!!!")));
+  assert.equal(corrupt.would_block, true);
+  assert.ok(corrupt.violations.some((v) => v.rule_id === "proof_parse_error"));
+  assert.equal(seen.length, 3);
+
+  const bundle = makeHaBundle(issuers, { ciNonce: "a22-ok-ci", humanNonce: "a22-ok-hu" });
+  const ok = auditToolResult(handler(haToolCall(4, bundle)));
+  assert.deepEqual([ok.would_block, ok.allowed, ok.missing_proof], [false, true, false]);
+  assert.deepEqual(ok.violations, []);
+  assert.equal(ok.accepted_attestation_count, 2);
+  assert.equal(seen.length, 3, "allowed calls do not fire the callback");
+
+  const replay = auditToolResult(handler(haToolCall(5, bundle)));
+  assert.equal(replay.would_block, true);
+  assert.ok(replay.rejected_attestations.some((r) => r.reason === "replay_nonce"));
+  assert.equal(seen.length, 4);
+
+  // Enforce mode (default) still rejects the same calls with -32001.
+  const enforceSeen = [];
+  const enforce = createMcpHandler({
+    trustedIssuers: issuers.trustedIssuers,
+    nowEpoch: SPEC_NOW_EPOCH,
+    onAuditViolation: (violation) => enforceSeen.push(violation),
+  });
+  const enforceMissing = enforce(haToolCall(6, undefined));
+  assertProofRejected(enforceMissing);
+  assert.equal(enforceMissing.error.data.missing_proof, true);
+  assertProofRejected(enforce(haToolCall(7, tampered)));
+  const enforceOk = enforce(haToolCall(8, makeHaBundle(issuers, { ciNonce: "e22-ci", humanNonce: "e22-hu" })));
+  assert.equal(enforceOk.result.structuredContent.deployed, true);
+  assert.equal(enforceOk.result.structuredContent.audit_mode, undefined);
+  assert.equal(enforceSeen.length, 0);
+});
+
+test("Test 23: createMcpHandler audit mode with an async external nonceStore", async () => {
+  const issuers = makeHaIssuers();
+  const store = createSharedAsyncNonceStore();
+  const seen = [];
+  const handler = createMcpHandler({
+    trustedIssuers: issuers.trustedIssuers,
+    nowEpoch: SPEC_NOW_EPOCH,
+    nonceStore: store,
+    mode: "audit",
+    onAuditViolation: (violation) => seen.push(violation),
+  });
+
+  const missingPromise = handler(haToolCall(1, undefined));
+  assert.ok(missingPromise instanceof Promise);
+  const missing = auditToolResult(await missingPromise);
+  assert.deepEqual([missing.would_block, missing.allowed, missing.missing_proof], [true, false, true]);
+
+  const tampered = makeHaBundle(issuers, { ciNonce: "a23-t-ci", humanNonce: "a23-t-hu" });
+  tampered.attestations[0].signature_hex = "00".repeat(64);
+  const invalid = auditToolResult(await handler(haToolCall(2, tampered)));
+  assert.deepEqual([invalid.would_block, invalid.allowed], [true, false]);
+  assert.equal(store.calls.claimBatch.length, 0);
+  assert.equal(seen.length, 2);
+
+  const bundle = makeHaBundle(issuers, { ciNonce: "a23-ok-ci", humanNonce: "a23-ok-hu" });
+  const ok = auditToolResult(await handler(haToolCall(3, bundle)));
+  assert.deepEqual([ok.would_block, ok.allowed], [false, true]);
+  assert.equal(store.calls.claimBatch.length, 1);
+  assert.equal(store.backing.size, 2);
+
+  const replay = auditToolResult(await handler(haToolCall(4, bundle)));
+  assert.deepEqual([replay.would_block, replay.allowed], [true, false]);
+  assert.ok(replay.violations.some((v) => v.rule_id === "replay_protection"));
+  assert.equal(seen.length, 3);
+  assert.equal(store.backing.size, 2);
+
+  const failing = createMcpHandler({
+    trustedIssuers: issuers.trustedIssuers,
+    nowEpoch: SPEC_NOW_EPOCH,
+    nonceStore: {
+      async claimBatch() {
+        throw new Error("redis timeout");
+      },
+    },
+    mode: "audit",
+    onAuditViolation: (violation) => seen.push(violation),
+  });
+  const storeDown = auditToolResult(await failing(haToolCall(5, makeHaBundle(issuers))));
+  assert.deepEqual([storeDown.would_block, storeDown.allowed], [true, false]);
+  assert.ok(storeDown.violations.some((v) => v.rule_id === "nonce_store_error"));
+  assert.equal(seen.length, 4);
+
+  // Enforce mode with the same async store still returns -32001.
+  const enforce = createMcpHandler({
+    trustedIssuers: issuers.trustedIssuers,
+    nowEpoch: SPEC_NOW_EPOCH,
+    nonceStore: store,
+  });
+  assertProofRejected(await enforce(haToolCall(6, undefined)));
+  assertProofRejected(await enforce(haToolCall(7, bundle)), "replay_protection");
+});
+
+test("Test 24: createMcpHandler validates mode and onAuditViolation", () => {
+  const issuers = makeHaIssuers();
+  const base = { trustedIssuers: issuers.trustedIssuers, nowEpoch: SPEC_NOW_EPOCH };
+  for (const bad of ["", "AUDIT", "monitor", null, 0]) {
+    assert.throws(() => createMcpHandler({ ...base, mode: bad }), TypeError);
+  }
+  assert.throws(() => createMcpHandler({ ...base, mode: "audit", onAuditViolation: "nope" }), TypeError);
+  const handler = createMcpHandler({ ...base, mode: "audit" });
+  const content = auditToolResult(handler(haToolCall(1, undefined)));
+  assert.equal(content.would_block, true);
+  assert.equal(typeof createMcpHandler({ ...base, mode: "enforce" }), "function");
+});

@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.9.4,<2.0"]
+build-backend = "maturin"
 
 [project]
 name = "qadar"
-version = "0.2.0.dev0"
+version = "0.2.0"
 description = "Deterministic Past-Time FO-LTL temporal verifier for multi-step AI agent trajectories (Rust + Kani + PyO3)."
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
@@ -18,9 +18,13 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
 ]
 
 dependencies = [
@@ -39,9 +43,18 @@ dev = [
     "mypy>=1.10",
 ]
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["qadar*"]
+[tool.maturin]
+manifest-path = "qadar-core/Cargo.toml"
+module-name = "qadar.qadar_core"
+extension-layout = "in-package"
+bindings = "pyo3"
+features = ["pyo3/abi3-py39"]
+data = "qadar-core/wheel_data"
+python-packages = ["qadar"]
+include = [
+    { path = "LICENSE", format = "sdist" },
+    { path = "qadar-core/wheel_data/**", format = "sdist" },
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

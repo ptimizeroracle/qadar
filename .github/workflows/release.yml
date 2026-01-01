@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  linux-wheels:
+    name: Linux abi3 wheel (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2014"
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            manylinux: "2014"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: "1.12.6"
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist --compatibility pypi -i python3.12
+      - name: Reject executable GNU_STACK
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          rm -rf /tmp/whl_check && mkdir -p /tmp/whl_check
+          unzip -o dist/*.whl -d /tmp/whl_check
+          so_files=(/tmp/whl_check/**/*.so)
+          if [ "${#so_files[@]}" -eq 0 ]; then
+            echo "FAIL: no compiled .so extension found in wheel" >&2
+            exit 1
+          fi
+          for so in "${so_files[@]}"; do
+            if readelf -lW "$so" | grep -Eq "GNU_STACK.*RWE"; then
+              echo "FAIL: executable GNU_STACK found in $so" >&2
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}-${{ matrix.manylinux }}
+          path: dist
+
+  macos-windows-wheels:
+    name: Native abi3 wheel (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+          - os: macos-14
+            target: x86_64-apple-darwin
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: "1.12.6"
+          target: ${{ matrix.target }}
+          args: --release --locked --out dist --compatibility pypi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}
+          path: dist
+
+  sdist:
+    name: Build source distribution (sdist)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: "1.12.6"
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist
+
+  smoke:
+    name: Smoke test (${{ matrix.os }} / Python ${{ matrix.python-version }})
+    needs: [linux-wheels, macos-windows-wheels]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-14, windows-2022]
+        python-version: ["3.10", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+      - name: Out-of-tree clean-venv wheel smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          VENV_DIR="$RUNNER_TEMP/qadar-smoke-venv"
+          rm -rf "$VENV_DIR"
+          python -m venv "$VENV_DIR"
+          if [ -x "$VENV_DIR/bin/python" ]; then
+            VENV_PY="$VENV_DIR/bin/python"
+            VENV_PIP="$VENV_DIR/bin/pip"
+          else
+            VENV_PY="$VENV_DIR/Scripts/python.exe"
+            VENV_PIP="$VENV_DIR/Scripts/pip.exe"
+          fi
+          if "$VENV_PY" -c "import sys; raise SystemExit(0 if sys.version_info < (3, 11) else 1)"; then
+            "$VENV_PIP" install "tomli>=2.0"
+          fi
+          "$VENV_PIP" install --no-index --find-links dist --force-reinstall --no-deps qadar
+          (
+            cd "$RUNNER_TEMP"
+            "$VENV_PY" -c "import qadar_core; assert qadar_core.__version__ == '0.2.0'; print('standalone ok', qadar_core.__version__)"
+            "$VENV_PY" -c "import os, qadar, qadar.qadar_core as nc, qadar._native as nv, qadar_core; assert qadar.__version__ == '0.2.0' == nc.__version__ == nv.__version__ == qadar_core.__version__; ws = os.path.realpath(os.environ['GITHUB_WORKSPACE']); assert not os.path.realpath(nc.__file__).startswith(ws); print('unified ok', nc.__file__)"
+          )
+
+  publish:
+    name: Publish to PyPI (OIDC Trusted Publishing)
+    needs: [smoke, sdist]
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/p/qadar
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

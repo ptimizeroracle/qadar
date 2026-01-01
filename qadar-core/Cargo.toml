@@ -19,12 +19,11 @@ bench = false                     # benchmarks live in benches/verify_bench.rs (
 [features]
 default = ["python"]
 python = ["dep:pyo3"]
-wasm = ["dep:wasm-bindgen", "dep:getrandom"]
+wasm = ["dep:wasm-bindgen"]
 
 [dependencies]
 base64 = "0.22"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
-getrandom = { version = "0.2", features = ["js"], optional = true }
 hex = "0.4"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic"] }
 pyo3 = { version = "=0.29.0", features = ["abi3-py39"], optional = true }
@@ -33,7 +32,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
-wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
 criterion = "0.5"
@@ -47,6 +49,17 @@ harness = false
 lto = "thin"
 codegen-units = 1
 panic = "unwind"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[package.metadata.kani.flags]
+default-unwind = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

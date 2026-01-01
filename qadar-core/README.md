@@ -22,18 +22,17 @@ AI agent tool-call trajectories.
 ## Commands
 
 ```bash
-cd qadar-core
-
 # Pure Rust unit & property tests
-cargo test
+cargo test --locked --manifest-path qadar-core/Cargo.toml
 
-# Strict lints
-cargo clippy --all-targets -- -D warnings
+# Strict lints (native + wasm32)
+cargo clippy --locked --manifest-path qadar-core/Cargo.toml --all-targets -- -D warnings
+cargo clippy --locked --manifest-path qadar-core/Cargo.toml --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
 
-# Build and install the Python extension
-maturin build --release --interpreter python3
-pip install --force-reinstall --no-deps target/wheels/qadar_core-*.whl
+# Build the unified Python + Rust abi3 wheel from the repository root
+maturin build --release --locked --out dist
+pip install --force-reinstall --no-deps dist/qadar-*.whl
 
 # Formal verification (requires cargo-kani)
-cargo kani
+cargo kani --manifest-path qadar-core/Cargo.toml
 ```

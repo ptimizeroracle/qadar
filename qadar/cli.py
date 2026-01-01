@@ -25,8 +25,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import qadar_core
-
+from qadar import _native as qadar_core
 from qadar.attester import attest_command, load_issuer_from_key_file, save_keypair
 from qadar.checker import check_file
 from qadar.ir import TraceParseError

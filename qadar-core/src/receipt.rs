@@ -24,6 +24,8 @@ pub enum ReceiptError {
     InvalidSignatureLength { expected: usize, actual: usize },
     #[error("invalid Ed25519 public key: {0}")]
     InvalidPublicKey(String),
+    #[error("Ed25519 public key is weak (small-order point)")]
+    WeakPublicKey,
     #[error("Ed25519 receipt signature verification failed")]
     SignatureVerificationFailed,
     #[error("canonical receipt serialization failed: {0}")]
@@ -106,6 +108,9 @@ pub fn verify_receipt(
     })?;
     let verifying_key = VerifyingKey::from_bytes(&pub_bytes)
         .map_err(|e| ReceiptError::InvalidPublicKey(e.to_string()))?;
+    if verifying_key.is_weak() {
+        return Err(ReceiptError::WeakPublicKey);
+    }
 
     let sig_raw = hex::decode(receipt.signature_hex.trim())
         .map_err(|e| ReceiptError::InvalidHex(e.to_string()))?;
@@ -186,5 +191,23 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn weak_ed25519_small_order_pubkeys_rejected_in_verify_receipt() {
+        let (sk, _pk) = generate_keypair();
+        let signed = sign_receipt(&sk, &sample_receipt_payload()).expect("sign");
+
+        for weak_pk in [
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        ] {
+            assert_eq!(
+                verify_receipt(&signed, weak_pk),
+                Err(ReceiptError::WeakPublicKey),
+                "weak Ed25519 pubkey {weak_pk} must return WeakPublicKey"
+            );
+        }
     }
 }

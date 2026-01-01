@@ -16,9 +16,10 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::attestation::{verify_attestation, AttestationError, SignedAttestation};
+use crate::attestation::{verify_attestation_with_policy, AttestationError, SignedAttestation};
 use crate::ir::{CanonicalEvent, EventKind, EventStatus, TrustTier};
 use crate::temporal::{evaluate_trace_rules, RuleSpec, RuleViolation};
+use crate::webauthn::WebAuthnPolicy;
 
 fn default_target_event_id() -> String {
     "target_action".to_string()
@@ -61,6 +62,11 @@ pub struct VerifyActionRequest {
     /// `TrustTier::Untrusted` (fail-closed against CWE-915 mass-assignment).
     #[serde(default)]
     pub context_events: Vec<CanonicalEvent>,
+    /// Optional W3C WebAuthn Level 3 (§7.2) Relying Party policy.
+    /// Defaults to `None` for Ed25519 backward compatibility; any
+    /// `alg == "webauthn-es256"` attestation fails closed when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webauthn_policy: Option<WebAuthnPolicy>,
 }
 
 /// Record of an attestation rejected during cryptographic/freshness validation.
@@ -190,7 +196,12 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
         // pinned and nonce is non-empty; expiry is checked by the kernel gate).
         let (sig_valid, crypto_error_detail) = if let Some(pk) = expected_pubkey_hex {
             if nonce_present {
-                match verify_attestation(att, pk, req.now_epoch) {
+                match verify_attestation_with_policy(
+                    att,
+                    pk,
+                    req.now_epoch,
+                    req.webauthn_policy.as_ref(),
+                ) {
                     Ok(()) | Err(AttestationError::Expired { .. }) => (true, None),
                     Err(AttestationError::SignatureVerificationFailed) => (false, None),
                     Err(other) => (false, Some(other.to_string())),
@@ -460,6 +471,7 @@ mod tests {
             now_epoch: 1_765_000_000,
             consumed_nonces: vec![],
             context_events: vec![],
+            webauthn_policy: None,
         };
 
         let out = verify_action(&req);
@@ -515,6 +527,7 @@ mod tests {
             now_epoch: 1_765_000_000,
             consumed_nonces: vec![],
             context_events: vec![],
+            webauthn_policy: None,
         };
 
         let out = verify_action(&req);
@@ -568,6 +581,7 @@ mod tests {
             now_epoch: 1_765_000_000,
             consumed_nonces: vec![],
             context_events: vec![],
+            webauthn_policy: None,
         };
 
         let out = verify_action(&req);
@@ -626,6 +640,7 @@ mod tests {
             now_epoch: 1_765_000_000,
             consumed_nonces: vec![],
             context_events: vec![forged],
+            webauthn_policy: None,
         };
 
         let out = verify_action(&req);
@@ -683,6 +698,7 @@ mod tests {
             now_epoch: 1_765_000_000,
             consumed_nonces: vec![],
             context_events: vec![],
+            webauthn_policy: None,
         };
         let out_ok = verify_action(&req_ok);
         assert!(out_ok.allowed);
@@ -716,6 +732,7 @@ mod tests {
             now_epoch: 1_765_000_000,
             consumed_nonces: vec![],
             context_events: vec![],
+            webauthn_policy: None,
         };
         let out_bad = verify_action(&req_bad);
         assert!(!out_bad.allowed);
@@ -772,6 +789,45 @@ mod tests {
             webauthn: Some(assertion),
         };
 
+        let policy = WebAuthnPolicy::new("qadar.local", vec!["https://qadar.local".to_string()]);
+
+        // 0. Omitting webauthn_policy MUST fail closed on webauthn-es256 attestations!
+        let req_missing_policy = VerifyActionRequest {
+            trusted_issuers: trusted.clone(),
+            attestations: vec![
+                mk_att(AttSpec {
+                    sk: &ci_sk,
+                    issuer: "ci-runner",
+                    predicate: "tests_passed",
+                    entity_key: "payments",
+                    state_hash: "sha:def456",
+                    seq: 1,
+                    exp: 2_000_000_000,
+                    nonce: "n1",
+                }),
+                hw_att.clone(),
+            ],
+            target_action: TargetAction {
+                tool: "deploy.prod".to_string(),
+                entity_key: "payments".to_string(),
+                state_hash: "sha:def456".to_string(),
+                run_id: "r1".to_string(),
+                event_id: "deploy-hw-nopolicy".to_string(),
+                action_hash: String::new(),
+            },
+            rules: vec![deploy_rule()],
+            now_epoch: 1_765_000_000,
+            consumed_nonces: vec![],
+            context_events: vec![],
+            webauthn_policy: None,
+        };
+        let out_missing = verify_action(&req_missing_policy);
+        assert!(!out_missing.allowed);
+        assert_eq!(out_missing.rejected_attestations.len(), 1);
+        assert!(out_missing.rejected_attestations[0]
+            .reason
+            .contains("WebAuthnPolicy"));
+
         let req = VerifyActionRequest {
             trusted_issuers: trusted.clone(),
             attestations: vec![
@@ -799,6 +855,7 @@ mod tests {
             now_epoch: 1_765_000_000,
             consumed_nonces: vec![],
             context_events: vec![],
+            webauthn_policy: Some(policy.clone()),
         };
 
         let out = verify_action(&req);
@@ -835,6 +892,7 @@ mod tests {
             now_epoch: 1_765_000_000,
             consumed_nonces: vec![],
             context_events: vec![],
+            webauthn_policy: Some(policy),
         };
         let out_tampered = verify_action(&req_tampered);
         assert!(!out_tampered.allowed);

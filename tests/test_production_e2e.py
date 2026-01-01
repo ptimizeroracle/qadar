@@ -34,6 +34,7 @@ from qadar import (
     ProofBundle,
     SQLiteNonceStore,
     WebAuthnApprovalServer,
+    WebAuthnPolicy,
     compute_webauthn_challenge,
     verify_receipt,
 )
@@ -498,6 +499,7 @@ def test_cross_language_webauthn_p256_hardware_flow_end_to_end() -> None:
     assert py_challenge == rs_challenge
 
     with WebAuthnApprovalServer(human_payload, host="127.0.0.1", port=0) as server:
+        server_url = server.url
         base_url = f"http://127.0.0.1:{server.port}"
 
         # 1. Fetch challenge from HTTP server.
@@ -520,7 +522,7 @@ def test_cross_language_webauthn_p256_hardware_flow_end_to_end() -> None:
         assertion = _node_sign_webauthn_assertion(
             private_key_pem=priv_pem,
             rp_id="localhost",
-            origin=f"http://localhost:{server.port}",
+            origin=server_url,
             challenge=ch_resp["challenge"],
             flags=0x05,
             sign_count=1,
@@ -543,6 +545,35 @@ def test_cross_language_webauthn_p256_hardware_flow_end_to_end() -> None:
         assert hw_envelope["alg"] == "webauthn-es256"
         assert hw_envelope["kid"] == "touchid-1"
 
+    ci_att_missing_policy = ci.attest(
+        predicate="tests_passed",
+        entity_key="payments",
+        state_hash=state_hash,
+        run_id="hw-run-0",
+        seq=1,
+        exp=EXP_EPOCH,
+        nonce="ci-nonce-hw-nopolicy",
+    )
+
+    # 4b. Fail-closed: omitting webauthn_policy MUST reject webauthn-es256 attestations!
+    guard_no_policy = ActionGuard(
+        trusted_issuers={
+            "ci-runner": ci.public_key_hex,
+            "human-approver#touchid-1": sec1_pubkey_hex,
+        },
+        rules="builtin:proof-carrying-deploy",
+    )
+    verdict_no_policy = guard_no_policy.verify(
+        tool="deploy.prod",
+        entity_key="payments",
+        state_hash=state_hash,
+        proof=ProofBundle([ci_att_missing_policy, hw_envelope]),
+        now_epoch=NOW_EPOCH,
+    )
+    assert verdict_no_policy.allowed is False
+    assert len(verdict_no_policy.rejected_attestations) == 1
+    assert "WebAuthnPolicy" in verdict_no_policy.rejected_attestations[0].reason
+
     # 5. Verify hybrid Ed25519 (CI) + WebAuthn P-256 (Human) bundle in ActionGuard!
     guard = ActionGuard(
         trusted_issuers={
@@ -550,6 +581,10 @@ def test_cross_language_webauthn_p256_hardware_flow_end_to_end() -> None:
             "human-approver#touchid-1": sec1_pubkey_hex,
         },
         rules="builtin:proof-carrying-deploy",
+        webauthn_policy=WebAuthnPolicy(
+            expected_rp_id="localhost",
+            expected_origins=[server_url],
+        ),
     )
 
     ci_att = ci.attest(
@@ -614,7 +649,7 @@ def test_cross_language_webauthn_p256_hardware_flow_end_to_end() -> None:
     no_uv_assertion = _node_sign_webauthn_assertion(
         private_key_pem=priv_pem,
         rp_id="localhost",
-        origin="http://localhost:8000",
+        origin=server_url,
         challenge=no_uv_challenge,
         flags=0x01,  # UP set, UV OFF!
         sign_count=2,
@@ -936,6 +971,10 @@ def test_cli_approve_end_to_end_with_hardware_signature(tmp_path: Path) -> None:
             "human-approver#touchid-cli": sec1_hex,
         },
         rules="builtin:proof-carrying-deploy",
+        webauthn_policy=WebAuthnPolicy(
+            expected_rp_id="localhost",
+            expected_origins=[f"http://localhost:{port}"],
+        ),
     )
     verdict = guard.verify(
         tool="deploy.prod",

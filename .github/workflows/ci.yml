@@ -99,118 +99,15 @@ jobs:
       - name: Verify Kani cover properties and non-vacuity
         run: |
           set -euo pipefail
-          python3 - "$RUNNER_TEMP/kani.log" <<'PY'
-          import pathlib
-          import re
-          import sys
-
-          log = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-          blocks = [
-              b
-              for b in re.split(r"(?=^Checking harness )", log, flags=re.MULTILINE)
-              if b.startswith("Checking harness ")
-          ]
-          expected_harnesses = {
-              "proof_streaming_matches_reference",
-              "proof_entity_non_interference",
-              "proof_capacity_overflow_is_fail_closed",
-              "proof_verify_gate_fail_closed_and_cwe915_clamping",
-              "proof_inductive_temporal_transition_laws_unbounded",
-          }
-          header_re = re.compile(r"^Checking harness\s+(\S+?)(?:\.\.\.)?\s*$")
-          results_re = re.compile(r"^RESULTS:\s*$", re.MULTILINE)
-          summary_re = re.compile(r"^SUMMARY:\s*$", re.MULTILINE)
-          check_split_re = re.compile(r"(?=^Check \d+:\s+)", re.MULTILINE)
-          check_header_re = re.compile(r"^Check \d+:\s+(.+?)\s*$")
-          status_re = re.compile(r"^\s*-\s*Status:\s*(\S+)\b", re.MULTILINE)
-          failed_re = re.compile(r"\*\*\s+(\d+)\s+of\s+(\d+)\s+failed")
-          cover_re = re.compile(r"\*\*\s+(\d+)\s+of\s+(\d+)\s+cover properties satisfied([^\n]*)")
-          always_forbidden = {"UNSATISFIABLE", "UNDETERMINED", "FAILURE"}
-
-          if len(blocks) < len(expected_harnesses):
-              sys.exit(
-                  f"FAIL: expected >= {len(expected_harnesses)} Kani harnesses, saw {len(blocks)}"
-              )
-
-          seen_harnesses: set[str] = set()
-          total_covers = 0
-          for block in blocks:
-              header = block.splitlines()[0]
-              header_match = header_re.match(header)
-              if not header_match:
-                  sys.exit(f"FAIL: malformed Kani harness header: {header}")
-              harness_path = header_match.group(1)
-              short_name = harness_path.rsplit("::", 1)[-1]
-              if short_name in expected_harnesses:
-                  seen_harnesses.add(short_name)
-
-              results_match = results_re.search(block)
-              if not results_match:
-                  sys.exit(f"FAIL: missing RESULTS: section in {header}")
-              after_results = block[results_match.end() :]
-              summary_match = summary_re.search(after_results)
-              if not summary_match:
-                  sys.exit(f"FAIL: missing SUMMARY: section in {header}")
-              results_section = after_results[: summary_match.start()]
-              summary_section = after_results[summary_match.end() :]
-
-              check_blocks = [
-                  c for c in check_split_re.split(results_section) if c.startswith("Check ")
-              ]
-              if not check_blocks:
-                  sys.exit(f"FAIL: no Check entries found in RESULTS: for {harness_path}")
-              for check_block in check_blocks:
-                  check_header_match = check_header_re.match(check_block.splitlines()[0])
-                  if not check_header_match:
-                      sys.exit(f"FAIL: malformed Check line in {harness_path}: {check_block!r}")
-                  check_id = check_header_match.group(1)
-                  status_match = status_re.search(check_block)
-                  if not status_match:
-                      sys.exit(f"FAIL: missing Status line for {check_id} in {harness_path}")
-                  status = status_match.group(1)
-                  if status in always_forbidden:
-                      sys.exit(f"FAIL: forbidden Kani status {status!r} on {check_id}")
-                  if status == "UNREACHABLE" and (
-                      check_id.startswith(f"{harness_path}.") or ".cover." in check_id
-                  ):
-                      sys.exit(f"FAIL: unreachable harness/cover check {check_id}")
-
-              failed_match = failed_re.search(summary_section)
-              if not failed_match:
-                  sys.exit(f"FAIL: missing failed-check summary in {header}")
-              failed_count, total_checks = int(failed_match.group(1)), int(failed_match.group(2))
-              if failed_count != 0 or total_checks < 1:
-                  sys.exit(
-                      f"FAIL: summary check gate failed ({failed_count} of {total_checks} failed) "
-                      f"in {header}"
-                  )
-
-              if (
-                  "VERIFICATION:- SUCCESSFUL" not in summary_section
-                  or "VERIFICATION:- FAILED" in summary_section
-              ):
-                  sys.exit(f"FAIL: harness did not succeed: {header}")
-
-              cover_match = cover_re.search(summary_section)
-              if not cover_match:
-                  sys.exit(f"FAIL: missing cover summary in {header}")
-              satisfied, total = int(cover_match.group(1)), int(cover_match.group(2))
-              cover_suffix = cover_match.group(3)
-              if total < 1 or satisfied != total or "unreachable" in cover_suffix.lower():
-                  sys.exit(
-                      f"FAIL: cover gate failed ({satisfied}/{total}{cover_suffix}) in {header}"
-                  )
-              total_covers += total
-
-          missing = sorted(expected_harnesses - seen_harnesses)
-          if missing:
-              sys.exit(f"FAIL: missing expected Kani harnesses: {missing}")
-
-          print(
-              f"Kani gate OK: {len(blocks)} harnesses verified, "
-              f"{total_covers}/{total_covers} cover properties satisfied"
-          )
-          PY
+          python3 scripts/kani_gate.py verify "$RUNNER_TEMP/kani.log"
+      - name: Run Kani KaPilot vacuity probe
+        run: |
+          set -euo pipefail
+          set +e
+          RUSTFLAGS="--cfg vacuity_probe" cargo kani --manifest-path qadar-core/Cargo.toml | tee "$RUNNER_TEMP/kani-vacuity.log"
+          KANI_RC=${PIPESTATUS[0]}
+          set -e
+          python3 scripts/kani_gate.py verify-vacuity "$RUNNER_TEMP/kani-vacuity.log" --kani-exit-code "$KANI_RC"
 
   test:
     name: Test — Python ${{ matrix.python-version }}

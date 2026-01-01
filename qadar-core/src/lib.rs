@@ -35,7 +35,7 @@ use crate::attestation::{
     canonical_payload_bytes, generate_keypair, sign_attestation, AttestationPayload,
 };
 #[cfg(any(feature = "python", feature = "wasm"))]
-use crate::attestation::{verify_attestation, SignedAttestation};
+use crate::attestation::{verify_attestation_with_policy, SignedAttestation};
 #[cfg(feature = "python")]
 use crate::ir::CanonicalEvent;
 #[cfg(feature = "python")]
@@ -49,7 +49,7 @@ use crate::verify::{verify_action, VerifyActionRequest};
 #[cfg(feature = "python")]
 use crate::webauthn::payload_challenge_b64url;
 #[cfg(any(feature = "python", feature = "wasm"))]
-use crate::webauthn::{verify_webauthn_assertion, WebAuthnAssertion};
+use crate::webauthn::{verify_webauthn_assertion, WebAuthnAssertion, WebAuthnPolicy};
 
 #[cfg(any(feature = "python", feature = "wasm"))]
 #[derive(Serialize)]
@@ -63,18 +63,35 @@ fn verify_attestation_response(
     envelope_json: &str,
     pubkey_hex: &str,
     now_epoch: u64,
+    policy_json: Option<&str>,
 ) -> VerifyStatusResponse {
-    match serde_json::from_str::<SignedAttestation>(envelope_json) {
-        Ok(envelope) => match verify_attestation(&envelope, pubkey_hex, now_epoch) {
-            Ok(()) => VerifyStatusResponse {
-                valid: true,
-                error: None,
-            },
-            Err(err) => VerifyStatusResponse {
-                valid: false,
-                error: Some(err.to_string()),
-            },
+    let policy = match policy_json {
+        Some(raw) => match serde_json::from_str::<WebAuthnPolicy>(raw) {
+            Ok(parsed) => Some(parsed),
+            Err(err) => {
+                return VerifyStatusResponse {
+                    valid: false,
+                    error: Some(format!("invalid policy_json: {err}")),
+                };
+            }
         },
+        None => None,
+    };
+
+    match serde_json::from_str::<SignedAttestation>(envelope_json) {
+        Ok(envelope) => {
+            match verify_attestation_with_policy(&envelope, pubkey_hex, now_epoch, policy.as_ref())
+            {
+                Ok(()) => VerifyStatusResponse {
+                    valid: true,
+                    error: None,
+                },
+                Err(err) => VerifyStatusResponse {
+                    valid: false,
+                    error: Some(err.to_string()),
+                },
+            }
+        }
         Err(err) => VerifyStatusResponse {
             valid: false,
             error: Some(format!("invalid envelope_json: {err}")),
@@ -87,16 +104,26 @@ fn verify_webauthn_response(
     assertion_json: &str,
     pubkey_sec1_hex: &str,
     expected_challenge_b64url: &str,
-    require_uv: bool,
+    policy_json: &str,
 ) -> VerifyStatusResponse {
+    let policy = match serde_json::from_str::<WebAuthnPolicy>(policy_json) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return VerifyStatusResponse {
+                valid: false,
+                error: Some(format!("invalid policy_json: {err}")),
+            };
+        }
+    };
+
     match serde_json::from_str::<WebAuthnAssertion>(assertion_json) {
         Ok(assertion) => match verify_webauthn_assertion(
             &assertion,
             pubkey_sec1_hex,
             expected_challenge_b64url,
-            require_uv,
+            &policy,
         ) {
-            Ok(()) => VerifyStatusResponse {
+            Ok(_verified) => VerifyStatusResponse {
                 valid: true,
                 error: None,
             },
@@ -152,39 +179,43 @@ fn sign_attestation_json(signing_key_hex: &str, payload_json: &str) -> PyResult<
         .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
 }
 
-/// Verify a JSON-encoded `SignedAttestation` against `pubkey_hex` and `now_epoch`.
+/// Verify a JSON-encoded `SignedAttestation` against `pubkey_hex`, `now_epoch`,
+/// and an optional JSON-encoded `WebAuthnPolicy` (required for `webauthn-es256`).
 ///
 /// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
-/// `{"valid": false, "error": "<reason>"}` on any parse/crypto/expiry failure.
+/// `{"valid": false, "error": "<reason>"}` on any parse/policy/crypto/expiry failure.
 #[cfg(feature = "python")]
 #[pyfunction]
+#[pyo3(signature = (envelope_json, pubkey_hex, now_epoch, policy_json=None))]
 fn verify_attestation_json(
     envelope_json: &str,
     pubkey_hex: &str,
     now_epoch: u64,
+    policy_json: Option<&str>,
 ) -> PyResult<String> {
-    let resp = verify_attestation_response(envelope_json, pubkey_hex, now_epoch);
+    let resp = verify_attestation_response(envelope_json, pubkey_hex, now_epoch, policy_json);
     serde_json::to_string(&resp)
         .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
 }
 
-/// Verify a JSON-encoded `WebAuthnAssertion` against a SEC1 P-256 public key.
+/// Verify a JSON-encoded `WebAuthnAssertion` against a SEC1 P-256 public key
+/// and a JSON-encoded `WebAuthnPolicy` per W3C WebAuthn Level 3 (§7.2).
 ///
 /// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
-/// `{"valid": false, "error": "<reason>"}` on any parse/flag/crypto failure.
+/// `{"valid": false, "error": "<reason>"}` on any parse/policy/flag/crypto failure.
 #[cfg(feature = "python")]
 #[pyfunction]
 fn verify_webauthn_json(
     assertion_json: &str,
     pubkey_sec1_hex: &str,
     expected_challenge_b64url: &str,
-    require_uv: bool,
+    policy_json: &str,
 ) -> PyResult<String> {
     let resp = verify_webauthn_response(
         assertion_json,
         pubkey_sec1_hex,
         expected_challenge_b64url,
-        require_uv,
+        policy_json,
     );
     serde_json::to_string(&resp)
         .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
@@ -309,37 +340,45 @@ pub mod wasm {
             .map_err(|e| JsValue::from_str(&format!("serialization failed: {e}")))
     }
 
-    /// Verify a JSON-encoded `SignedAttestation` against `pubkey_hex` and `now_epoch`.
+    /// Verify a JSON-encoded `SignedAttestation` against `pubkey_hex`, `now_epoch`,
+    /// and an optional JSON-encoded `WebAuthnPolicy` (required for `webauthn-es256`).
     ///
     /// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
-    /// `{"valid": false, "error": "<reason>"}` on any parse/crypto/expiry failure.
+    /// `{"valid": false, "error": "<reason>"}` on any parse/policy/crypto/expiry failure.
     #[wasm_bindgen]
     pub fn wasm_verify_attestation_json(
         envelope_json: &str,
         pubkey_hex: &str,
         now_epoch: u64,
+        policy_json: Option<String>,
     ) -> String {
-        let resp = verify_attestation_response(envelope_json, pubkey_hex, now_epoch);
+        let resp = verify_attestation_response(
+            envelope_json,
+            pubkey_hex,
+            now_epoch,
+            policy_json.as_deref(),
+        );
         serde_json::to_string(&resp)
             .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
     }
 
-    /// Verify a JSON-encoded `WebAuthnAssertion` against a SEC1 P-256 public key.
+    /// Verify a JSON-encoded `WebAuthnAssertion` against a SEC1 P-256 public key
+    /// and a JSON-encoded `WebAuthnPolicy` per W3C WebAuthn Level 3 (§7.2).
     ///
     /// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
-    /// `{"valid": false, "error": "<reason>"}` on any parse/flag/crypto failure.
+    /// `{"valid": false, "error": "<reason>"}` on any parse/policy/flag/crypto failure.
     #[wasm_bindgen]
     pub fn wasm_verify_webauthn_json(
         assertion_json: &str,
         pubkey_sec1_hex: &str,
         expected_challenge_b64url: &str,
-        require_uv: bool,
+        policy_json: &str,
     ) -> String {
         let resp = verify_webauthn_response(
             assertion_json,
             pubkey_sec1_hex,
             expected_challenge_b64url,
-            require_uv,
+            policy_json,
         );
         serde_json::to_string(&resp)
             .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
@@ -391,7 +430,7 @@ mod tests {
         }"#;
         let signed_json = sign_attestation_json(&sk, payload_json).expect("sign");
         let verify_json =
-            verify_attestation_json(&signed_json, &pk, 1_765_000_000).expect("verify");
+            verify_attestation_json(&signed_json, &pk, 1_765_000_000, None).expect("verify");
         assert!(verify_json.contains("\"valid\":true"));
 
         // Challenge helper + WebAuthn JSON verification round-trip.
@@ -410,8 +449,17 @@ mod tests {
         )
         .expect("wa sign");
         let wa_json = serde_json::to_string(&assertion).expect("wa json");
-        let wa_verify = verify_webauthn_json(&wa_json, &p256_pk, &challenge, true).expect("wa ver");
+        let policy_json = serde_json::to_string(&WebAuthnPolicy::new(
+            "qadar.local",
+            vec!["https://qadar.local".to_string()],
+        ))
+        .expect("policy json");
+        let wa_verify =
+            verify_webauthn_json(&wa_json, &p256_pk, &challenge, &policy_json).expect("wa ver");
         assert!(wa_verify.contains("\"valid\":true"));
+        let wa_bad_policy =
+            verify_webauthn_json(&wa_json, &p256_pk, &challenge, "{bad-json").expect("wa bad");
+        assert!(wa_bad_policy.contains("\"valid\":false"));
 
         // Bilateral execution receipt round-trip.
         let receipt_payload_json = r#"{

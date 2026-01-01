@@ -3,27 +3,37 @@
 //! Anti-theater discipline:
 //! - Zero trivial boolean truth tables or hardcoded constants.
 //! - Targets real stateful properties of `StreamingMonitor` and `eval_reference`:
-//!   1. `proof_streaming_matches_reference`: O(1)-per-entity `StreamingMonitor`
-//!      matches textbook `eval_reference` at every step of every symbolic trace
-//!      up to bound `k = 6` across `Once`, `Historically`, `Yesterday`, and `Since`.
-//!   2. `proof_entity_non_interference`: arbitrary interleaved events for
-//!      `entity B` never alter verdicts or internal state bits of `entity A` (`A != B`).
-//!   3. `proof_capacity_overflow_is_fail_closed`: saturating `MAX_ENTITIES`
-//!      latches `overflow == true` and forces `step() == false` (fail-closed)
-//!      even for a tautology, never silently evicting an entity.
-//!   4. `proof_verify_gate_fail_closed_and_cwe915_clamping`: the production
-//!      authorization-gate kernel (`evaluate_attestation_admission`) is strictly
-//!      fail-closed and biconditional across all 9 symbolic inputs, CWE-915
-//!      clamping (`clamp_context_trust_tier`) never yields `VerifiedSig`, and
-//!      neither a rejected attestation nor an untrusted context event can flip
-//!      a `require_verified_sig` `StreamingMonitor` rule from `false` to `true`.
-//!   5. `proof_inductive_temporal_transition_laws_unbounded`: unbounded
-//!      mathematical induction (`∀ k ∈ ℕ`) over ANY symbolic prior entity state
-//!      `(has_prev, prev: [bool; 6])` and ANY symbolic incoming event, proving
-//!      every DAG node obeys the exact Past-Time FO-LTL transition recurrence.
+//!   1. `proof_streaming_matches_reference` (Proof Class 2 — bounded oracle
+//!      equivalence, `k <= 6`): O(1)-per-entity `StreamingMonitor` matches the
+//!      independent textbook quantifier oracle `eval_reference_bounded` at every
+//!      step of every symbolic trace up to bound `k = 6` across `Once`,
+//!      `Historically`, `Yesterday`, and `Since`.
+//!   2. `proof_entity_non_interference` (Proof Class 2 — bounded `4` rounds):
+//!      arbitrary interleaved events for `entity B` never alter verdicts or
+//!      internal state bits of `entity A` (`A != B`).
+//!   3. `proof_capacity_overflow_is_fail_closed` (Proof Class 2 — bounded):
+//!      saturating `MAX_ENTITIES` latches `overflow == true` and forces
+//!      `step() == false` (fail-closed) even for a tautology, never silently
+//!      evicting an entity.
+//!   4. `proof_verify_gate_fail_closed_and_cwe915_clamping` (Proof Class 1 /
+//!      bounded composition): the production authorization-gate kernel
+//!      (`evaluate_attestation_admission`) is strictly fail-closed and
+//!      biconditional across all 9 symbolic inputs, CWE-915 clamping
+//!      (`clamp_context_trust_tier`) never yields `VerifiedSig`, and neither a
+//!      rejected attestation nor an untrusted context event can flip a
+//!      `require_verified_sig` `StreamingMonitor` rule from `false` to `true`.
+//!   5. `proof_inductive_temporal_transition_laws_unbounded` (Proof Class 1 —
+//!      code-to-recurrence faithfulness): from ANY symbolic prior entity state
+//!      `(has_prev, prev: [bool; 6])` and ANY symbolic incoming event, proves
+//!      one-step code-to-recurrence faithfulness for all 8 operators, zero stale
+//!      trailing slot state, and panic/overflow freedom. Paired with Proof #1's
+//!      bounded (`k <= 6`) equivalence against the independent textbook
+//!      quantifier oracle (Proof #5 alone is NOT an independent unbounded
+//!      quantifier theorem).
 //! - Uses fixed-capacity stack structures (no `BTreeSet`, no heap allocation).
-//! - Every harness includes `kani::cover!` anti-vacuity checks and a documented
-//!   mutation canary.
+//! - Every harness includes `kani::cover!` reachability checks, a documented
+//!   mutation canary, and a compile-gated KaPilot vacuity probe
+//!   (`#[cfg(vacuity_probe)] assert!(false);`).
 //!
 //! Run with: `cargo kani --manifest-path qadar-core/Cargo.toml`
 
@@ -153,6 +163,8 @@ fn proof_streaming_matches_reference() {
     // Anti-vacuity checks: prove both true and false verdicts are reachable
     // and multi-step traces are genuinely explored.
     kani::cover!(trace_len == MAX_LEN && saw_true && saw_false);
+    #[cfg(vacuity_probe)]
+    assert!(false);
 }
 
 /// **Proof 2 — Entity Non-Interference**
@@ -227,6 +239,8 @@ fn proof_entity_non_interference() {
     // Anti-vacuity check: verify entity B was actually interleaved while entity A
     // transitioned between verdicts.
     kani::cover!(saw_b_interleave && saw_a_flip);
+    #[cfg(vacuity_probe)]
+    assert!(false);
 }
 
 /// **Proof 3 — Capacity Overflow Is Strictly Fail-Closed**
@@ -282,6 +296,8 @@ fn proof_capacity_overflow_is_fail_closed() {
 
     // Anti-vacuity check: ensure the overflow path is actually reached.
     kani::cover!(monitor.is_overflow() && !v_overflow && !v_after);
+    #[cfg(vacuity_probe)]
+    assert!(false);
 }
 
 /// **Proof 4 — Authorization-Gate Fail-Closed & CWE-915 Clamping**
@@ -438,20 +454,20 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
             && clamped_tier == TrustTier::Untrusted
             && !v_ctx_target
     );
+    #[cfg(vacuity_probe)]
+    assert!(false);
 }
 
-/// **Proof 5 — Unbounded Inductive Temporal Transition Laws (`∀ k ∈ ℕ`)**
+/// **Proof 5 — One-Step Code-to-Recurrence Faithfulness & Zero Stale State (Proof Class 1)**
 ///
-/// Lifts bounded verification to ALL unbounded trace lengths `k ∈ ℕ` by
-/// structural induction:
+/// Proves code-to-recurrence faithfulness, zero stale trailing slot state, and
+/// panic/overflow freedom for `StreamingMonitor::step` from ANY symbolic prior
+/// entity state `(has_prev, prev: [bool; 6])` and ANY symbolic incoming event:
 /// - **Base case (`has_prev == false`, `k = 0`):** verifies the first-step
-///   boundary semantics for every operator (`Yesterday = false`,
-///   `Once(a) = curr[a]`, `Historically(a) = curr[a]`, `Since(a, b) = curr[b]`).
-/// - **Inductive step (`has_prev == true`, arbitrary `prev: [bool; 6]`):**
-///   quantifies over EVERY possible prior truth vector `prev` representing an
-///   arbitrary history of ANY length `k >= 1`, steps `StreamingMonitor` on ANY
-///   symbolic incoming event `ev`, and proves that EVERY node `i < dag.len()`
-///   in the resulting state satisfies the exact Past-Time FO-LTL recurrence:
+///   boundary recurrence (`Yesterday = false`, `Once(a) = curr[a]`,
+///   `Historically(a) = curr[a]`, `Since(a, b) = curr[b]`).
+/// - **Step case (`has_prev == true`, arbitrary `prev: [bool; 6]`):** verifies
+///   every active node `i < dag.len()` obeys the Past-Time FO-LTL recurrence:
 ///   - `Atom(p)` == `ev.holds(p)`
 ///   - `Not(a)` == `!curr[a]`
 ///   - `And(a, b)` == `curr[a] && curr[b]`
@@ -460,7 +476,14 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
 ///   - `Once(a)` == `curr[a] || (has_prev && prev[i])`
 ///   - `Historically(a)` == `curr[a] && (!has_prev || prev[i])`
 ///   - `Since(a, b)` == `curr[b] || (curr[a] && has_prev && prev[i])`
-///   - `has_prev' == true`, `prev' == curr`, and `verdict == curr[dag.root()]`.
+///   - `has_prev' == true`, `prev' == curr`, `verdict == curr[dag.root()]`, and
+///     all inactive trailing slots `j >= dag.len()` are cleared to `false`.
+///
+/// **Proof-Class Honesty:** This harness is Proof Class 1 (code-to-recurrence
+/// faithfulness over arbitrary prior state). It is paired with Proof #1's
+/// Proof Class 2 bounded equivalence against the independent textbook
+/// quantifier oracle (`eval_reference_bounded`, `k <= 6`), and is not claimed
+/// by itself as an independent unbounded quantifier theorem.
 ///
 /// **Mutation Canary:**
 /// In `temporal.rs::StreamingMonitor::step`, change `FormulaNode::Historically(a)`
@@ -528,4 +551,6 @@ fn proof_inductive_temporal_transition_laws_unbounded() {
     kani::cover!(!has_prev && !verdict);
     kani::cover!(has_prev && verdict);
     kani::cover!(has_prev && !verdict);
+    #[cfg(vacuity_probe)]
+    assert!(false);
 }

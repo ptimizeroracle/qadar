@@ -11,8 +11,6 @@ from __future__ import annotations
 import importlib
 import json
 import re
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -155,7 +153,7 @@ def test_purelib_shim_and_native_bridge_export_all_symbols() -> None:
     for fn_name in EXPECTED_CORE_FUNCTIONS:
         assert fn_name in shim_text, f"qadar_core.py purelib shim missing {fn_name}"
 
-    for module_name in ("checker.py", "pca.py", "cli.py"):
+    for module_name in ("checker.py", "pca.py", "cli.py", "webauthn.py"):
         src = (REPO_ROOT / "qadar" / module_name).read_text(encoding="utf-8")
         assert "from qadar import _native as qadar_core" in src
         assert "\nimport qadar_core\n" not in src
@@ -185,6 +183,14 @@ def test_cargo_toml_kani_default_unwind_and_exact_wasm_bindgen_pin() -> None:
     assert len(locked_wb) == 1
     assert cargo_data["dependencies"]["wasm-bindgen"]["version"] == f"={locked_wb[0]}"
 
+    assert cargo_data["dependencies"]["subtle"] == "2"
+    locked_subtle = [pkg["version"] for pkg in lock_data["package"] if pkg["name"] == "subtle"]
+    assert locked_subtle == ["2.6.1"]
+
+    build_rs = (REPO_ROOT / "qadar-core" / "build.rs").read_text(encoding="utf-8")
+    assert "cfg(kani)" in build_rs
+    assert "cfg(vacuity_probe)" in build_rs
+
 
 def test_ci_wasm_job_derives_wasm_bindgen_version_from_lockfile() -> None:
     ci_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
@@ -198,7 +204,7 @@ def test_ci_wasm_job_derives_wasm_bindgen_version_from_lockfile() -> None:
     assert 'wasm-bindgen-cli --version "$WB"' in wasm_job
 
 
-def test_ci_kani_job_enforces_cover_and_non_vacuity_gate(tmp_path: Path) -> None:
+def test_ci_kani_job_enforces_cover_and_non_vacuity_gate() -> None:
     ci_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
     assert "--no-unwinding-checks" not in ci_text
     assert "--no-default-checks" not in ci_text
@@ -206,269 +212,30 @@ def test_ci_kani_job_enforces_cover_and_non_vacuity_gate(tmp_path: Path) -> None
     jobs = _extract_yaml_jobs(ci_text)
     kani_job = jobs["kani"]
     assert "--output-format terse" not in kani_job
-    assert "VERIFICATION:- SUCCESSFUL" in kani_job
-    assert "cover properties satisfied" in kani_job
-    for bad_status in ("UNSATISFIABLE", "UNREACHABLE", "UNDETERMINED"):
-        assert bad_status in kani_job
+    assert "scripts/kani_gate.py verify " in kani_job
+    assert "scripts/kani_gate.py verify-vacuity " in kani_job
+    assert 'RUSTFLAGS="--cfg vacuity_probe"' in kani_job
+    assert (REPO_ROOT / "scripts" / "kani_gate.py").is_file()
 
-    # Extract the inline Python Kani verifier script and exercise pass + fail logs.
-    script_match = re.search(
-        r"python3\s+-[^\n]*<<'PY'\n(.*?)\n\s+PY",
-        kani_job,
-        re.DOTALL,
-    )
-    assert script_match is not None, "kani job must run inline python3 cover/vacuity parser"
-    raw_lines = script_match.group(1).splitlines()
-    min_indent = min(len(line) - len(line.lstrip(" ")) for line in raw_lines if line.strip())
-    parser_code = "\n".join(line[min_indent:] if line.strip() else "" for line in raw_lines)
-    parser_script = tmp_path / "check_kani.py"
-    parser_script.write_text(parser_code + "\n", encoding="utf-8")
+    # All 5 Kani harnesses must embed the compile-gated KaPilot vacuity probe.
+    proofs_rs = (REPO_ROOT / "qadar-core" / "src" / "proofs" / "mod.rs").read_text(encoding="utf-8")
+    assert len(re.findall(r"^\s*#\[kani::proof\]\s*$", proofs_rs, re.MULTILINE)) == 5
+    assert len(re.findall(r"^\s*#\[cfg\(vacuity_probe\)\]\s*$", proofs_rs, re.MULTILINE)) == 5
+    assert len(re.findall(r"^\s*assert!\(false\);\s*$", proofs_rs, re.MULTILINE)) == 5
 
-    harnesses = (
-        ("proof_streaming_matches_reference", 1),
-        ("proof_entity_non_interference", 1),
-        ("proof_capacity_overflow_is_fail_closed", 1),
-        ("proof_verify_gate_fail_closed_and_cwe915_clamping", 3),
-        ("proof_inductive_temporal_transition_laws_unbounded", 4),
-    )
-
-    def _ok_result_body(harness_name: str) -> str:
-        return (
-            f"Check 1: proofs::{harness_name}.assertion.1\n"
-            "\t - Status: SUCCESS\n"
-            '\t - Description: "internal error: entered unreachable code"\n'
-            f"Check 2: proofs::{harness_name}.cover.1\n"
-            "\t - Status: SATISFIED\n"
-            '\t - Description: "covered condition"\n'
-            "Check 11: temporal::StreamingMonitor::<2, 4>::step.assertion.10\n"
-            "\t - Status: UNREACHABLE\n"
-            '\t - Description: "index out of bounds"\n'
-        )
-
-    def _build_log(
-        items: tuple[tuple[str, int | None, int | None, str, str, str, str], ...],
-        *,
-        include_results_header: bool = True,
-        include_summary_header: bool = True,
-    ) -> str:
-        blocks: list[str] = []
-        for name, sat, tot, result_body, failed_line, cover_suffix, verdict in items:
-            results_header = "RESULTS:\n" if include_results_header else ""
-            summary_header = "SUMMARY:\n" if include_summary_header else ""
-            cover_line = (
-                f" ** {sat} of {tot} cover properties satisfied{cover_suffix}\n"
-                if sat is not None and tot is not None
-                else ""
-            )
-            blocks.append(
-                f"Checking harness proofs::{name}...\n"
-                "CBMC 6.11.0 (cbmc-6.11.0)\n"
-                "SAT checker: instance is SATISFIABLE\n"
-                "SAT checker: instance is UNSATISFIABLE\n"
-                "Runtime Solver: 0.05s\n\n"
-                f"{results_header}"
-                f"{result_body}\n"
-                f"{summary_header}"
-                f"{failed_line}\n"
-                f"{cover_line}\n"
-                f"VERIFICATION:- {verdict}\n"
-            )
-        blocks.append("Complete - 5 successfully verified harnesses, 0 failures, 5 total.\n")
-        return "\n".join(blocks)
-
-    def _run_parser(log_name: str, content: str) -> subprocess.CompletedProcess[str]:
-        log_path = tmp_path / log_name
-        log_path.write_text(content, encoding="utf-8")
-        return subprocess.run(
-            [sys.executable, str(parser_script), str(log_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-    ok_failed_line = " ** 0 of 249 failed (11 unreachable)"
-    first_harness = harnesses[0][0]
-
-    # Realistic passing Kani 0.68.0 regular log: CBMC UNSATISFIABLE solver line +
-    # dead-branch callee UNREACHABLE check + `(11 unreachable)` on the failed summary line.
-    good_items = tuple(
-        (n, c, c, _ok_result_body(n), ok_failed_line, "", "SUCCESSFUL") for n, c in harnesses
-    )
-    good_content = _build_log(good_items)
-    res_good = _run_parser("good.log", good_content)
-    assert res_good.returncode == 0, res_good.stderr
-
-    # Missing harness (only 4 of 5) must fail.
-    assert _run_parser("short.log", _build_log(good_items[:-1])).returncode != 0
-
-    # Missing RESULTS: section must fail closed.
-    no_results_content = _build_log(good_items, include_results_header=False)
-    assert _run_parser("no_results.log", no_results_content).returncode != 0
-
-    # Missing SUMMARY: section must fail closed.
-    no_summary_content = _build_log(good_items, include_summary_header=False)
-    assert _run_parser("no_summary.log", no_summary_content).returncode != 0
-
-    # Non-zero failed check count on summary line must fail.
-    nonzero_failed = _build_log(
-        tuple(
-            (
-                n,
-                c,
-                c,
-                _ok_result_body(n),
-                " ** 1 of 249 failed" if idx == 0 else ok_failed_line,
-                "",
-                "SUCCESSFUL",
-            )
-            for idx, (n, c) in enumerate(harnesses)
-        )
-    )
-    assert _run_parser("nonzero_failed.log", nonzero_failed).returncode != 0
-
-    # Cover summary `(1 unreachable)` must fail.
-    cover_unreach_summary = _build_log(
-        tuple(
-            (
-                n,
-                0 if idx == 0 else c,
-                1 if idx == 0 else c,
-                _ok_result_body(n),
-                ok_failed_line,
-                " (1 unreachable)" if idx == 0 else "",
-                "SUCCESSFUL",
-            )
-            for idx, (n, c) in enumerate(harnesses)
-        )
-    )
-    assert _run_parser("cover_unreach_summary.log", cover_unreach_summary).returncode != 0
-
-    # Vacuous cover (0 of 1 satisfied despite VERIFICATION:- SUCCESSFUL) must fail.
-    vacuous_content = _build_log(
-        tuple(
-            (
-                n,
-                0 if idx == 0 else c,
-                c,
-                _ok_result_body(n),
-                ok_failed_line,
-                "",
-                "SUCCESSFUL",
-            )
-            for idx, (n, c) in enumerate(harnesses)
-        )
-    )
-    assert _run_parser("vacuous.log", vacuous_content).returncode != 0
-
-    # Partial cover satisfaction (1 of 2 satisfied) must fail.
-    partial_content = _build_log(
-        tuple(
-            (
-                n,
-                1 if idx == 0 else c,
-                2 if idx == 0 else c,
-                _ok_result_body(n),
-                ok_failed_line,
-                "",
-                "SUCCESSFUL",
-            )
-            for idx, (n, c) in enumerate(harnesses)
-        )
-    )
-    assert _run_parser("partial_cover.log", partial_content).returncode != 0
-
-    # Zero total covers (0 of 0 satisfied) must fail.
-    zero_cover_content = _build_log(
-        tuple(
-            (
-                n,
-                0 if idx == 0 else c,
-                0 if idx == 0 else c,
-                _ok_result_body(n),
-                ok_failed_line,
-                "",
-                "SUCCESSFUL",
-            )
-            for idx, (n, c) in enumerate(harnesses)
-        )
-    )
-    assert _run_parser("zero_cover.log", zero_cover_content).returncode != 0
-
-    # Missing cover summary line must fail.
-    missing_cover_content = _build_log(
-        tuple(
-            (
-                n,
-                None if idx == 0 else c,
-                None if idx == 0 else c,
-                _ok_result_body(n),
-                ok_failed_line,
-                "",
-                "SUCCESSFUL",
-            )
-            for idx, (n, c) in enumerate(harnesses)
-        )
-    )
-    assert _run_parser("missing_cover.log", missing_cover_content).returncode != 0
-
-    # VERIFICATION:- FAILED must fail.
-    failed_verdict_content = _build_log(
-        tuple(
-            (
-                n,
-                c,
-                c,
-                _ok_result_body(n),
-                ok_failed_line,
-                "",
-                "FAILED" if idx == 0 else "SUCCESSFUL",
-            )
-            for idx, (n, c) in enumerate(harnesses)
-        )
-    )
-    assert _run_parser("failed_verdict.log", failed_verdict_content).returncode != 0
-
-    # Harness-owned UNREACHABLE assertion, UNREACHABLE cover, UNSATISFIABLE cover,
-    # UNDETERMINED check, and FAILURE check must all be rejected.
-    bad_checks = (
-        (
-            "harness_unreach_assert",
-            f"Check 1: proofs::{first_harness}.assertion.1\n\t - Status: UNREACHABLE\n",
-        ),
-        (
-            "cover_unreach",
-            f"Check 2: proofs::{first_harness}.cover.1\n\t - Status: UNREACHABLE\n",
-        ),
-        (
-            "cover_unsat",
-            f"Check 2: proofs::{first_harness}.cover.1\n\t - Status: UNSATISFIABLE\n",
-        ),
-        (
-            "status_undetermined",
-            "Check 3: temporal::StreamingMonitor::<2, 4>::step.assertion.2\n\t - Status: UNDETERMINED\n",
-        ),
-        (
-            "status_failure",
-            f"Check 1: proofs::{first_harness}.assertion.1\n\t - Status: FAILURE\n",
-        ),
-    )
-    for case_name, bad_body in bad_checks:
-        bad_content = _build_log(
-            tuple(
-                (
-                    n,
-                    c,
-                    c,
-                    bad_body if idx == 0 else _ok_result_body(n),
-                    ok_failed_line,
-                    "",
-                    "SUCCESSFUL",
-                )
-                for idx, (n, c) in enumerate(harnesses)
-            )
-        )
-        res_bad = _run_parser(f"{case_name}.log", bad_content)
-        assert res_bad.returncode != 0, f"Kani parser failed to reject {case_name}"
+    # Proof #5 wording across code and docs must accurately describe Class 1
+    # code-to-recurrence faithfulness + zero stale state paired with Proof #1 (k <= 6).
+    for rel_path in (
+        "qadar-core/src/proofs/mod.rs",
+        "qadar-core/src/temporal.rs",
+        "README.md",
+        "docs/launch/blog-post.md",
+        "docs/launch/launch-kit.md",
+    ):
+        text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+        assert "code-to-recurrence" in text, f"{rel_path} must describe Proof #5 honestly"
+        assert "\u2200 k \u2208 \u2115" not in text, f"{rel_path} must not overstate Proof #5"
+        assert "Removes the bounded `k <= 6` horizon limit" not in text
 
 
 def test_ci_workflow_builds_single_wheel_and_avoids_legacy_core_install() -> None:

@@ -66,7 +66,7 @@ Example canonical byte string:
 - **Algorithm:** Ed25519 (RFC 8032).
 - **Key Encoding:** 32-byte public keys and 32-byte signing seeds encoded as 64 lowercase hexadecimal characters.
 - **Signature Encoding:** 64-byte Ed25519 signature over `canonical_payload_bytes(payload)`, encoded as 128 lowercase hexadecimal characters in `signature_hex`.
-- **Strict Verification:** Receivers MUST use **strict Ed25519 verification** (e.g., `ed25519-dalek` `VerifyingKey::verify_strict`), rejecting malleable signatures, small-order public keys, non-canonical encodings, malformed hex, or wrong byte lengths.
+- **Strict Verification & Weak-Key Rejection:** Receivers MUST reject weak/small-order Ed25519 public keys immediately after key decoding (`VerifyingKey::is_weak()`) and MUST use **strict Ed25519 verification** (e.g., `ed25519-dalek` `VerifyingKey::verify_strict`), rejecting malleable signatures, small-order public keys, non-canonical encodings, malformed hex, or wrong byte lengths.
 
 `SignedAttestation` JSON envelope:
 
@@ -122,10 +122,12 @@ To remain 100% backwards-compatible with v0.1 Ed25519 envelopes, `SignedAttestat
 }
 ```
 
-Mandatory verification rules for `alg: "webauthn-es256"`:
-1. **Challenge Binding:** Parse `client_data_json`, verify `type == "webauthn.get"`, and verify `challenge` equals unpadded `base64url(SHA-256(canonical_payload_bytes(payload)))`.
-2. **Hardware Presence & Biometric/PIN Verification:** Decode `authenticator_data_hex` (`>= 37` bytes) and verify both User Presence (`UP`, bit `0x01`) and User Verification (`UV`, bit `0x04`, matching `userVerification: "required"`) are set in `authenticatorData[32]`.
-3. **P-256 ECDSA Verification:** Parse the pinned issuer key as a hex-encoded SEC1 P-256 (`secp256r1`) public key (33-byte compressed or 65-byte uncompressed) and verify the ECDSA signature over `authenticatorData || SHA-256(clientDataJSON)`.
+Mandatory W3C WebAuthn Level 3 (§7.2) verification rules for `alg: "webauthn-es256"`:
+1. **Explicit Relying Party Policy (`WebAuthnPolicy`):** Receivers MUST be configured with an explicit `WebAuthnPolicy` (`expected_rp_id`, `expected_origins`, `allow_subdomains`, `require_uv`, `allow_cross_origin`, `expected_top_origins`, optional `stored_sign_count`, optional `expected_backup_eligible`). If `webauthn_policy` is omitted (`None`), every `alg: "webauthn-es256"` attestation MUST fail closed (`MissingWebAuthnPolicy`).
+2. **Raw `clientDataJSON` Hashing & Strict Duplicate-Key Parsing:** Receivers MUST hash the raw `client_data_json` UTF-8 bytes verbatim (`SHA-256(raw_cData)`) without re-serialization, parse JSON strictly rejecting duplicate keys while ignoring unknown browser extension fields (L3 §5.8.1), verify exact `type == "webauthn.get"`, and compare `challenge` in constant time (`subtle::ConstantTimeEq`) against unpadded `base64url(SHA-256(canonical_payload_bytes(payload)))`.
+3. **Strict `(scheme, host, port)` Origin & Cross-Origin Enforcement:** Receivers MUST parse `origin` as strict `(scheme, host, port)` (rejecting userinfo, paths, queries, fragments, scheme mismatches, and port mismatches such as `:9443` vs `:443`) and match against `expected_origins`. When `allow_subdomains == true`, subdomain origins MUST use `https:443` and match on a strict `.` label boundary (`host == rp_id || host.ends_with(".{rp_id}")`, rejecting suffix spoofs such as `hermit-crab.example` against `crab.example`). `crossOrigin == true` and unexpected `topOrigin` values MUST be rejected by default unless `allow_cross_origin == true` and `topOrigin` matches `expected_top_origins`.
+4. **`authenticatorData` Layout, `rpIdHash`, Flags & `signCount` Clone Detection:** Decode `authenticator_data_hex` (`>= 37` bytes, and exact `37` bytes when `AT == 0 && ED == 0`). Verify `rpIdHash == SHA-256(expected_rp_id)` in constant time (`subtle::ConstantTimeEq`). Require User Presence (`UP`, `0x01`) unconditionally, require User Verification (`UV`, `0x04`) when `require_uv == true`, reject inconsistent backup flags (`BS == 1 && BE == 0`), and enforce immutable `expected_backup_eligible` when configured. Whenever `received_sign_count != 0 || stored_sign_count != 0` (`||`, never `&&`), fail closed if `received_sign_count <= stored_sign_count` (while allowing `(0, 0)` for synced passkeys).
+5. **P-256 ECDSA Verification:** Parse the pinned issuer key as a hex-encoded SEC1 P-256 (`secp256r1`) public key (on-curve validated via `VerifyingKey::from_sec1_bytes`), decode the signature trying ASN.1 DER first (L3 §6.5.5) with 64-byte raw `r||s` fallback, preserve `p256` `NORMALIZE_S = false` compatibility for valid third-party high-S WebAuthn signatures, and verify ECDSA over `authenticatorData || SHA-256(raw_clientDataJSON)`. Receivers MUST NEVER use raw signature bytes as replay or deduplication keys.
 
 ### 2.6 Key Rotation & Revocation (`kid` Exact Lookup)
 
@@ -282,7 +284,7 @@ A conformant PCAA receiver MUST evaluate every incoming `SignedAttestation` thro
 |---|---|---|
 | 1 | `unknown_issuer` | Lookup key (`"<issuer>#<kid>"` when `kid` is non-empty, else `"<issuer>"`) is not present in the receiver's pinned `trusted_issuers` map (no silent fallback when `kid` is set). |
 | 2 | `empty_nonce` | `payload.nonce.trim()` is empty. |
-| 3 | `invalid_signature` | Strict signature check fails (Ed25519 `verify_strict` for `""`/`"ed25519"`, or WebAuthn P-256 ES256 with `UP`/`UV` + SHA-256 challenge binding for `"webauthn-es256"`), unsupported `alg`, or malformed key/signature encoding. |
+| 3 | `invalid_signature` | Strict signature or policy check fails (Ed25519 `is_weak()` rejection + `verify_strict` for `""`/`"ed25519"`, or missing `WebAuthnPolicy` / W3C WebAuthn L3 §7.2 `rpIdHash`, `(scheme, host, port)` `origin`, `crossOrigin`/`topOrigin`, `UP`/`UV`/`BE`/`BS`, `signCount`, and P-256 ES256 checks for `"webauthn-es256"`), unsupported `alg`, or malformed key/signature encoding. |
 | 4 | `expired` | `payload.exp <= now_epoch` (inclusive boundary: `exp == now_epoch` MUST be rejected). |
 | 5 | `replay_nonce` | `(payload.issuer, payload.nonce)` already appeared earlier in the same `ProofBundle` OR is present in the receiver's `consumed_nonces` store. |
 | 6 | `action_hash_mismatch` | `payload.action_hash` is non-empty AND `payload.action_hash != target_action.action_hash`. |

@@ -29,6 +29,7 @@ from qadar.checker import RuleViolation
 from qadar.dsl import resolve_rules
 from qadar.ir import CanonicalEvent
 from qadar.store import InMemoryNonceStore, NonceStore
+from qadar.webauthn import WebAuthnPolicy, coerce_webauthn_policy_dict
 
 
 @dataclass(frozen=True)
@@ -307,6 +308,7 @@ class ActionGuard:
         nonce_store: NonceStore | None = None,
         receiver_id: str = "",
         receiver_signing_key: str = "",
+        webauthn_policy: WebAuthnPolicy | Mapping[str, Any] | None = None,
     ) -> None:
         self.trusted_issuers: dict[str, str] = {str(k): str(v) for k, v in trusted_issuers.items()}
         self.rules: list[dict[str, Any]] = resolve_rules(rules)
@@ -315,6 +317,9 @@ class ActionGuard:
         )
         self.receiver_id: str = str(receiver_id)
         self._receiver_signing_key: str = str(receiver_signing_key)
+        self.webauthn_policy: dict[str, Any] | None = (
+            None if webauthn_policy is None else coerce_webauthn_policy_dict(webauthn_policy)
+        )
 
     @property
     def nonce_store(self) -> NonceStore:
@@ -413,6 +418,7 @@ class ActionGuard:
         event_id: str = "target_action",
         action_hash: str = "",
         context_events: Sequence[CanonicalEvent | Mapping[str, Any]] | None = None,
+        webauthn_policy: WebAuthnPolicy | Mapping[str, Any] | None = None,
     ) -> Verdict:
         """Verify a proposed side-effecting tool action against its proof bundle."""
         effective_now = int(time.time()) if now_epoch is None else int(now_epoch)
@@ -432,8 +438,14 @@ class ActionGuard:
                 else:
                     serialized_context.append(CanonicalEvent.from_dict(ev).to_dict())
 
+        effective_webauthn_policy = (
+            coerce_webauthn_policy_dict(webauthn_policy)
+            if webauthn_policy is not None
+            else self.webauthn_policy
+        )
+
         active_nonces = self._nonce_store.all_active(effective_now)
-        request = {
+        request: dict[str, Any] = {
             "trusted_issuers": self.trusted_issuers,
             "attestations": attestations,
             "target_action": {
@@ -449,6 +461,8 @@ class ActionGuard:
             "consumed_nonces": [[issuer, nonce] for issuer, nonce in active_nonces],
             "context_events": serialized_context,
         }
+        if effective_webauthn_policy is not None:
+            request["webauthn_policy"] = effective_webauthn_policy
 
         raw_outcome = qadar_core.verify_action_json(json.dumps(request))
         parsed = json.loads(raw_outcome)

@@ -28,7 +28,7 @@ Instead of giving an agent an ambient OAuth token (`deploy:write`) and hoping a 
 A few technical details that might be interesting:
 
 - **Live local demo (`python examples/invert_boundary_demo.py`) + Criterion benchmarks:** zero-dep HTTP `/deploy` server guarded by a 5-line `@guard.require_proof(...)` decorator blocks compaction authority laundering, stale-SHA post-edit deploys, and replay nonces in 124–296 µs end-to-end. In Criterion (`cargo bench -- --quick`), `verify_action/1` takes 56.6 µs (`549 µs` for 10, `2.78 ms` for 50) and `evaluate_trace_rules/1000` takes 43.0 µs (~43 ns/event).
-- **5/5 Kani formal proofs running live in GitHub Actions CI (1,619 CBMC checks, 10/10 `kani::cover!` properties, 0 failures; 8/8 CI jobs green):** includes `proof_inductive_temporal_transition_laws_unbounded` (11.92s, 503 checks, 4/4 covers) proving one-step inductive recurrence laws for all 8 operators from arbitrary symbolic prior state `(has_prev, prev)` for unbounded trace length (`∀ k ∈ ℕ`), plus bounded `k <= 6` equivalence (`44.86s`, with a `Since` mutation canary failing in `37.94s`), entity non-interference (`18.67s`), fail-closed capacity overflow (`2.53s`), and biconditional admission + CWE-915 clamping (`2.72s`).
+- **5/5 Kani formal proofs running live in GitHub Actions CI (1,619 CBMC checks, 10/10 `kani::cover!` properties + KaPilot vacuity probe gated by `scripts/kani_gate.py`):** includes `proof_inductive_temporal_transition_laws_unbounded` (11.92s, 503 checks, 4/4 covers) proving Proof Class 1 one-step code-to-recurrence faithfulness for all 8 operators + zero stale trailing slot state + panic/overflow freedom from arbitrary symbolic prior state `(has_prev, prev)`, paired with Proof #1's Proof Class 2 bounded `k <= 6` equivalence against an independent textbook quantifier oracle (`44.86s`, with a `Since` mutation canary failing in `37.94s`), entity non-interference (`18.67s`), fail-closed capacity overflow (`2.53s`), and biconditional admission + CWE-915 clamping (`2.72s`).
 - **Production receiver hardening & hardware approval:** pure-Rust `p256` WebAuthn ES256 verification (`userVerification: "required"`, SHA-256 canonical challenge binding) with zero-dep `WebAuthnApprovalServer` + `qadar approve`; crash-durable `SQLiteNonceStore` (WAL, `synchronous=FULL`, atomic `BEGIN IMMEDIATE` + `INSERT OR IGNORE` surviving restarts and 20-thread concurrency races); exact `<issuer>#<kid>` key rotation/revocation; signed bilateral `ExecutionReceipt`s; and `qadar keygen` (`0600`) + `qadar attest-cmd -- pytest -q` (hashing git `HEAD` + working tree with TOCTOU checks).
 - **Python PyO3 + 499 KiB WASM Node.js MCP receiver:** same `#![forbid(unsafe_code)]` crate builds a Python `abi3` wheel and a 499 KiB `qadar_core_bg.wasm` (`wasm-bindgen 0.2.130`). `wasm-sdk/` has zero npm deps and ships a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) verified for Node OpenSSL Ed25519 ↔ Rust WASM interop.
 - **Test & fuzz coverage:** 600 adversarial `proptest` fuzz cases across Ed25519, WebAuthn, `verify_action`, `evaluate_trace_rules`, `verify_receipt`, and bit-flipped signatures (0 panics, 100% fail-closed), 4,000 temporal differential `proptest` cases, 138 Python tests (84.54% coverage), 36 Rust tests, and 3 Node.js WASM/MCP E2E tests.
@@ -85,9 +85,9 @@ Durable SQLite WAL replay store, `kid` key rotation & signed receipts built in.
 ```text
 Under the hood: `#![forbid(unsafe_code)]` Rust Past-Time FO-LTL (PyO3 + 499 KiB WASM MCP receiver, ~43 ns/event).
 
-5/5 Kani proofs live in CI (1,619 checks, 10/10 covers):
-- Unbounded inductive laws (∀k∈ℕ)
-- Non-interference, overflow & CWE-915 clamp
+5/5 Kani proofs live in CI (1,619 checks, 10/10 covers + KaPilot vacuity):
+- Class 1 recurrence faithfulness + zero stale state
+- Class 2 k<=6 oracle, non-interference, overflow & CWE-915 clamp
 600 fuzz cases: 0 panics.
 ```
 
@@ -133,9 +133,9 @@ Two things immediately broke on the first `cargo kani` run that might save other
 1. **Branching recursion in the reference oracle exploded CBMC.** My textbook evaluator recursed on child AST nodes inside `while` loops for `Once`/`Since`, and CBMC chewed past 180s without terminating. Replacing it with a flat bottom-up stack table (`eval_reference_bounded`, iterating `node_idx = 0..dag.len()` in topological order) kept the exact textbook quantifier semantics (`∃ j`, `∀ k`) with zero recursion.
 2. **Per-slot scratchpad aliasing.** Storing `curr: [bool; MAX_NODES]` inside each `EntitySlot` and mutating via `&mut self.slots[slot_idx]` tripped CBMC on slot 1. Moving `curr` into a local stack array inside `step()` halved per-entity memory and fixed it immediately.
 
-Bounded equivalence up to `k <= 6` still left an obvious gap for longer traces, so I added a fifth harness (`proof_inductive_temporal_transition_laws_unbounded`) that starts from arbitrary symbolic prior state `(has_prev, prev)` and proves the one-step inductive recurrence laws for all 8 operators (`Atom`, `Not`, `And`, `Or`, `Yesterday`, `Once`, `Historically`, `Since`), covering unbounded trace length (`∀ k ∈ ℕ`).
+Bounded equivalence up to `k <= 6` still left an obvious question about arbitrary prior states and trailing slot cleanup, so I added a fifth harness (`proof_inductive_temporal_transition_laws_unbounded`, Proof Class 1) that starts from arbitrary symbolic prior state `(has_prev, prev)` and proves one-step code-to-recurrence faithfulness for all 8 operators (`Atom`, `Not`, `And`, `Or`, `Yesterday`, `Once`, `Historically`, `Since`), zero stale trailing slot state, and panic/overflow freedom — paired with Proof #1's Proof Class 2 bounded (`k <= 6`) equivalence against the independent textbook quantifier oracle.
 
-Final numbers running live in GitHub Actions CI (5/5 Kani harnesses verified, 1,619 CBMC checks, 10/10 `kani::cover!` properties, 0 failures; 8/8 CI jobs green):
+Final numbers running live in GitHub Actions CI (5/5 Kani harnesses verified, 1,619 CBMC checks, 10/10 `kani::cover!` properties + KaPilot vacuity probe gated by `scripts/kani_gate.py`):
 - `proof_inductive_temporal_transition_laws_unbounded`: 11.92s (503 checks, 4/4 covers)
 - `proof_capacity_overflow_is_fail_closed`: 2.53s (233 checks, 1/1 cover)
 - `proof_verify_gate_fail_closed_and_cwe915_clamping`: 2.72s (249 checks, 3/3 covers)
@@ -147,7 +147,7 @@ To confirm the equivalence harness actually had teeth, I dropped the `curr[a]` i
 Repo (harnesses in `qadar-core/src/proofs/mod.rs`):
 https://github.com/ptimizeroracle/qadar
 
-Honest caveat: bounded trace-vs-reference equivalence still caps around `k = 6` on 6-node DAGs before SAT time climbs, which is why we paired it with the one-step inductive transition harness over arbitrary `(has_prev, prev)` for `∀ k ∈ ℕ`. For folks verifying streaming state machines in Rust: do you stick with inductive Kani harnesses, or switch to Verus or Lean 4?
+Honest caveat: bounded equivalence against the independent textbook quantifier oracle caps around `k = 6` on 6-node DAGs before SAT time climbs, which is why we paired it with Proof #5's Proof Class 1 one-step code-to-recurrence faithfulness + zero stale state harness over arbitrary `(has_prev, prev)` (rather than claiming Proof #5 alone is an independent unbounded quantifier theorem). For folks verifying streaming state machines in Rust: do you stick with bounded Kani + Class 1 recurrence harnesses, or switch to Verus or Lean 4?
 ```
 
 ### Post B: `r/LocalLLaMA` (Day 4 — Coding-Agent Compaction Drift & Receiver-Side Proof Angle)
@@ -210,7 +210,7 @@ Current MCP `attestation/tool-call` drafts bind a single invocation's identity, 
 - Ensuring `refund(order_id)` only executes if `kyc_verified(order_id)` was signed for that exact entity (preventing cross-entity confusion).
 - Preventing context-compaction authority laundering (CSA Nov 2026) and JSON trust-label mass assignment (FIDES CWE-915) by refusing to derive authority from LLM context or unsigned traces.
 
-We put together a minimal, vendor-neutral wire spec (**PCAA v0.1**) and a `#![forbid(unsafe_code)]` Rust reference verifier (Python PyO3 + 499 KiB `qadar_core_bg.wasm` with a zero-npm-dep Node.js stdio JSON-RPC 2.0 MCP receiver in `wasm-sdk/src/mcp_receiver.mjs`, verified by 5/5 Kani CBMC proofs live in CI with 1,619 checks and 10/10 covers, including unbounded inductive transition laws for `∀ k ∈ ℕ`):
+We put together a minimal, vendor-neutral wire spec (**PCAA v0.1**) and a `#![forbid(unsafe_code)]` Rust reference verifier (Python PyO3 + 499 KiB `qadar_core_bg.wasm` with a zero-npm-dep Node.js stdio JSON-RPC 2.0 MCP receiver in `wasm-sdk/src/mcp_receiver.mjs`, verified by 5/5 Kani CBMC proofs live in CI with 1,619 checks, 10/10 covers, and a KaPilot vacuity gate — pairing Proof Class 1 code-to-recurrence faithfulness + zero stale state with Proof Class 2 bounded `k <= 6` independent quantifier equivalence):
 
 - **Canonical 10-field `AttestationPayload`** signed with strict Ed25519 or hardware WebAuthn P-256 (`alg: "webauthn-es256"`, `UP`/`UV` required, SHA-256 canonical challenge binding) over sorted compact UTF-8 JSON.
 - **Zero-downtime `kid` key rotation & bilateral receipts:** exact `<issuer>#<kid>` lookup (zero silent fallback) and Ed25519-signed `ExecutionReceiptPayload` for receiver non-repudiation.

@@ -97,6 +97,7 @@ fn build_verify_request(num_attestations: usize) -> VerifyActionRequest {
         now_epoch: 1_765_000_000,
         consumed_nonces: vec![],
         context_events: vec![],
+        webauthn_policy: None,
     }
 }
 

@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  ASYNC_NONCE_STORE_RULE_ID,
   QadarWasmGuard,
   computeActionHash,
   evaluateTrace,
@@ -23,7 +24,7 @@ import {
   guardMcpToolHandler,
   wrapMcpServer,
 } from "../src/mcp_middleware.mjs";
-import { DEPLOY_PROD_RULE, PROOF_REJECTED_CODE } from "../src/mcp_receiver.mjs";
+import { DEPLOY_PROD_RULE, PROOF_REJECTED_CODE, createMcpHandler } from "../src/mcp_receiver.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MCP_RECEIVER_PATH = path.resolve(__dirname, "..", "src", "mcp_receiver.mjs");
@@ -1380,4 +1381,545 @@ test("Test 6: Keyless GitHub Actions OIDC RS256, revokedKids, and SignedKeySet i
   });
   assert.equal(vRevoked.allowed, false);
   assert.equal(vRevoked.rejected_attestations[0].reason, "key_revoked");
+});
+
+// ============================================================================
+// Tests 7-17: Persistent external async nonceStore (issue #40, HA replay)
+// ============================================================================
+const HA_STATE_HASH = "sha:ha777";
+const HA_EXP = 1900000000;
+
+/**
+ * Shared external nonce store simulating Redis / Postgres reached over the
+ * network: every claim awaits a timer (I/O latency) and then checks and sets
+ * all keys in one synchronous turn, which is atomic like a Lua script or an
+ * SQL transaction. No socket is opened.
+ */
+function createSharedAsyncNonceStore({ delayMs = 1 } = {}) {
+  const backing = new Map();
+  const calls = { claimBatch: [], contains: 0 };
+  return {
+    backing,
+    calls,
+    async claimBatch(entries, nowEpoch) {
+      calls.claimBatch.push({ entries: structuredClone(entries), nowEpoch });
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const seen = new Set();
+      for (const [issuer, nonce] of entries) {
+        const k = JSON.stringify([issuer, nonce]);
+        const exp = backing.get(k);
+        if ((exp !== undefined && exp > nowEpoch) || seen.has(k)) {
+          return { ok: false, conflict: [issuer, nonce] };
+        }
+        seen.add(k);
+      }
+      for (const [issuer, nonce, exp] of entries) {
+        backing.set(JSON.stringify([issuer, nonce]), exp);
+      }
+      return { ok: true, conflict: null };
+    },
+    contains(issuer, nonce, nowEpoch) {
+      calls.contains += 1;
+      const exp = backing.get(JSON.stringify([issuer, nonce]));
+      return exp !== undefined && exp > nowEpoch;
+    },
+  };
+}
+
+function makeHaIssuers() {
+  const ci = generateNodeEd25519Issuer("ci-runner");
+  const human = generateNodeEd25519Issuer("human-approver");
+  return {
+    ci,
+    human,
+    trustedIssuers: { "ci-runner": ci.publicKeyHex, "human-approver": human.publicKeyHex },
+  };
+}
+
+function makeHaBundle({ ci, human }, { ciNonce = "ha-ci-1", humanNonce = "ha-hu-1", exp = HA_EXP } = {}) {
+  return {
+    attestations: [
+      ci.signAttestation({
+        predicate: "tests_passed",
+        entity_key: "payments",
+        state_hash: HA_STATE_HASH,
+        seq: 1,
+        exp,
+        nonce: ciNonce,
+      }),
+      human.signAttestation({
+        predicate: "human_approved",
+        entity_key: "payments",
+        state_hash: HA_STATE_HASH,
+        seq: 2,
+        exp,
+        nonce: humanNonce,
+      }),
+    ],
+  };
+}
+
+function haVerifyParams(proof) {
+  return {
+    tool: "deploy.prod",
+    entityKey: "payments",
+    stateHash: HA_STATE_HASH,
+    proof,
+    nowEpoch: SPEC_NOW_EPOCH,
+  };
+}
+
+function haToolCall(id, proof) {
+  const meta = proof === undefined ? {} : { qadar_proof: proof };
+  return {
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: {
+      name: "deploy.prod",
+      arguments: { service: "payments", commit_sha: HA_STATE_HASH, run_id: "run-ha" },
+      _meta: meta,
+    },
+  };
+}
+
+function assertProofRejected(res, ruleId) {
+  assert.equal(res.result, undefined, `expected -32001, got ${JSON.stringify(res)}`);
+  assert.equal(res.error.code, PROOF_REJECTED_CODE);
+  assert.equal(res.error.data.code, "ProofRejected");
+  assert.equal(res.error.data.allowed, false);
+  if (ruleId) {
+    assert.ok(
+      res.error.data.violations.some((v) => v.rule_id === ruleId),
+      `expected rule_id ${ruleId}, got ${JSON.stringify(res.error.data.violations)}`,
+    );
+  }
+}
+
+test("Test 7: external async nonceStore persists replay state across QadarWasmGuard restarts", async () => {
+  const issuers = makeHaIssuers();
+  const store = createSharedAsyncNonceStore();
+  const bundle = makeHaBundle(issuers);
+
+  const podA = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    nonceStore: store,
+  });
+  assert.equal(podA.hasExternalNonceStore, true);
+  const first = await podA.verifyAndClaimAsync(haVerifyParams(bundle));
+  assert.equal(first.allowed, true, JSON.stringify(first));
+  assert.equal(first.accepted_attestation_count, 2);
+  assert.deepEqual(store.calls.claimBatch, [
+    {
+      entries: [
+        ["ci-runner", "ha-ci-1", HA_EXP],
+        ["human-approver", "ha-hu-1", HA_EXP],
+      ],
+      nowEpoch: SPEC_NOW_EPOCH,
+    },
+  ]);
+
+  // Simulated process restart: a brand-new guard sharing only the external store.
+  const podB = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    nonceStore: store,
+  });
+  const replay = await podB.verifyAsync(haVerifyParams(bundle));
+  assert.equal(replay.allowed, false);
+  assert.equal(replay.accepted_attestation_count, 1);
+  assert.deepEqual(
+    replay.rejected_attestations.map((r) => [r.index, r.issuer, r.nonce, r.reason]),
+    [[0, "ci-runner", "ha-ci-1", "replay_nonce"]],
+  );
+  assert.ok(replay.violations.some((v) => v.rule_id === "replay_protection"));
+
+  const fresh = await podB.verifyAndClaimAsync(
+    haVerifyParams(makeHaBundle(issuers, { ciNonce: "ha-ci-2", humanNonce: "ha-hu-2" })),
+  );
+  assert.equal(fresh.allowed, true);
+  assert.equal(store.backing.size, 4);
+  // DD-3: claimBatch is the only replay authority; contains is never called.
+  assert.equal(store.calls.contains, 0);
+  assert.equal(podB.consumedNonces.length, 0);
+});
+
+test("Test 8: createMcpHandler with external nonceStore: Pod A deploys, Pod B replay gets -32001", async () => {
+  const issuers = makeHaIssuers();
+  const store = createSharedAsyncNonceStore();
+  const config = { trustedIssuers: issuers.trustedIssuers, nowEpoch: SPEC_NOW_EPOCH, nonceStore: store };
+  const handlerA = createMcpHandler(config);
+  const handlerB = createMcpHandler(config);
+
+  const initPromise = handlerA({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+  assert.ok(initPromise instanceof Promise);
+  assert.equal((await initPromise).result.serverInfo.name, "qadar-wasm-mcp-receiver");
+  assert.equal(await handlerA({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
+
+  const bundle = makeHaBundle(issuers);
+  const okRes = await handlerA(haToolCall(2, bundle));
+  assert.equal(okRes.error, undefined, JSON.stringify(okRes));
+  assert.equal(okRes.id, 2);
+  assert.equal(okRes.result.structuredContent.deployed, true);
+  assert.equal(okRes.result.structuredContent.accepted_attestation_count, 2);
+
+  const replayRes = await handlerB(haToolCall(3, bundle));
+  assert.equal(replayRes.id, 3);
+  assertProofRejected(replayRes, "replay_protection");
+  assert.ok(replayRes.error.data.rejected_attestations.some((r) => r.reason === "replay_nonce"));
+  assert.equal(store.calls.claimBatch.length, 2);
+
+  // INV-9: without an external store the handler stays synchronous.
+  const syncHandler = createMcpHandler({ trustedIssuers: issuers.trustedIssuers, nowEpoch: SPEC_NOW_EPOCH });
+  const pong = syncHandler({ jsonrpc: "2.0", id: 9, method: "ping" });
+  assert.ok(!(pong instanceof Promise));
+  assert.deepEqual(pong, { jsonrpc: "2.0", id: 9, result: {} });
+  const syncDeploy = syncHandler(haToolCall(10, makeHaBundle(issuers, { ciNonce: "s1", humanNonce: "s2" })));
+  assert.ok(!(syncDeploy instanceof Promise));
+  assert.equal(syncDeploy.result.structuredContent.deployed, true);
+});
+
+test("Test 9: concurrent Promise.all race on one async handler admits exactly 1 caller", async () => {
+  const issuers = makeHaIssuers();
+  const store = createSharedAsyncNonceStore({ delayMs: 2 });
+  const handler = createMcpHandler({
+    trustedIssuers: issuers.trustedIssuers,
+    nowEpoch: SPEC_NOW_EPOCH,
+    nonceStore: store,
+  });
+  const bundle = makeHaBundle(issuers, { ciNonce: "race-ci", humanNonce: "race-hu" });
+  const N = 8;
+  const results = await Promise.all(
+    Array.from({ length: N }, (_, i) => handler(haToolCall(100 + i, bundle))),
+  );
+  const ok = results.filter((r) => r.result?.structuredContent?.deployed === true);
+  const rejected = results.filter((r) => r.error?.code === PROOF_REJECTED_CODE);
+  assert.equal(ok.length, 1);
+  assert.equal(rejected.length, N - 1);
+  for (const res of rejected) {
+    assertProofRejected(res, "replay_protection");
+  }
+  assert.deepEqual(
+    results.map((r) => r.id),
+    Array.from({ length: N }, (_, i) => 100 + i),
+  );
+  // Every caller passed WASM verification concurrently, so all reached claimBatch.
+  assert.equal(store.calls.claimBatch.length, N);
+  assert.equal(store.backing.size, 2);
+});
+
+test("Test 10: race across 4 independent pods sharing one external store admits exactly 1", async () => {
+  const issuers = makeHaIssuers();
+  const store = createSharedAsyncNonceStore({ delayMs: 1 });
+  const pods = Array.from({ length: 4 }, () =>
+    createMcpHandler({ trustedIssuers: issuers.trustedIssuers, nowEpoch: SPEC_NOW_EPOCH, nonceStore: store }),
+  );
+  const bundle = makeHaBundle(issuers, { ciNonce: "pods-ci", humanNonce: "pods-hu" });
+  const calls = [];
+  for (let round = 0; round < 3; round += 1) {
+    pods.forEach((pod, i) => calls.push(pod(haToolCall(`${round}-${i}`, bundle))));
+  }
+  const results = await Promise.all(calls);
+  assert.equal(results.filter((r) => r.result?.structuredContent?.deployed === true).length, 1);
+  assert.equal(results.filter((r) => r.error?.code === PROOF_REJECTED_CODE).length, calls.length - 1);
+});
+
+test("Test 11: throwing, rejecting, or malformed external nonceStore fails closed (-32001)", async () => {
+  const issuers = makeHaIssuers();
+  const bundle = makeHaBundle(issuers);
+
+  let syncThrows = 0;
+  const throwingHandler = createMcpHandler({
+    trustedIssuers: issuers.trustedIssuers,
+    nowEpoch: SPEC_NOW_EPOCH,
+    nonceStore: {
+      claimBatch() {
+        syncThrows += 1;
+        throw new Error("redis connection refused");
+      },
+    },
+  });
+  const thrown = await throwingHandler(haToolCall(1, bundle));
+  assertProofRejected(thrown, "nonce_store_error");
+  assert.match(
+    thrown.error.data.violations.find((v) => v.rule_id === "nonce_store_error").message,
+    /redis connection refused/,
+  );
+  assert.equal(syncThrows, 1);
+
+  const rejectingHandler = createMcpHandler({
+    trustedIssuers: issuers.trustedIssuers,
+    nowEpoch: SPEC_NOW_EPOCH,
+    nonceStore: {
+      async claimBatch() {
+        throw new Error("postgres statement timeout");
+      },
+    },
+  });
+  assertProofRejected(await rejectingHandler(haToolCall(2, bundle)), "nonce_store_error");
+
+  for (const bad of [undefined, null, "ok", 1, [true], { ok: "yes" }, { ok: 1 }, {}]) {
+    const guard = new QadarWasmGuard({
+      trustedIssuers: issuers.trustedIssuers,
+      rules: [DEPLOY_PROD_RULE],
+      nonceStore: { claimBatch: async () => bad },
+    });
+    const verdict = await guard.verifyAndClaimAsync(haVerifyParams(bundle));
+    assert.equal(verdict.allowed, false, `malformed result ${JSON.stringify(bad)} must deny`);
+    assert.ok(verdict.violations.some((v) => v.rule_id === "nonce_store_error"));
+  }
+
+  // { ok: false } without a conflict pair is a replay denial on the first entry.
+  const conflictGuard = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    nonceStore: { claimBatch: () => ({ ok: false }) },
+  });
+  const conflict = await conflictGuard.verifyAndClaimAsync(haVerifyParams(bundle));
+  assert.equal(conflict.allowed, false);
+  assert.equal(conflict.rejected_attestations[0].index, 0);
+  assert.equal(conflict.rejected_attestations[0].reason, "replay_nonce");
+});
+
+test("Test 12: invalid, denied, or unproven bundles never call claimBatch", async () => {
+  const issuers = makeHaIssuers();
+  const store = createSharedAsyncNonceStore();
+  const handler = createMcpHandler({
+    trustedIssuers: issuers.trustedIssuers,
+    nowEpoch: SPEC_NOW_EPOCH,
+    nonceStore: store,
+  });
+
+  const tampered = makeHaBundle(issuers, { ciNonce: "t-ci", humanNonce: "t-hu" });
+  tampered.attestations[0].signature_hex = "00".repeat(64);
+  const badSig = await handler(haToolCall(1, tampered));
+  assertProofRejected(badSig);
+  assert.equal(badSig.error.data.rejected_attestations[0].reason, "invalid_signature");
+
+  const onlyCi = makeHaBundle(issuers, { ciNonce: "o-ci", humanNonce: "o-hu" });
+  onlyCi.attestations.pop();
+  assertProofRejected(await handler(haToolCall(2, onlyCi)), "proof_carrying_deploy");
+
+  const missing = await handler(haToolCall(3, undefined));
+  assertProofRejected(missing);
+  assert.equal(missing.error.data.missing_proof, true);
+
+  const expired = makeHaBundle(issuers, { ciNonce: "e-ci", humanNonce: "e-hu", exp: SPEC_NOW_EPOCH });
+  assertProofRejected(await handler(haToolCall(4, expired)));
+
+  assertProofRejected(await handler(haToolCall(5, "!!!corrupt-header!!!")), "proof_parse_error");
+
+  assert.equal(store.calls.claimBatch.length, 0);
+  assert.equal(store.calls.contains, 0);
+  assert.equal(store.backing.size, 0);
+});
+
+test("Test 13: sync verify() with an external nonceStore fails closed and names verifyAndClaimAsync", async () => {
+  const issuers = makeHaIssuers();
+  const store = createSharedAsyncNonceStore();
+  const guard = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    nonceStore: store,
+  });
+  const bundle = makeHaBundle(issuers);
+
+  const syncVerdict = guard.verify(haVerifyParams(bundle));
+  assert.ok(!(syncVerdict instanceof Promise));
+  assert.equal(syncVerdict.allowed, false);
+  assert.equal(syncVerdict.violations.length, 1);
+  assert.equal(syncVerdict.violations[0].rule_id, ASYNC_NONCE_STORE_RULE_ID);
+  assert.equal(ASYNC_NONCE_STORE_RULE_ID, "async_nonce_store_requires_async_verify");
+  assert.match(syncVerdict.violations[0].message, /verifyAndClaimAsync/);
+  assert.equal(store.calls.claimBatch.length, 0);
+  assert.equal(store.calls.contains, 0);
+
+  // The sync middleware path (mcp_middleware.mjs) uses verify() and so fails closed too.
+  let sideEffects = 0;
+  const guarded = guardMcpToolHandler(
+    guard,
+    {
+      tool: "deploy.prod",
+      entity: () => "payments",
+      stateHash: () => HA_STATE_HASH,
+      nowEpoch: () => SPEC_NOW_EPOCH,
+    },
+    () => {
+      sideEffects += 1;
+      return "deployed";
+    },
+  );
+  await assert.rejects(
+    () => guarded({}, { _meta: { qadar_proof: bundle } }),
+    (err) => err instanceof ProofRejectedError && err.code === PROOF_REJECTED_CODE,
+  );
+  assert.equal(sideEffects, 0);
+
+  // No nonce was burned by the denied sync calls: the async path still admits it once.
+  assert.equal((await guard.verifyAndClaimAsync(haVerifyParams(bundle))).allowed, true);
+  assert.equal((await guard.verifyAndClaimAsync(haVerifyParams(bundle))).allowed, false);
+});
+
+test("Test 14: verifyAndClaimAsync without an external store matches verify (built-in and legacy stores)", async () => {
+  const issuers = makeHaIssuers();
+  const builtIn = new QadarWasmGuard({ trustedIssuers: issuers.trustedIssuers, rules: [DEPLOY_PROD_RULE] });
+  assert.equal(builtIn.hasExternalNonceStore, false);
+  const bundle = makeHaBundle(issuers);
+  const asyncFirst = await builtIn.verifyAndClaimAsync(haVerifyParams(bundle));
+  assert.equal(asyncFirst.allowed, true);
+  assert.equal(builtIn.consumedNonces.length, 2);
+  const syncReplay = builtIn.verify(haVerifyParams(bundle));
+  assert.equal(syncReplay.allowed, false);
+  assert.ok(syncReplay.rejected_attestations.every((r) => r.reason === "replay_nonce"));
+  assert.deepEqual(await builtIn.verifyAsync(haVerifyParams(bundle)), syncReplay);
+
+  const legacyCalls = { contains: 0, recordBatch: 0 };
+  const legacyBacking = new Set();
+  const legacy = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    nonceStore: {
+      contains(issuer, nonce) {
+        legacyCalls.contains += 1;
+        return legacyBacking.has(`${issuer}\0${nonce}`);
+      },
+      recordBatch(entries) {
+        legacyCalls.recordBatch += 1;
+        for (const [issuer, nonce] of entries) legacyBacking.add(`${issuer}\0${nonce}`);
+        return { ok: true, conflict: null };
+      },
+    },
+  });
+  assert.equal(legacy.hasExternalNonceStore, false);
+  assert.equal((await legacy.verifyAndClaimAsync(haVerifyParams(bundle))).allowed, true);
+  assert.equal(legacyCalls.contains, 2);
+  assert.equal(legacyCalls.recordBatch, 1);
+  assert.equal(legacy.verify(haVerifyParams(bundle)).allowed, false);
+
+  // Never rejects, even on unusable input.
+  const broken = await builtIn.verifyAndClaimAsync(undefined);
+  assert.equal(broken.allowed, false);
+  assert.equal(broken.violations[0].rule_id, "verify_error");
+});
+
+test("Test 15: QadarWasmGuard validates nonceStore shapes", () => {
+  const trustedIssuers = { "ci-runner": SPEC_PUBKEY_HEX };
+  const make = (nonceStore) => new QadarWasmGuard({ trustedIssuers, nonceStore });
+  assert.throws(() => make({}), /claimBatch/);
+  assert.throws(() => make({ contains: () => false }), /recordBatch/);
+  assert.throws(() => make("redis://localhost"), TypeError);
+  assert.throws(() => make([]), TypeError);
+  assert.throws(() => make({ claimBatch: async () => ({ ok: true }), contains: 5 }), /contains/);
+  assert.equal(make({ claimBatch: async () => ({ ok: true }) }).hasExternalNonceStore, true);
+  // claimBatch selects external mode even if a legacy recordBatch is also present.
+  const both = make({
+    claimBatch: async () => ({ ok: true }),
+    contains: () => false,
+    recordBatch: () => ({ ok: true }),
+  });
+  assert.equal(both.hasExternalNonceStore, true);
+  assert.equal(make(null).hasExternalNonceStore, false);
+});
+
+test("Test 16: external claim conflicts map to the admitted attestation and burn no sibling nonce", async () => {
+  const issuers = makeHaIssuers();
+  const store = createSharedAsyncNonceStore();
+  const guard = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    nonceStore: store,
+  });
+  assert.equal(
+    (await guard.verifyAndClaimAsync(haVerifyParams(makeHaBundle(issuers, { ciNonce: "c1", humanNonce: "h1" }))))
+      .allowed,
+    true,
+  );
+
+  // Fresh ci nonce + already-claimed human nonce: denied on index 1, ci nonce not burned.
+  const overlap = await guard.verifyAndClaimAsync(
+    haVerifyParams(makeHaBundle(issuers, { ciNonce: "c2", humanNonce: "h1" })),
+  );
+  assert.equal(overlap.allowed, false);
+  assert.deepEqual(
+    overlap.rejected_attestations.map((r) => [r.index, r.issuer, r.predicate, r.nonce]),
+    [[1, "human-approver", "human_approved", "h1"]],
+  );
+  assert.equal(store.backing.has(JSON.stringify(["ci-runner", "c2"])), false);
+  assert.equal(store.backing.size, 2);
+
+  // A conflict pair that matches no admitted entry falls back to the first entry.
+  const bogus = new QadarWasmGuard({
+    trustedIssuers: issuers.trustedIssuers,
+    rules: [DEPLOY_PROD_RULE],
+    nonceStore: { claimBatch: () => ({ ok: false, conflict: ["someone", "else"] }) },
+  });
+  const bogusVerdict = await bogus.verifyAndClaimAsync(haVerifyParams(makeHaBundle(issuers)));
+  assert.equal(bogusVerdict.allowed, false);
+  assert.equal(bogusVerdict.rejected_attestations[0].index, 0);
+});
+
+test("Test 17: stdio MCP receiver writes pipelined responses in request order", async () => {
+  const issuers = makeHaIssuers();
+  const child = spawn(process.execPath, [MCP_RECEIVER_PATH], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      QADAR_TRUSTED_ISSUERS: JSON.stringify(issuers.trustedIssuers),
+      QADAR_NOW_EPOCH: String(SPEC_NOW_EPOCH),
+    },
+  });
+  let stderrOutput = "";
+  child.stderr.on("data", (chunk) => {
+    stderrOutput += chunk.toString("utf8");
+  });
+  const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const expectedIds = [];
+  const lines = [];
+  for (let i = 1; i <= 12; i += 1) {
+    let msg;
+    if (i % 4 === 0) {
+      msg = haToolCall(i, makeHaBundle(issuers, { ciNonce: `p-ci-${i}`, humanNonce: `p-hu-${i}` }));
+    } else if (i % 4 === 1) {
+      msg = { jsonrpc: "2.0", id: i, method: "ping" };
+    } else if (i % 4 === 2) {
+      msg = { jsonrpc: "2.0", id: i, method: "tools/list" };
+    } else {
+      msg = { jsonrpc: "2.0", id: i, method: "no/such/method" };
+    }
+    expectedIds.push(i);
+    lines.push(JSON.stringify(msg));
+  }
+  lines.splice(3, 0, JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+
+  try {
+    const received = [];
+    const done = new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`Timed out; got ${received.length} responses; stderr=${stderrOutput}`)),
+        10000,
+      );
+      rl.on("line", (line) => {
+        received.push(JSON.parse(line));
+        if (received.length === expectedIds.length) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+    child.stdin.write(`${lines.join("\n")}\n`);
+    await done;
+    assert.deepEqual(
+      received.map((r) => r.id),
+      expectedIds,
+    );
+    for (const res of received.filter((r) => r.id % 4 === 0)) {
+      assert.equal(res.result.structuredContent.deployed, true, JSON.stringify(res));
+    }
+  } finally {
+    rl.close();
+    child.stdin.end();
+    child.kill("SIGTERM");
+  }
+  assert.equal(stderrOutput, "");
 });

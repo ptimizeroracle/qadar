@@ -13,9 +13,14 @@ pub mod attestation;
 pub mod ir;
 pub mod oidc;
 pub mod receipt;
+pub mod store;
 pub mod temporal;
 pub mod verify;
 pub mod webauthn;
+
+pub use crate::store::{
+    verify_and_claim_action, BatchClaimOutcome, InMemoryNonceStore, NonceStore, NonceStoreError,
+};
 
 #[cfg(any(test, kani))]
 mod proofs;

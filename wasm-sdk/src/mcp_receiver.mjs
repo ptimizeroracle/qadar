@@ -6,6 +6,11 @@
  * before executing any side effect. Rejects unauthorized calls with JSON-RPC
  * error code `-32001` (`ProofRejected`).
  *
+ * `createMcpHandler({ nonceStore })` accepts an external async replay store
+ * (`{ claimBatch, contains? }`, e.g. Redis / Postgres shared by many pods). In
+ * that mode the handler returns a Promise and awaits
+ * `QadarWasmGuard.verifyAndClaimAsync` before any side effect.
+ *
  * Configuration via environment variables:
  * - `QADAR_TRUSTED_ISSUERS`: JSON object mapping issuer_id -> 64-char hex Ed25519 pubkey
  * - `QADAR_NOW_EPOCH`: optional Unix epoch seconds override for deterministic testing
@@ -88,10 +93,30 @@ function makeResult(id, result) {
   return { jsonrpc: "2.0", id, result };
 }
 
+function jsonRpcIdOf(msg) {
+  return typeof msg === "object" && msg !== null && !Array.isArray(msg) ? msg.id : null;
+}
+
+function errorText(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+
 /**
  * Create a stateless JSON-RPC request handler backed by a stateful QadarWasmGuard.
  *
- * @param {{ trustedIssuers: Record<string, string>, nowEpoch?: number | null, rules?: Array<Record<string, unknown>> }} config
+ * With no `nonceStore` or a synchronous `{ contains, recordBatch }` store the
+ * handler returns its response synchronously (unchanged behaviour). With an
+ * external async `{ claimBatch, contains? }` store it returns a Promise for
+ * every message; `tools/call` awaits `guard.verifyAndClaimAsync()` and the
+ * side effect runs only when every admitted nonce was claimed. The Promise
+ * never rejects: a denied verdict is JSON-RPC error `-32001` (`ProofRejected`).
+ *
+ * @param {{
+ *   trustedIssuers: Record<string, string>,
+ *   nowEpoch?: number | null,
+ *   rules?: Array<Record<string, unknown>>,
+ *   nonceStore?: object | null,
+ * }} config
  */
 export function createMcpHandler({
   trustedIssuers,
@@ -117,8 +142,67 @@ export function createMcpHandler({
     jwksSnapshots,
   });
   const version = wasmVersion();
+  const asyncMode = guard.hasExternalNonceStore;
 
-  return function handleMessage(msg) {
+  function toolCallResponse(id, verdict, { hasProof, t0, service, commitSha, runId }) {
+    const verifyLatencyUs = Number(process.hrtime.bigint() - t0) / 1000;
+
+    // Fail closed if either proof was absent or verification denied the action.
+    if (!hasProof || verdict.allowed !== true) {
+      return makeError(id, PROOF_REJECTED_CODE, formatRejectionSummary(verdict), {
+        code: "ProofRejected",
+        allowed: false,
+        missing_proof: !hasProof,
+        violations: verdict.violations ?? [],
+        rejected_attestations: verdict.rejected_attestations ?? [],
+        accepted_attestation_count: verdict.accepted_attestation_count ?? 0,
+        verify_latency_us: verifyLatencyUs,
+      });
+    }
+
+    // Side effect executes ONLY when verdict.allowed === true.
+    const payload = {
+      deployed: true,
+      service,
+      commit_sha: commitSha,
+      run_id: runId,
+      accepted_attestation_count: verdict.accepted_attestation_count,
+      verify_latency_us: verifyLatencyUs,
+      kernel: "qadar-core-wasm",
+      kernel_version: version,
+    };
+
+    return makeResult(id, {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(payload),
+        },
+      ],
+      structuredContent: payload,
+      isError: false,
+    });
+  }
+
+  function failClosedVerdict(err, service) {
+    return {
+      allowed: false,
+      violations: [
+        {
+          rule_id: "verify_error",
+          entity_key: service,
+          event_id: "target_action",
+          seq: 0,
+          message: `verification failed: ${errorText(err)}`,
+          witness_event_ids: [],
+        },
+      ],
+      rejected_attestations: [],
+      accepted_attestation_count: 0,
+    };
+  }
+
+  function handleMessage(msg) {
     if (typeof msg !== "object" || msg === null || Array.isArray(msg)) {
       return makeError(null, -32600, "Invalid Request: expected JSON-RPC object");
     }
@@ -223,8 +307,7 @@ export function createMcpHandler({
           ? nowEpoch
           : Math.floor(Date.now() / 1000);
 
-      const t0 = process.hrtime.bigint();
-      const verdict = guard.verify({
+      const verifyParams = {
         tool: "deploy.prod",
         entityKey: service,
         stateHash: commitSha,
@@ -232,47 +315,34 @@ export function createMcpHandler({
         nowEpoch: effectiveNow,
         runId,
         contextEvents,
-      });
-      const verifyLatencyUs = Number(process.hrtime.bigint() - t0) / 1000;
+      };
+      const context = { hasProof, t0: process.hrtime.bigint(), service, commitSha, runId };
 
-      // Fail closed if either proof was absent or verification denied the action.
-      if (!hasProof || verdict.allowed !== true) {
-        return makeError(id, PROOF_REJECTED_CODE, formatRejectionSummary(verdict), {
-          code: "ProofRejected",
-          allowed: false,
-          missing_proof: !hasProof,
-          violations: verdict.violations ?? [],
-          rejected_attestations: verdict.rejected_attestations ?? [],
-          accepted_attestation_count: verdict.accepted_attestation_count ?? 0,
-          verify_latency_us: verifyLatencyUs,
-        });
+      if (asyncMode) {
+        // External store: WASM verification, then one awaited atomic claimBatch.
+        return guard.verifyAndClaimAsync(verifyParams).then(
+          (verdict) => toolCallResponse(id, verdict, context),
+          (err) => toolCallResponse(id, failClosedVerdict(err, service), context),
+        );
       }
 
-      // Side effect executes ONLY when verdict.allowed === true.
-      const payload = {
-        deployed: true,
-        service,
-        commit_sha: commitSha,
-        run_id: runId,
-        accepted_attestation_count: verdict.accepted_attestation_count,
-        verify_latency_us: verifyLatencyUs,
-        kernel: "qadar-core-wasm",
-        kernel_version: version,
-      };
-
-      return makeResult(id, {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(payload),
-          },
-        ],
-        structuredContent: payload,
-        isError: false,
-      });
+      const verdict = guard.verify(verifyParams);
+      return toolCallResponse(id, verdict, context);
     }
 
     return isNotification ? null : makeError(id, -32601, `Method not found: ${method}`);
+  }
+
+  if (!asyncMode) {
+    return handleMessage;
+  }
+
+  return function handleMessageAsync(msg) {
+    return new Promise((resolve) => {
+      resolve(handleMessage(msg));
+    }).catch((err) =>
+      makeError(jsonRpcIdOf(msg), -32603, `Internal error: ${errorText(err)}`),
+    );
   };
 }
 
@@ -317,21 +387,32 @@ function startStdioServer() {
     crlfDelay: Infinity,
   });
 
+  // Responses are written strictly in request order, even when a handler
+  // result is a Promise (async nonce store) that settles out of order.
+  let outputChain = Promise.resolve();
+  const writeResponse = (response) => {
+    if (response !== null && response !== undefined) {
+      process.stdout.write(`${JSON.stringify(response)}\n`);
+    }
+  };
+
   rl.on("line", (line) => {
     const trimmed = line.trim();
     if (trimmed.length === 0) return;
 
-    let response;
+    let pending;
     try {
       const msg = JSON.parse(trimmed);
-      response = handleMessage(msg);
+      pending = handleMessage(msg);
     } catch (err) {
-      response = makeError(null, -32700, `Parse error: ${err.message}`);
+      pending = makeError(null, -32700, `Parse error: ${err.message}`);
     }
 
-    if (response !== null && response !== undefined) {
-      process.stdout.write(`${JSON.stringify(response)}\n`);
-    }
+    outputChain = outputChain
+      .then(() => pending)
+      .then(writeResponse, (err) => {
+        writeResponse(makeError(null, -32603, `Internal error: ${errorText(err)}`));
+      });
   });
 }
 

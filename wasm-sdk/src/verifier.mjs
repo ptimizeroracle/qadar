@@ -417,13 +417,127 @@ export function verifySignedKeySet(signedKeySet, authorityPubkeyHex, nowEpoch) {
   return JSON.parse(raw);
 }
 
+/** Rule id of the denial returned by sync `verify()` when an async external store is set. */
+export const ASYNC_NONCE_STORE_RULE_ID = "async_nonce_store_requires_async_verify";
+
+const NONCE_STORE_SHAPE_ERROR =
+  "nonceStore must provide claimBatch(entries, nowEpoch) (external async store) or " +
+  "contains(issuer, nonce, nowEpoch) and recordBatch(entries, nowEpoch) (synchronous store)";
+
+/**
+ * Return true when `store` is an external (possibly async) nonce store:
+ * an object with a `claimBatch(entries, nowEpoch)` function.
+ *
+ * @param {unknown} store
+ * @returns {boolean}
+ */
+export function isExternalNonceStore(store) {
+  return isPlainObject(store) && typeof store.claimBatch === "function";
+}
+
+function errorMessage(err) {
+  if (err instanceof Error) return err.message;
+  try {
+    return String(err);
+  } catch {
+    return "unknown error";
+  }
+}
+
+function failClosedOutcome(ruleId, message, entityKey, eventId) {
+  return {
+    allowed: false,
+    violations: [
+      {
+        rule_id: ruleId,
+        entity_key: String(entityKey ?? ""),
+        event_id: String(eventId ?? "target_action"),
+        seq: 0,
+        message,
+        witness_event_ids: [],
+      },
+    ],
+    rejected_attestations: [],
+    accepted_attestation_count: 0,
+  };
+}
+
+function isConflictPair(value) {
+  return (
+    Array.isArray(value) &&
+    value.length === 2 &&
+    typeof value[0] === "string" &&
+    typeof value[1] === "string"
+  );
+}
+
+/**
+ * Deny `outcome` in place for a replay conflict on one admitted entry.
+ * `conflict` selects the admitted entry; an unknown pair falls back to the first.
+ */
+function applyReplayConflict(outcome, acceptedEntries, conflict, entityKey, eventId) {
+  const pair = isConflictPair(conflict)
+    ? conflict
+    : [acceptedEntries[0].issuer, acceptedEntries[0].nonce];
+  const matched =
+    acceptedEntries.find((e) => e.issuer === pair[0] && e.nonce === pair[1]) ?? acceptedEntries[0];
+  outcome.allowed = false;
+  outcome.accepted_attestation_count = Math.max(0, (outcome.accepted_attestation_count ?? 0) - 1);
+  outcome.rejected_attestations = [
+    ...(outcome.rejected_attestations ?? []),
+    {
+      index: matched.idx,
+      issuer: matched.issuer,
+      predicate: matched.predicate,
+      nonce: matched.nonce,
+      reason: "replay_nonce",
+    },
+  ];
+  outcome.violations = [
+    ...(outcome.violations ?? []),
+    {
+      rule_id: "replay_protection",
+      entity_key: String(entityKey ?? ""),
+      event_id: String(eventId ?? "target_action"),
+      seq: 0,
+      message: "Concurrent replay detected while committing consumed nonces; action rejected fail-closed",
+      witness_event_ids: [`att:${matched.issuer}:${matched.nonce}`],
+    },
+  ];
+  return outcome;
+}
+
+/** Deny `outcome` in place because the external nonce store failed. */
+function applyStoreError(outcome, message, entityKey, eventId) {
+  outcome.allowed = false;
+  outcome.violations = [
+    ...(outcome.violations ?? []),
+    {
+      rule_id: "nonce_store_error",
+      entity_key: String(entityKey ?? ""),
+      event_id: String(eventId ?? "target_action"),
+      seq: 0,
+      message: `${message}; action rejected fail-closed`,
+      witness_event_ids: [],
+    },
+  ];
+  return outcome;
+}
+
 /**
  * Receiver-side stateful Proof-Carrying Action guard backed by qadar-core WASM.
  *
  * Pins trusted issuer Ed25519 / P-256 public keys, tracks consumed
- * `(issuer, nonce)` pairs via an O(k) lookup + atomic batch commit (using an
- * in-memory store by default or a caller-supplied `nonceStore` adapter), and
- * delegates cryptographic + temporal verification to `wasm_verify_action_json`.
+ * `(issuer, nonce)` pairs, and delegates cryptographic + temporal verification
+ * to `wasm_verify_action_json`. Replay state lives in one of:
+ *
+ * - the built-in in-memory store (default), or a caller-supplied synchronous
+ *   `{ contains, recordBatch }` adapter: use `verify()` (O(k) pre-check +
+ *   atomic batch commit), or
+ * - an external, possibly async `{ claimBatch, contains? }` store shared by
+ *   many processes or pods: use `await verifyAndClaimAsync()`, which runs the
+ *   full WASM verification first and then claims every admitted
+ *   `(issuer, nonce, exp)` in one `claimBatch` call (the only replay authority).
  */
 export class QadarWasmGuard {
   /**
@@ -436,6 +550,9 @@ export class QadarWasmGuard {
    *   nonceStore?: {
    *     contains: (issuer: string, nonce: string, nowEpoch: number) => boolean,
    *     recordBatch: (entries: Array<[string, string, number]>, nowEpoch: number) => { ok: boolean, conflict?: [string, string] | null },
+   *   } | {
+   *     claimBatch: (entries: Array<[string, string, number]>, nowEpoch: number) => { ok: boolean, conflict?: [string, string] | null } | Promise<{ ok: boolean, conflict?: [string, string] | null }>,
+   *     contains?: (issuer: string, nonce: string, nowEpoch: number) => boolean | Promise<boolean>,
    *   } | null,
    * }} options
    */
@@ -471,14 +588,21 @@ export class QadarWasmGuard {
     if (!isPlainObject(jwksSnapshots)) {
       throw new TypeError("jwksSnapshots must be a plain object mapping issuer -> JwksSnapshot");
     }
-    if (
-      nonceStore !== null &&
-      nonceStore !== undefined &&
-      (!isPlainObject(nonceStore) ||
+    const external = isExternalNonceStore(nonceStore);
+    if (nonceStore !== null && nonceStore !== undefined) {
+      if (!isPlainObject(nonceStore)) {
+        throw new TypeError(NONCE_STORE_SHAPE_ERROR);
+      }
+      if (external) {
+        if (nonceStore.contains !== undefined && typeof nonceStore.contains !== "function") {
+          throw new TypeError("nonceStore.contains must be a function when provided");
+        }
+      } else if (
         typeof nonceStore.contains !== "function" ||
-        typeof nonceStore.recordBatch !== "function")
-    ) {
-      throw new TypeError("nonceStore must provide contains(issuer, nonce, nowEpoch) and recordBatch(entries, nowEpoch)");
+        typeof nonceStore.recordBatch !== "function"
+      ) {
+        throw new TypeError(NONCE_STORE_SHAPE_ERROR);
+      }
     }
     /** @type {Record<string, string>} */
     this.trustedIssuers = {};
@@ -503,7 +627,9 @@ export class QadarWasmGuard {
     this._lastKeySetSeq = new Map();
     /** @type {Map<string, [string, string, number]>} */
     this._consumedNonces = new Map();
-    this._nonceStore = nonceStore ?? {
+    /** External async store (`claimBatch`), or null for the synchronous modes. */
+    this._externalNonceStore = external ? nonceStore : null;
+    this._nonceStore = nonceStore && !external ? nonceStore : {
       contains: (issuer, nonce, nowEpoch) => {
         const entry = this._consumedNonces.get(JSON.stringify([issuer, nonce]));
         if (!entry) return false;
@@ -532,6 +658,15 @@ export class QadarWasmGuard {
    */
   get consumedNonces() {
     return [...this._consumedNonces.values()].map(([iss, nonce]) => [iss, nonce]);
+  }
+
+  /**
+   * True when an external async `{ claimBatch }` store is configured; callers
+   * must then use `verifyAndClaimAsync()` (sync `verify()` fails closed).
+   * @returns {boolean}
+   */
+  get hasExternalNonceStore() {
+    return this._externalNonceStore !== null;
   }
 
   /**
@@ -576,7 +711,10 @@ export class QadarWasmGuard {
    * Verify a proposed side-effecting tool action against its proof bundle.
    *
    * Strictly fail-closed: malformed proof inputs or WASM deserialization errors
-   * return `{ allowed: false, ... }` without throwing.
+   * return `{ allowed: false, ... }` without throwing. When an external async
+   * `nonceStore` (`claimBatch`) is configured this synchronous method cannot
+   * claim nonces atomically and always denies (rule id
+   * `async_nonce_store_requires_async_verify`); use `verifyAndClaimAsync()`.
    *
    * @param {{
    *   tool: string,
@@ -593,36 +731,154 @@ export class QadarWasmGuard {
    *   maxTtlSecs?: number | bigint | null,
    * }} params
    */
-  verify({
-    tool,
-    entityKey,
-    stateHash = "",
-    proof = null,
-    nowEpoch = Math.floor(Date.now() / 1000),
-    runId = "",
-    eventId = "target_action",
-    actionHash = "",
-    contextEvents = [],
-    webauthnPolicy = undefined,
-    expectedAud = undefined,
-    maxTtlSecs = undefined,
-    revokedKids = undefined,
-    jwksSnapshots = undefined,
-  }) {
+  verify(params) {
+    if (this._externalNonceStore !== null) {
+      return failClosedOutcome(
+        ASYNC_NONCE_STORE_RULE_ID,
+        "QadarWasmGuard is configured with an external async nonceStore (claimBatch); " +
+          "the synchronous verify() cannot claim nonces atomically. " +
+          "Use `await guard.verifyAndClaimAsync(params)` instead.",
+        params?.entityKey,
+        params?.eventId,
+      );
+    }
+    const stage = this._verifyStage(params, { replayPrecheck: true });
+    if (stage.done) {
+      return stage.outcome;
+    }
+    const { outcome, acceptedEntries, effectiveNow, entityKey, eventId } = stage;
+
+    // Atomically consume all accepted (issuer, nonce, exp) tuples once the
+    // action is authorized so no sibling nonce is partially burned on race.
+    if (acceptedEntries.length > 0) {
+      const batchResult = this._nonceStore.recordBatch(
+        acceptedEntries.map((e) => [e.issuer, e.nonce, e.exp]),
+        effectiveNow,
+      );
+      if (!batchResult || batchResult.ok !== true) {
+        applyReplayConflict(outcome, acceptedEntries, batchResult?.conflict, entityKey, eventId);
+      }
+    }
+
+    return outcome;
+  }
+
+  /**
+   * Verify a proposed action and atomically claim its admitted nonces.
+   *
+   * With an external `nonceStore` (`claimBatch`): the bundle is verified in
+   * WASM first (an invalid or denied bundle never reaches the store), then all
+   * admitted `[issuer, nonce, exp]` entries are claimed with one awaited
+   * `claimBatch(entries, nowEpoch)` call. `contains` is never called. A
+   * result other than `{ ok: true }` denies the action: `{ ok: false }` is a
+   * replay (`replay_nonce` / `replay_protection`); a throw, a rejection or a
+   * malformed result is a store failure (`nonce_store_error`).
+   *
+   * Without an external store this resolves to the same outcome as `verify()`.
+   * The returned Promise never rejects.
+   *
+   * @param {Parameters<QadarWasmGuard["verify"]>[0]} params
+   * @returns {Promise<ReturnType<QadarWasmGuard["verify"]>>}
+   */
+  async verifyAndClaimAsync(params) {
+    const store = this._externalNonceStore;
+    const entityKeyHint = isPlainObject(params) ? params.entityKey : undefined;
+    const eventIdHint = isPlainObject(params) ? params.eventId : undefined;
+    if (store === null) {
+      try {
+        return this.verify(params);
+      } catch (err) {
+        return failClosedOutcome("verify_error", errorMessage(err), entityKeyHint, eventIdHint);
+      }
+    }
+
+    let stage;
+    try {
+      stage = this._verifyStage(params, { replayPrecheck: false });
+    } catch (err) {
+      return failClosedOutcome("verify_error", errorMessage(err), entityKeyHint, eventIdHint);
+    }
+    if (stage.done) {
+      return stage.outcome;
+    }
+    const { outcome, acceptedEntries, effectiveNow, entityKey, eventId } = stage;
+    if (acceptedEntries.length === 0) {
+      return outcome;
+    }
+
+    let result;
+    try {
+      result = await store.claimBatch(
+        acceptedEntries.map((e) => [e.issuer, e.nonce, e.exp]),
+        effectiveNow,
+      );
+    } catch (err) {
+      return applyStoreError(
+        outcome,
+        `nonceStore.claimBatch failed: ${errorMessage(err)}`,
+        entityKey,
+        eventId,
+      );
+    }
+    if (isPlainObject(result) && result.ok === true) {
+      return outcome;
+    }
+    if (isPlainObject(result) && result.ok === false) {
+      return applyReplayConflict(outcome, acceptedEntries, result.conflict, entityKey, eventId);
+    }
+    let shown;
+    try {
+      shown = JSON.stringify(result);
+    } catch {
+      shown = typeof result;
+    }
+    return applyStoreError(
+      outcome,
+      `nonceStore.claimBatch returned a malformed result (${shown}); expected { ok: boolean }`,
+      entityKey,
+      eventId,
+    );
+  }
+
+  /**
+   * Alias of `verifyAndClaimAsync()`.
+   *
+   * @param {Parameters<QadarWasmGuard["verify"]>[0]} params
+   * @returns {Promise<ReturnType<QadarWasmGuard["verify"]>>}
+   */
+  verifyAsync(params) {
+    return this.verifyAndClaimAsync(params);
+  }
+
+  /**
+   * Shared pre-claim stage: normalize inputs, optionally pre-check replay
+   * against the synchronous store, run WASM verification, and collect the
+   * admitted attestations. Returns `{ done: true, outcome }` when the request
+   * is already decided (fail-closed or denied), else the allowed outcome with
+   * its admitted entries.
+   */
+  _verifyStage(
+    {
+      tool,
+      entityKey,
+      stateHash = "",
+      proof = null,
+      nowEpoch = Math.floor(Date.now() / 1000),
+      runId = "",
+      eventId = "target_action",
+      actionHash = "",
+      contextEvents = [],
+      webauthnPolicy = undefined,
+      expectedAud = undefined,
+      maxTtlSecs = undefined,
+      revokedKids = undefined,
+      jwksSnapshots = undefined,
+    },
+    { replayPrecheck },
+  ) {
     const failClosed = (ruleId, message) => ({
-      allowed: false,
-      violations: [
-        {
-          rule_id: ruleId,
-          entity_key: String(entityKey ?? ""),
-          event_id: String(eventId ?? "target_action"),
-          seq: 0,
-          message,
-          witness_event_ids: [],
-        },
-      ],
-      rejected_attestations: [],
-      accepted_attestation_count: 0,
+      done: true,
+      outcome: failClosedOutcome(ruleId, message, entityKey, eventId),
     });
 
     let effectiveNow;
@@ -686,19 +942,22 @@ export class QadarWasmGuard {
       }
     }
 
-    // O(k) bundle-only replay pre-check against the nonce store.
+    // O(k) bundle-only replay pre-check against the synchronous nonce store.
+    // In external-store mode claimBatch is the only replay authority.
     const bundleConsumed = [];
-    const checkedKeys = new Set();
-    for (const att of attestations) {
-      const payload = att?.payload;
-      if (isPlainObject(payload)) {
-        const issuer = typeof payload.issuer === "string" ? payload.issuer : "";
-        const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
-        const key = JSON.stringify([issuer, nonce]);
-        if (issuer && nonce && !checkedKeys.has(key)) {
-          checkedKeys.add(key);
-          if (this._nonceStore.contains(issuer, nonce, effectiveNow)) {
-            bundleConsumed.push([issuer, nonce]);
+    if (replayPrecheck) {
+      const checkedKeys = new Set();
+      for (const att of attestations) {
+        const payload = att?.payload;
+        if (isPlainObject(payload)) {
+          const issuer = typeof payload.issuer === "string" ? payload.issuer : "";
+          const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
+          const key = JSON.stringify([issuer, nonce]);
+          if (issuer && nonce && !checkedKeys.has(key)) {
+            checkedKeys.add(key);
+            if (this._nonceStore.contains(issuer, nonce, effectiveNow)) {
+              bundleConsumed.push([issuer, nonce]);
+            }
           }
         }
       }
@@ -761,64 +1020,36 @@ export class QadarWasmGuard {
     }
 
     const outcome = JSON.parse(rawOutcome);
+    if (outcome.allowed !== true) {
+      return { done: true, outcome };
+    }
 
-    // Atomically consume all accepted (issuer, nonce, exp) tuples once the
-    // action is authorized so no sibling nonce is partially burned on race.
-    if (outcome.allowed === true) {
-      const rejectedIndices = new Set(
-        (outcome.rejected_attestations ?? []).map((r) => r.index),
-      );
-      const acceptedEntries = [];
-      for (let idx = 0; idx < attestations.length; idx += 1) {
-        if (rejectedIndices.has(idx)) continue;
-        const payload = attestations[idx]?.payload;
-        if (isPlainObject(payload)) {
-          const issuer = typeof payload.issuer === "string" ? payload.issuer : "";
-          const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
-          const predicate = typeof payload.predicate === "string" ? payload.predicate : "";
-          const exp = typeof payload.exp === "number" ? payload.exp : Number(payload.exp ?? 0);
-          if (issuer && nonce) {
-            acceptedEntries.push({ idx, issuer, predicate, nonce, exp });
-          }
-        }
-      }
-      if (acceptedEntries.length > 0) {
-        const batchResult = this._nonceStore.recordBatch(
-          acceptedEntries.map((e) => [e.issuer, e.nonce, e.exp]),
-          effectiveNow,
-        );
-        if (!batchResult || batchResult.ok !== true) {
-          const conflict = batchResult?.conflict ?? [acceptedEntries[0].issuer, acceptedEntries[0].nonce];
-          const matched = acceptedEntries.find(
-            (e) => e.issuer === conflict[0] && e.nonce === conflict[1],
-          ) ?? acceptedEntries[0];
-          outcome.allowed = false;
-          outcome.accepted_attestation_count = Math.max(0, (outcome.accepted_attestation_count ?? 0) - 1);
-          outcome.rejected_attestations = [
-            ...(outcome.rejected_attestations ?? []),
-            {
-              index: matched.idx,
-              issuer: matched.issuer,
-              predicate: matched.predicate,
-              nonce: matched.nonce,
-              reason: "replay_nonce",
-            },
-          ];
-          outcome.violations = [
-            ...(outcome.violations ?? []),
-            {
-              rule_id: "replay_protection",
-              entity_key: String(entityKey ?? ""),
-              event_id: String(eventId ?? "target_action"),
-              seq: 0,
-              message: "Concurrent replay detected while committing consumed nonces; action rejected fail-closed",
-              witness_event_ids: [`att:${matched.issuer}:${matched.nonce}`],
-            },
-          ];
+    // Admitted attestations: every request attestation not rejected by WASM.
+    const rejectedIndices = new Set(
+      (outcome.rejected_attestations ?? []).map((r) => r.index),
+    );
+    const acceptedEntries = [];
+    for (let idx = 0; idx < attestations.length; idx += 1) {
+      if (rejectedIndices.has(idx)) continue;
+      const payload = attestations[idx]?.payload;
+      if (isPlainObject(payload)) {
+        const issuer = typeof payload.issuer === "string" ? payload.issuer : "";
+        const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
+        const predicate = typeof payload.predicate === "string" ? payload.predicate : "";
+        const exp = typeof payload.exp === "number" ? payload.exp : Number(payload.exp ?? 0);
+        if (issuer && nonce) {
+          acceptedEntries.push({ idx, issuer, predicate, nonce, exp });
         }
       }
     }
 
-    return outcome;
+    return {
+      done: false,
+      outcome,
+      acceptedEntries,
+      effectiveNow,
+      entityKey,
+      eventId,
+    };
   }
 }

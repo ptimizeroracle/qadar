@@ -14,10 +14,12 @@ __version__ = "0.1.0"
 from toolguard._decision import Decision, DecisionAction
 from toolguard._models import RiskClass
 from toolguard._guard import ToolGuard
+from toolguard.gateway import evaluate
 
 __all__ = [
     "ToolGuard",
     "Decision",
     "DecisionAction",
     "RiskClass",
+    "evaluate",
 ]

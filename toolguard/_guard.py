@@ -22,6 +22,7 @@ from typing import Any
 
 from toolguard._decision import Decision, DecisionAction
 from toolguard._models import RiskClass
+from toolguard.ledger import Ledger
 
 logger = logging.getLogger(__name__)
 
@@ -35,24 +36,35 @@ logger = logging.getLogger(__name__)
 def _normalize(tool_call: dict[str, Any]) -> dict[str, Any]:
     """Normalize a raw tool-call dict into canonical form.
 
-    (Stub — v1 delegates to the normalize module.  For now, pass through.)
+    Delegates to toolguard.normalize.normalize() and returns a dict
+    with ``"tool"``, ``"command"``, and ``"arguments"`` keys for
+    downstream modules.
     """
-    return dict(tool_call)
+    from toolguard.normalize import normalize
+
+    nc = normalize(tool_call)
+    return {
+        "tool": nc.tool_name,
+        "command": nc.command,
+        "arguments": nc.original_args,
+    }
 
 
 def _classify_risk(normalized: dict[str, Any]) -> RiskClass:
     """Classify the action on the risk taxonomy.
 
-    (Stub — always returns READ_ONLY.  Real classification ships in task 2.)
+    Delegates to toolguard.risk.classify() using the normalized
+    command and arguments.
     """
-    tool = (normalized.get("tool") or "").lower()
-    args = str(normalized.get("arguments", {}))
-    # Stub: look for destructive keywords in args to demonstrate the pipe
-    destructive_keywords = {"drop", "delete", "rm -rf", "force-push", "truncate"}
-    args_lower = args.lower()
-    if any(kw in args_lower for kw in destructive_keywords):
-        return RiskClass.DESTRUCTIVE
-    return RiskClass.READ_ONLY
+    from toolguard.risk import classify
+    from toolguard.normalize import NormalizedCall
+
+    nc = NormalizedCall(
+        tool_name=normalized.get("tool", "unknown"),
+        command=normalized.get("command", ""),
+        original_args=normalized.get("arguments", {}),
+    )
+    return classify(nc)
 
 
 def _evaluate_policy(
@@ -60,28 +72,24 @@ def _evaluate_policy(
 ) -> tuple[DecisionAction, str]:
     """Evaluate built-in Rego rules against the normalized call.
 
-    (Stub — v1 uses hard-coded rules.  OPA engine integration ships in task 3.)
+    Delegates to toolguard.policy.evaluate() for the real rule
+    evaluation; the stub logic is removed.
     """
-    if risk == RiskClass.DESTRUCTIVE:
-        return DecisionAction.REQUIRE_APPROVAL, "destructive action requires human approval"
-    if risk == RiskClass.EXFILTRATION:
-        return DecisionAction.DENY, "exfiltration blocked by default policy"
-    if risk == RiskClass.CREDENTIAL_TOUCHING:
-        return DecisionAction.REQUIRE_APPROVAL, "credential access requires approval"
-    if risk == RiskClass.REVERSIBLE_WRITE:
-        return DecisionAction.ALLOW, "reversible write allowed"
-    return DecisionAction.ALLOW, "read-only operation allowed"
+    from toolguard.policy import evaluate as policy_evaluate
+    from toolguard.normalize import NormalizedCall
+
+    call = NormalizedCall(
+        tool_name=normalized.get("tool", "unknown"),
+        command=normalized.get("command", ""),
+        original_args=normalized.get("arguments", {}),
+    )
+    decision = policy_evaluate(call, risk)
+    return decision.action, decision.reason
 
 
-def _write_ledger(decision: Decision) -> Decision:
-    """Append a signed decision to the hash-chained ledger.
-
-    (Stub — v1 computes the decision_id and returns the frozen Decision.
-    Disk write ships in task 4.)
-    """
-    # Compute the id so the caller gets a valid decision_id
-    object.__setattr__(decision, "decision_id", decision.compute_id())
-    return decision
+def _write_ledger(decision: Decision, ledger: Ledger, tool_call: dict[str, Any]) -> Decision:
+    """Append a signed decision to the hash-chained ledger."""
+    return ledger.append(decision, tool_call)
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +130,7 @@ class ToolGuard:
         """
         self._policy_dir = policy_dir
         self._ledger_path = ledger_path
-        self._prev_decision_id: str | None = None
+        self._ledger = Ledger(ledger_path)
 
     def evaluate(self, tool_call: dict[str, Any]) -> Decision:
         """Evaluate one tool-call against the policy engine.
@@ -154,9 +162,6 @@ class ToolGuard:
             reason=reason,
             tool_name=normalized.get("tool", "unknown"),
             normalized_args=normalized.get("arguments", {}),
-            prev_decision_id=self._prev_decision_id or "",
         )
 
-        decision = _write_ledger(decision)
-        self._prev_decision_id = decision.decision_id
-        return decision
+        return _write_ledger(decision, self._ledger, tool_call)

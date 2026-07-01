@@ -141,6 +141,11 @@ class ProxyServer:
                 name=name,
                 arguments=arguments,
             )
-            return list(result.content)
+            # Return the full CallToolResult so structuredContent
+            # (outputSchema) is preserved for the downstream client.
+            # Returning just result.content strips structuredContent
+            # and triggers outputSchema validation errors in MCP SDK
+            # versions that support structured output.
+            return result
 
         return server

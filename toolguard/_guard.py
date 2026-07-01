@@ -39,10 +39,23 @@ def _normalize(tool_call: dict[str, Any]) -> dict[str, Any]:
     Delegates to toolguard.normalize.normalize() and returns a dict
     with ``"tool"``, ``"command"``, and ``"arguments"`` keys for
     downstream modules.
+
+    When normalization fails (schema not recognized / unparseable),
+    returns a dict with ``"fail_closed"`` set to a reason string.
+    Callers MUST check for this and return a DENY Decision.
     """
     from toolguard.normalize import normalize
 
     nc = normalize(tool_call)
+
+    if not nc.is_valid:
+        return {
+            "fail_closed": nc._error or "normalization failed — failing closed",
+            "tool": nc.tool_name,
+            "command": nc.command,
+            "arguments": nc.original_args,
+        }
+
     return {
         "tool": nc.tool_name,
         "command": nc.command,
@@ -140,6 +153,9 @@ class ToolGuard:
 
             normalize → classify → evaluate-policy → write-ledger → return
 
+        FAIL-CLOSED: This method NEVER raises.  For any input that
+        cannot be confidently parsed, it returns a DENY Decision.
+
         Parameters
         ----------
         tool_call:
@@ -152,16 +168,47 @@ class ToolGuard:
             A frozen dataclass with ``action``, ``risk_class``, ``reason``,
             and a ledger-backed ``decision_id``.
         """
-        normalized = _normalize(tool_call)
-        risk = _classify_risk(normalized)
-        action, reason = _evaluate_policy(normalized, risk)
+        try:
+            normalized = _normalize(tool_call)
 
-        decision = Decision(
-            action=action,
-            risk_class=risk,
-            reason=reason,
-            tool_name=normalized.get("tool", "unknown"),
-            normalized_args=normalized.get("arguments", {}),
-        )
+            # Check for normalization failure
+            if "fail_closed" in normalized:
+                reason = normalized["fail_closed"]
+                from toolguard._decision import DecisionAction as DA
+                from toolguard._models import RiskClass as RC
+                return Decision(
+                    action=DA.DENY,
+                    risk_class=RC.DESTRUCTIVE,
+                    reason=reason,
+                    tool_name="unknown",
+                    normalized_args={},
+                )
 
-        return _write_ledger(decision, self._ledger, tool_call)
+            risk = _classify_risk(normalized)
+            action, reason = _evaluate_policy(normalized, risk)
+
+            decision = Decision(
+                action=action,
+                risk_class=risk,
+                reason=reason,
+                tool_name=normalized.get("tool", "unknown"),
+                normalized_args=normalized.get("arguments", {}),
+            )
+
+            return _write_ledger(decision, self._ledger, tool_call)
+
+        except Exception as exc:
+            logger.error(
+                "ToolGuard.evaluate() caught exception — failing closed: %s: %s",
+                type(exc).__name__, exc,
+            )
+            return Decision(
+                action=DecisionAction.DENY,
+                risk_class=RiskClass.DESTRUCTIVE,
+                reason=(
+                    "unrecognized/unparseable tool-call schema — failing closed "
+                    f"(internal error: {type(exc).__name__})"
+                ),
+                tool_name="unknown",
+                normalized_args={},
+            )

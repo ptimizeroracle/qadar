@@ -12,6 +12,25 @@ actually *do* — and it does so on structured arguments, not natural-language
 prompts.  Enforcement is out-of-process.  Every decision is recorded in a
 hash-chained, tamper-evident append-only ledger.
 
+**FAIL-CLOSED by default.**  If ToolGuard cannot confidently parse and classify
+a tool-call — regardless of schema — it denies the call.  A governance tool
+that fails open is worse than useless.
+
+## Supported Tool-Call Schemas
+
+ToolGuard normalizes all major AI agent tool-call conventions into a single
+canonical form before classification:
+
+| Schema        | Format                                                                 |
+|---------------|------------------------------------------------------------------------|
+| MCP / generic | `{"tool"\|"name": str, "arguments"\|"input"\|"args"\|"parameters": dict}` |
+| OpenAI        | `{"function": {"name": str, "arguments": <JSON string>}}`              |
+| OpenAI (flat) | `{"arguments": <JSON string>}`                                          |
+| Anthropic     | `{"name": str, "input": dict}`                                         |
+
+Unknown or malformed schemas are **denied immediately** — ToolGuard fails
+closed, never open.
+
 ---
 
 ## Why
@@ -203,7 +222,7 @@ DENIED before execution.  The hash-chained ledger is verified.
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 93 tests, all green
+pytest -q          # 202 tests, all green
 ```
 
 ---

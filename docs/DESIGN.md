@@ -13,6 +13,37 @@ classifies the action on a risk taxonomy, evaluates policy, and returns
 NeMo / Llama Guard look at text.  ToolGuard looks at what the tool will
 actually *do*.
 
+## Fail-Closed Principle
+
+ToolGuard's default posture is **FAIL-CLOSED**.  If a tool-call cannot be
+confidently parsed into a (tool_name, arguments) pair — regardless of whether
+the schema is MCP, OpenAI, Anthropic, or unknown — `evaluate()` returns a
+**DENY** Decision, never ALLOW.  `evaluate()` also **never raises**: it catches
+all exceptions internally and returns a fail-closed Decision.  A governance
+sidecar that raises or allows on unrecognized input is a false security layer.
+
+Fail-closed reason string: `"unrecognized/unparseable tool-call schema — failing closed"`.
+
+## Multi-Schema Normalization
+
+ToolGuard recognizes and canonicalizes four major tool-call conventions
+before classification and policy evaluation:
+
+| Schema            | Format                                                                    |
+|-------------------|---------------------------------------------------------------------------|
+| MCP / generic     | `{"tool"\|"name": str, "arguments"\|"input"\|"args"\|"parameters": dict}`   |
+| OpenAI function   | `{"function": {"name": str, "arguments": <JSON string>}}`                |
+| OpenAI top-level  | `{"arguments": <JSON string>}`                                            |
+| Anthropic         | `{"name": str, "input": dict}`                                            |
+
+Stringified JSON arguments (OpenAI convention) are parsed transparently.
+Unparseable JSON arguments cause immediate fail-closed denial.
+
+**Defense in depth:** ALL string values in the arguments dict are concatenated
+into the command text scanned by the risk classifier — not just known keys
+like `query`, `cmd`, or `sql`.  A destructive payload in an unexpected key
+(e.g., `{"foo": "rm -rf /"}`) is still detected and blocked.
+
 ---
 
 ## Deep Module Interface

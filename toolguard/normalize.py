@@ -269,8 +269,11 @@ def _value_to_text(value: Any) -> str:
 # Internal — SQL normalization
 # ---------------------------------------------------------------------------
 
-# SQL single-line comment: everything from '--' to end of line
-_SQL_COMMENT_RE = re.compile(r"--[^\n]*")
+# SQL single-line comment: '--' followed by whitespace, then everything to
+# end of line.  The whitespace requirement prevents shell flags like
+# '--force' from being mistaken for SQL comments when a shell command
+# appears under a 'database' tool name.
+_SQL_COMMENT_RE = re.compile(r"--(?:[ \t][^\n]*)?(?=\n|$)")
 
 # Multi-whitespace collapse
 _WHITESPACE_RE = re.compile(r"\s+")

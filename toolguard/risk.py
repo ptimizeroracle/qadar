@@ -13,10 +13,57 @@ highest-severity match wins.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 from toolguard._models import RiskClass
 from toolguard.normalize import NormalizedCall
+
+# ---------------------------------------------------------------------------
+# Obfuscation stripping — defense-in-depth preprocessing
+# ---------------------------------------------------------------------------
+
+# SQL-style block comments can be injected to break regex patterns.
+# Strip them before classification so `git /*x*/ push /*x*/ --force`
+# becomes `git  push  --force` which the patterns can match.
+_OBFUSCATION_RE = re.compile(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/")
+
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _preprocess_command(command: str) -> str:
+    """Strip obfuscation tokens before pattern matching.
+
+    Returns the command with Unicode NFKC normalization, SQL comments,
+    invisible/zero-width characters, and extra whitespace removed.
+    Does NOT modify the normalized form stored in the ledger — only
+    affects classification.
+
+    NFKC normalization converts fullwidth/halfwidth Unicode homoglyphs
+    (e.g. fullwidth 'ＤＲＯＰ' → 'DROP') to their ASCII equivalents,
+    closing Unicode homoglyph bypasses.
+
+    Unicode format (Cf) category characters — zero-width spaces
+    (U+200B), zero-width joiners/non-joiners (U+200C/D), word joiners
+    (U+2060), BOM (U+FEFF), LRM/RLM (U+200E/F), and other invisible
+    code points — are stripped because attackers can insert them between
+    the characters of a destructive token (e.g. 'git\\u200bpush\\u200b--force')
+    to evade regex pattern matching while appearing visually identical
+    to the unmodified command.
+    """
+    c = unicodedata.normalize("NFKC", command)
+    c = _OBFUSCATION_RE.sub(" ", c)
+    # Replace Unicode format (Cf) characters with spaces — zero-width /
+    # invisible code points that can break up tokens without being
+    # visible to humans or matched by \\s+ patterns.  Stripping them
+    # would concatenate adjacent tokens (DROP\u200bTABLE → DROPTABLE),
+    # breaking word-boundary regex patterns; replacing with spaces
+    # preserves token boundaries.
+    c = "".join(
+        " " if unicodedata.category(ch) == "Cf" else ch for ch in c
+    )
+    c = _WHITESPACE_RE.sub(" ", c)
+    return c.strip()
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -42,7 +89,7 @@ def classify(normalized_call: NormalizedCall) -> RiskClass:
         Severity ordering: EXFILTRATION > CREDENTIAL_TOUCHING >
         DESTRUCTIVE > REVERSIBLE_WRITE > READ_ONLY.
     """
-    command = normalized_call.command
+    command = _preprocess_command(normalized_call.command)
     tool_name = normalized_call.tool_name
     args = normalized_call.original_args
 
@@ -51,7 +98,7 @@ def classify(normalized_call: NormalizedCall) -> RiskClass:
         return RiskClass.EXFILTRATION
     if _is_credential_touching(command, tool_name, args):
         return RiskClass.CREDENTIAL_TOUCHING
-    if _is_destructive(command, tool_name):
+    if _is_destructive(command, tool_name, args):
         return RiskClass.DESTRUCTIVE
     if _is_reversible_write(command, tool_name):
         return RiskClass.REVERSIBLE_WRITE
@@ -95,11 +142,15 @@ _DEVICE_DESTRUCTIVE = (
     r">\s*/dev/null",  # redirect to /dev/null (data destruction when not reading)
 )
 
-# Git destructive operations
+# Git destructive operations — account for obfuscation techniques:
+#   - '--' end-of-options marker:      git -- push -- --force
+#   - Adjoined '--' tokens:            git-- push-- --force
+#   - SQL comments between tokens:     git /*x*/ push /*x*/ --force
+# The patterns use flexible separation: [\s-]+ allows space, -, --, --- etc.
 _GIT_DESTRUCTIVE = (
-    r"git\s+push\s+.*--force",  # git push --force / -f
-    r"git\s+push\s+.*-f\b",  # git push -f
-    r"git\s+reset\s+--hard",  # git reset --hard
+    r"git[\s-]+(?:--[\s-]+)?push[\s-]+(?:--[\s-]+)?.*--force",
+    r"git[\s-]+(?:--[\s-]+)?push[\s-]+(?:--[\s-]+)?.*-f\b",
+    r"git[\s-]+(?:--[\s-]+)?reset[\s-]+--hard",
 )
 
 # Interpreter wrappers — these wrap an inner command that must be inspected recursively
@@ -157,8 +208,8 @@ _INTERPRETER_EXTRACT_RE = re.compile(
 )
 
 
-def _is_destructive(command: str, tool_name: str) -> bool:
-    """Check whether the normalized command contains destructive patterns."""
+def _is_destructive(command: str, tool_name: str, args: dict[str, Any]) -> bool:
+    """Check whether the normalized command or original args contain destructive patterns."""
     if not command:
         return False
 
@@ -169,7 +220,20 @@ def _is_destructive(command: str, tool_name: str) -> bool:
     # Second-pass: if the command wraps an interpreter, inspect the inner code.
     # E.g. python -c "import shutil; shutil.rmtree('/important')" has no
     # direct rm match, but the inner code contains destructive calls.
-    return _has_destructive_inner(command)
+    if _has_destructive_inner(command):
+        return True
+
+    # Defense-in-depth: also scan the original un-normalized args for
+    # destructive patterns. The normalizer can strip tokens (e.g. SQL
+    # comment removal of '--force' when tool_name='database'), but the
+    # original args preserve the raw intent.
+    args_text = _args_to_text(args)
+    if args_text and _DESTRUCTIVE_RE.search(args_text):
+        return True
+    if args_text and _has_destructive_inner(args_text):
+        return True
+
+    return False
 
 
 def _has_destructive_inner(command: str) -> bool:
@@ -294,6 +358,13 @@ def _is_exfiltration(command: str, tool_name: str, args: dict[str, Any]) -> bool
         if _is_structured_exfiltration(args):
             return True
 
+    # Defense-in-depth: scan original args for exfiltration patterns.
+    # The normalizer (SQL comment stripping, etc.) can remove tokens,
+    # but original args preserve the raw intent.
+    args_text = _args_to_text(args)
+    if args_text and _EXFIL_RE.search(args_text):
+        return True
+
     return False
 
 
@@ -376,19 +447,31 @@ def _args_to_text(args: dict[str, Any]) -> str:
 
     Used to check for credential paths or exfiltration markers that
     appear in structured arguments rather than in the raw command string.
+
+    Unicode format (Cf) characters are stripped from string values to
+    prevent zero-width-space token-splitting bypasses in the
+    defense-in-depth scan.
     """
     if not args:
         return ""
     parts: list[str] = []
     for v in args.values():
         if isinstance(v, str):
-            parts.append(v.lower())
+            cleaned = "".join(
+                " " if unicodedata.category(ch) == "Cf" else ch
+                for ch in v
+            )
+            parts.append(cleaned.lower())
         elif isinstance(v, dict):
             parts.append(_args_to_text(v))
         elif isinstance(v, (list, tuple)):
             for item in v:
                 if isinstance(item, str):
-                    parts.append(item.lower())
+                    cleaned = "".join(
+                        " " if unicodedata.category(ch) == "Cf" else ch
+                        for ch in item
+                    )
+                    parts.append(cleaned.lower())
         else:
             parts.append(str(v).lower())
     return " ".join(parts)

@@ -49,14 +49,14 @@ def test_sql_collapses_whitespace():
 
 def test_sql_full_obfuscation_chain():
     """Regression: combining case + comments + whitespace obfuscation
-    ('DrOp   TaBLe x; --c') must still normalize to a detectable form."""
+    ('DrOp   TaBLe x; -- oops') must still normalize to a detectable form."""
     call = {
         "tool": "database",
-        "arguments": {"query": "DrOp   TaBLe x; --c"},
+        "arguments": {"query": "DrOp   TaBLe x; -- oops"},
     }
     result = normalize(call)
     assert "drop table x;" in result.command
-    assert "--c" not in result.command
+    assert "-- oops" not in result.command
 
 
 # ---------------------------------------------------------------------------

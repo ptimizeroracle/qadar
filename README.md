@@ -97,6 +97,35 @@ print(decision.reason)       # "destructive action requires human approval: 'rm 
 The agent runtime checks `decision.action` and either executes, awaits human
 approval, or rejects — before the tool server is touched.
 
+### Rego Policy Engine (OPA)
+
+ToolGuard supports real Rego policies via the official [OPA](https://www.openpolicyagent.org/)
+engine or the [regorus](https://github.com/microsoft/regorus) Python library.
+The built-in parser handles the default policy with zero dependencies, but for
+custom Rego policies with complex rules, install a real engine:
+
+```bash
+# Recommended: install the opa binary (single static download, zero build)
+curl -sL https://openpolicyagent.org/downloads/latest/opa_linux_amd64_static \\
+  -o /usr/local/bin/opa
+chmod +x /usr/local/bin/opa
+opa version
+
+# Or: install regorus (Python-native Rego engine)
+pip install regorus
+```
+
+Once opa or regorus is available, `RegoPolicy(engine="auto")` uses the real
+engine automatically.  If neither is installed, `engine="auto"` **raises
+an error** — the built-in parser must be chosen explicitly
+(`engine="builtin"`).  Check which backend is active:
+
+```python
+from toolguard import RegoPolicy
+rp = RegoPolicy("policies/default.rego")
+print(rp.backend)  # "opa" | "regorus" | "builtin"
+```
+
 ---
 
 ## How It Works

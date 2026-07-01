@@ -1,15 +1,20 @@
-"""Rego policy engine — evaluates Rego policies via opa subprocess or
-a minimal pure-Python fallback parser.
+"""Rego policy engine — evaluates Rego policies via OPA subprocess
+or regorus library.
 
-The engine selection is transparent to callers:
+The engine selection is transparent to callers.  Three backends are
+supported:
 
-1.  If the ``opa`` binary is on $PATH, it is used via subprocess
-    (``opa eval``).  This is the preferred path for complex policies.
+1.  ``opa`` — the official ``opa`` binary via subprocess
+    (``opa eval --stdin-input -d <policy>``).  Preferred for complex
+    policies.
 
-2.  If ``opa`` is not available, a minimal pure-Python parser handles
-    the Rego subset used by ToolGuard policies (object literals,
-    string equality conditions, default/conditional rules).  This
-    covers 100 % of the default policy and keeps ToolGuard dependency-free.
+2.  ``regorus`` — Python-native Rego engine (``import regorus``).
+    Zero-external-process alternative when the wheel is available.
+
+3.  ``builtin`` — minimal pure-Python parser that handles the Rego
+    subset used by ToolGuard policies (object literals, string equality
+    conditions, default/conditional rules).  Covers 100 % of the default
+    policy with no external dependencies.
 
 The RegoPolicy class satisfies the ``PolicyEngine`` protocol structurally.
 """
@@ -43,12 +48,26 @@ class RegoPolicy:
         ``default decision := ...`` + conditional ``decision := ... if { ... }``
         rules).
 
-    engine : \"auto\" | \"opa\" | \"builtin\", optional
-        - ``\"auto\"`` (default): use ``opa eval`` if available, else the
-          minimal built-in parser.
-        - ``\"opa\"``: use ``opa eval`` subprocess; raise if ``opa`` is not
-          found.
-        - ``\"builtin\"``: use the minimal built-in parser (no external deps).
+    engine : "auto" | "opa" | "regorus" | "builtin", optional
+        - ``"auto"`` (default): prefer opa > regorus > builtin.
+          **Fails fast** if no real Rego engine (opa *or* regorus) is
+          available — it will NOT silently fall back to the built-in
+          parser.  The built-in parser must be requested explicitly.
+        - ``"opa"``: use ``opa eval`` subprocess; raise if ``opa`` is
+          not found.
+        - ``"regorus"``: use the regorus Python library; raise if
+          ``regorus`` is not importable.
+        - ``"builtin"``: use the minimal built-in parser (no external
+          deps).  Only handles the Rego subset used by ToolGuard
+          policies.
+
+    Raises
+    ------
+    RuntimeError
+        If ``engine="auto"`` and neither ``opa`` nor ``regorus`` is
+        available, or if the requested specific engine is unavailable.
+    FileNotFoundError
+        If *policy_path* does not exist.
     """
 
     def __init__(
@@ -65,7 +84,15 @@ class RegoPolicy:
         self._source = self._policy_path.read_text(encoding="utf-8")
 
         # Resolve engine and pre-parse for the built-in path.
-        self._resolved_engine, self._rule_table = _resolve_engine(engine, self._source)
+        self._backend, self._rule_table = _resolve_engine(
+            engine, self._source, self._policy_path
+        )
+
+    @property
+    def backend(self) -> str:
+        """Which Rego engine is actually in use: ``"opa"``, ``"regorus"``,
+        or ``"builtin"``."""
+        return self._backend
 
     def decide(self, call: NormalizedCall, risk: RiskClass) -> Decision:
         """Evaluate *call* at *risk* against the Rego policy.
@@ -75,8 +102,10 @@ class RegoPolicy:
         """
         risk_value = risk.value  # e.g. "read-only", "destructive", …
 
-        if self._resolved_engine == "opa":
-            result = _opa_eval(self._source, risk_value)
+        if self._backend == "opa":
+            result = _opa_eval(self._policy_path, risk_value)
+        elif self._backend == "regorus":
+            result = _regorus_eval(self._source, risk_value)
         else:
             result = _minimal_eval(self._rule_table, risk_value)
 
@@ -103,24 +132,74 @@ class RegoPolicy:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_engine(requested: str, source: str) -> tuple[str, dict[str, dict[str, str]]]:
+def _resolve_engine(
+    requested: str, source: str, policy_path: Path
+) -> tuple[str, dict[str, dict[str, str]]]:
     """Resolve which engine to use and, if built-in, pre-parse the source.
 
-    Returns ``(engine_name, rule_table)`` where ``rule_table`` is only
+    Returns ``(backend_name, rule_table)`` where ``rule_table`` is only
     populated for the built-in engine.
+
+    Raises ``RuntimeError`` if the requested engine is unavailable.
     """
+    # Check availability
+    opa_available = shutil.which("opa") is not None
+    regorus_available = _regorus_is_available()
+    builtin_available = True  # always available
+
     if requested == "opa":
-        if not shutil.which("opa"):
-            raise RuntimeError("RegoPolicy engine='opa' but opa binary is not on $PATH")
+        if not opa_available:
+            raise RuntimeError(
+                "RegoPolicy engine='opa' but the 'opa' binary is not on $PATH. "
+                "Install it from https://openpolicyagent.org/downloads/ "
+                "or use engine='builtin' for the zero-dep parser."
+            )
         return ("opa", {})
+
+    if requested == "regorus":
+        if not regorus_available:
+            raise RuntimeError(
+                "RegoPolicy engine='regorus' but the 'regorus' Python library "
+                "is not importable. Install it or use engine='builtin' for the "
+                "zero-dep parser."
+            )
+        return ("regorus", {})
 
     if requested == "builtin":
         return ("builtin", _parse_rego(source))
 
-    # auto
-    if shutil.which("opa"):
-        return ("opa", {})
-    return ("builtin", _parse_rego(source))
+    # auto: prefer opa > regorus > RAISE (never silently fall back to builtin)
+    if requested == "auto":
+        if opa_available:
+            return ("opa", {})
+        if regorus_available:
+            return ("regorus", {})
+        raise RuntimeError(
+            "RegoPolicy engine='auto' but no real Rego engine is available. "
+            "Install 'opa' (https://openpolicyagent.org/downloads/) or the "
+            "'regorus' Python library, or use engine='builtin' for the "
+            "zero-dep parser.  The built-in parser must be chosen explicitly."
+        )
+
+    raise ValueError(
+        f"Unknown engine '{requested}'. "
+        "Use 'auto', 'opa', 'regorus', or 'builtin'."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Engine availability checks
+# ---------------------------------------------------------------------------
+
+
+def _regorus_is_available() -> bool:
+    """Return True if the regorus library can be imported."""
+    try:
+        import regorus  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -128,17 +207,15 @@ def _resolve_engine(requested: str, source: str) -> tuple[str, dict[str, dict[st
 # ---------------------------------------------------------------------------
 
 
-def _opa_eval(source: str, risk_class: str) -> dict[str, str]:
-    """Evaluate a Rego source via ``opa eval`` subprocess.
+def _opa_eval(policy_path: Path, risk_class: str) -> dict[str, str]:
+    """Evaluate a Rego policy file via ``opa eval`` subprocess.
 
-    Writes the Rego source + input to stdin and reads the JSON result
-    from stdout.
+    Passes the policy via ``-d <path>`` and the input JSON via stdin
+    (``--stdin-input``).  On any error the result defaults to DENY
+    (fail-closed).
     """
     input_json = json.dumps({"risk_class": risk_class})
 
-    # ``opa eval -f json --stdin`` reads Rego from stdin, input from --stdin-input,
-    # but that requires two separate stdin streams.  Simpler: use -d with a temp file.
-    # We write the policy to a temp file and pass input via --stdin-input.
     result = subprocess.run(
         [
             "opa",
@@ -146,9 +223,11 @@ def _opa_eval(source: str, risk_class: str) -> dict[str, str]:
             "--format",
             "json",
             "--stdin-input",
+            "-d",
+            str(policy_path),
             "data.toolguard.decision",
         ],
-        input=source + "\n" + input_json,
+        input=input_json,
         capture_output=True,
         text=True,
         timeout=10,
@@ -198,6 +277,50 @@ def _opa_eval(source: str, risk_class: str) -> dict[str, str]:
         "reason": str(decision_obj.get("reason", "no reason")),
         "rule": str(decision_obj.get("rule", "unknown")),
     }
+
+
+# ---------------------------------------------------------------------------
+# Regorus evaluator
+# ---------------------------------------------------------------------------
+
+
+def _regorus_eval(source: str, risk_class: str) -> dict[str, str]:
+    """Evaluate a Rego policy source via the regorus Python library.
+
+    On any error the result defaults to DENY (fail-closed).
+    """
+    try:
+        import regorus
+
+        engine = regorus.Engine()
+        engine.add_policy("toolguard.rego", source)
+        engine.set_input({"risk_class": risk_class})
+        value = engine.eval_rule("data.toolguard.decision")
+
+        if not isinstance(value, dict):
+            return {
+                "action": "deny",
+                "reason": "regorus returned non-dict result — default deny",
+                "rule": "engine_error",
+            }
+
+        return {
+            "action": str(value.get("action", "deny")),
+            "reason": str(value.get("reason", "no reason")),
+            "rule": str(value.get("rule", "unknown")),
+        }
+    except ImportError:
+        return {
+            "action": "deny",
+            "reason": "regorus import failed (engine should not have been selected) — default deny",
+            "rule": "engine_error",
+        }
+    except Exception as exc:
+        return {
+            "action": "deny",
+            "reason": f"regorus eval error: {exc}",
+            "rule": "engine_error",
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +503,7 @@ def _parse_condition(cond_str: str) -> str | None:
     Returns the string value, or None if the condition could not be parsed.
     """
     match = re.search(
-        r"""input\.risk_class\s*==\s*"([^"]+)""",
+        r"""input\.risk_class\s*==\s*"([^"]+)" """,
         cond_str,
     )
     if match:
@@ -435,8 +558,14 @@ def _check_protocol() -> None:
 
     # Use a default policy for the check (any valid .rego works).
     default_path = Path(__file__).parent.parent / "policies" / "default.rego"
-    if default_path.is_file() and not isinstance(RegoPolicy(default_path), PolicyEngine):
-        raise TypeError("RegoPolicy does not satisfy PolicyEngine protocol")
+    if default_path.is_file():
+        try:
+            if not isinstance(RegoPolicy(default_path, engine="builtin"), PolicyEngine):
+                raise TypeError("RegoPolicy does not satisfy PolicyEngine protocol")
+        except RuntimeError:
+            # No real Rego engine — that's ok for builtin mode
+            if not isinstance(RegoPolicy(default_path, engine="builtin"), PolicyEngine):
+                raise TypeError("RegoPolicy does not satisfy PolicyEngine protocol")
 
 
 _check_protocol()

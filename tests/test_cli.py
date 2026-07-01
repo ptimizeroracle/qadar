@@ -310,3 +310,50 @@ def test_verify_ledger_empty_file_exits_zero():
         Path(empty_path).touch()
         rc = main(["verify-ledger", empty_path])
         assert rc == 0, f"Expected exit 0 for empty ledger, got {rc}"
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed gate — real Rego engine must deny destructive calls
+# ---------------------------------------------------------------------------
+
+
+def test_rego_fail_closed_destructive_denied():
+    """toolguard check --policy rego:... on destructive DROP TABLE
+    returns exit code 2 (DENY) via the REAL opa/regorus engine, not
+    a builtin fallback.
+
+    This is the fail-closed acceptance test for the Rego policy engine.
+    It MUST run through opa or regorus — it cannot pass via the builtin
+    parser fallback.
+    """
+    from toolguard.cli import main
+
+    # Verify engine is real before running the CLI test
+    from toolguard.rego_policy import RegoPolicy
+
+    rp = RegoPolicy("policies/default.rego")
+    assert rp.backend in ("opa", "regorus"), (
+        f"Rego backend is '{rp.backend}', not a real engine. "
+        "The fail-closed Rego gate requires a real engine."
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        ledger = Path(td) / "decisions.ldg"
+        rc = main(
+            [
+                "check",
+                "--policy",
+                "rego:policies/default.rego",
+                "--ledger",
+                str(ledger),
+                "--exit-code",
+                json.dumps(
+                    {"tool": "database", "arguments": {"query": "DROP TABLE users"}}
+                ),
+            ]
+        )
+        # DESTRUCTIVE → REQUIRE_APPROVAL → AutoDeny → DENY → exit code 2
+        assert rc == 2, (
+            f"Expected exit code 2 (DENY) for DROP TABLE via real Rego engine, "
+            f"got {rc}.  The fail-closed gate must block destructive calls."
+        )

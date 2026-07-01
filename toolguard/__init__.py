@@ -15,7 +15,7 @@ Plugins (hidden behind Guard)::
     guard = Guard(policy=MyCustomPolicy(), approver=MyApprover())
 """
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 from toolguard._decision import Decision, DecisionAction
 from toolguard._guard import Guard, ToolGuard  # ToolGuard is a back-compat alias

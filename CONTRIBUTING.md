@@ -12,6 +12,12 @@ git clone https://github.com/toolguard/toolguard.git
 cd toolguard
 pip install -e ".[dev,mcp]"
 
+# Install OPA (required for the differential Rego test gate)
+curl -sL https://openpolicyagent.org/downloads/latest/opa_linux_amd64_static \
+  -o /usr/local/bin/opa
+chmod +x /usr/local/bin/opa
+opa version
+
 # Run the test suite
 python3 -m pytest -q
 
@@ -19,7 +25,7 @@ python3 -m pytest -q
 python3 -m pytest --cov=toolguard --cov-report=term-missing
 ```
 
-ToolGuard requires Python 3.10+.
+ToolGuard requires Python 3.10+ and OPA (for the Rego policy tests).
 
 ## Code Style
 

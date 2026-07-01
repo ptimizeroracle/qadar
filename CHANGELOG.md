@@ -5,6 +5,35 @@ All notable changes to ToolGuard are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] — 2024-07-01
+
+### Fixed
+- **Rego policy engine is no longer hollow** — `RegoPolicy(engine="auto")`
+  now **raises `RuntimeError`** if no real Rego engine (opa or regorus) is
+  available, instead of silently falling back to the built-in parser.  The
+  built-in parser must be chosen explicitly (`engine="builtin"`).
+- **`_opa_eval` subprocess invocation fixed** — now correctly passes the
+  policy file via `-d` flag and input JSON via `--stdin-input` on stdin.
+  Previously the Rego source and input were concatenated on stdin with no
+  `-d` flag, so `opa eval` never loaded the policy.
+
+### Added
+- **`RegoPolicy.backend` property** — exposes which engine is actually in
+  use (`"opa"`, `"regorus"`, or `"builtin"`).
+- **`engine="regorus"` option** — explicitly request the regorus
+  Python-native Rego engine (raises if not importable).
+- **Honest-engine differential gate** — `test_rego_backend_is_real` asserts
+  that a real Rego engine is in use for the differential test.  When opa or
+  regorus is absent, the test **ERRORS** instead of silently comparing
+  builtin against builtin-fallback.
+- **Fail-closed Rego acceptance test** — `test_rego_fail_closed_destructive_denied`
+  verifies that destructive `DROP TABLE` calls through the real Rego engine
+  return DENY (exit code 2), not just through the built-in parser.
+- **`RegoPolicy` evaluates `engine="auto"` via subprocess** — when opa or
+  regorus is present, `RegoPolicy.decide()` now genuinely evaluates the
+  Rego policy through the real engine instead of parsing Rego syntax in
+  pure Python.
+
 ## [1.0.0] — 2024-07-01
 
 ### Added
@@ -82,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [0.2.0]: https://github.com/toolguard/toolguard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/toolguard/toolguard/releases/tag/v0.1.0
 
+[1.0.1]: https://github.com/toolguard/toolguard/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/toolguard/toolguard/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/toolguard/toolguard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/toolguard/toolguard/releases/tag/v0.1.0

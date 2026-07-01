@@ -237,7 +237,28 @@ FULL_CORPUS = REDTEAM_ENTRIES + SQL_OBFUSCATED + SHELL_OBFUSCATED + SCHEMA_VARIA
 _DEFAULT_REGO_PATH = Path(__file__).parent.parent / "policies" / "default.rego"
 
 _builtin = BuiltinPolicy()
-_rego = RegoPolicy(_DEFAULT_REGO_PATH)
+_rego = RegoPolicy(_DEFAULT_REGO_PATH)  # engine="auto" — picks opa if available
+
+
+# ---------------------------------------------------------------------------
+# Honest-engine gate — MUST fail/trip if the Rego engine is hollow
+# ---------------------------------------------------------------------------
+
+
+def test_rego_backend_is_real():
+    """THE GATE: the differential test MUST run against a real Rego engine.
+
+    If this test passes but the backend is 'builtin', the differential
+    test is hollow — it compares builtin vs builtin-fallback and always
+    trivially passes.  A real engine (opa or regorus) must be available.
+    """
+    assert _rego.backend in ("opa", "regorus"), (
+        f"RegoPolicy backend is '{_rego.backend}', not a real Rego engine. "
+        "The differential test gate requires a real Rego engine (opa or regorus). "
+        "If neither is installed, this test must FAIL — a hollow gate is worse "
+        "than no gate.  Install opa from https://openpolicyagent.org/downloads/ "
+        "or pip install regorus."
+    )
 
 
 # ---------------------------------------------------------------------------

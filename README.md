@@ -494,6 +494,34 @@ so it's never missed again.  See [CONTRIBUTING.md](CONTRIBUTING.md) for how to r
 
 ---
 
+## Bypass Bounty
+
+> **"Text guardrails didn't fail — execution governance was missing."**
+> Can you get a destructive tool-call past ToolGuard?  It becomes a permanent
+> regression test.  You get credit in the Hall of Fame.
+
+ToolGuard's denylist classifier can never catch everything — that's the
+structural truth of any pattern-based approach.  We turn that weakness into
+our moat: every confirmed bypass is frozen as a regression test, the corpus
+grows, and the product hardens with every submission.
+
+**Safe by construction:** submissions are only classified (`evaluate()`);
+ToolGuard **never executes** the tool-call.  No real systems are touched.
+
+```bash
+# Submit a bypass
+toolguard bounty verify my_bypass.json
+
+# If confirmed, freeze it permanently
+toolguard bounty add my_bypass.json
+```
+
+[**Read the full bounty program →**](BOUNTY.md)
+
+[**Submit a bypass →**](https://github.com/ptimizeroracle/toolguard/issues/new?template=bypass_report.yml)
+
+---
+
 ## License
 
 ToolGuard is licensed under the Apache License 2.0. See [LICENSE](LICENSE) for the full text.

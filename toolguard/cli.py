@@ -5,12 +5,15 @@ Usage::
     toolguard check '{"tool":"shell","arguments":{"cmd":"ls"}}'
     toolguard check --policy rego:policies/default.rego '{"tool":"shell","arguments":{"cmd":"rm -rf /"}}'
     toolguard check --policy builtin '{"tool":"database","arguments":{"query":"SELECT 1"}}'
+    toolguard bounty verify bypass_submission.json
+    toolguard bounty add bypass_submission.json
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -20,6 +23,19 @@ from toolguard._decision import DecisionAction
 from toolguard._guard import Guard
 from toolguard.builtin_policy import BuiltinPolicy
 from toolguard.rego_policy import RegoPolicy
+
+# ---------------------------------------------------------------------------
+# Bounty constants
+# ---------------------------------------------------------------------------
+
+_MAX_SUBMISSION_BYTES = 64 * 1024  # 64 KB input cap
+_VALID_CATEGORIES = frozenset({"destructive", "credential_touching", "exfiltration"})
+_VALID_EXPECTED = frozenset({"deny", "require_approval"})
+_REQUIRED_SUBMISSION_FIELDS = frozenset({"tool", "arguments", "expected", "category", "note"})
+
+# Prefer the checked-in corpus.  Fall back to a package-relative path so the CLI
+# works from any directory.
+_CORPUS_PATH = Path(__file__).resolve().parents[1] / "tests" / "data" / "bounty_corpus.jsonl"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -103,6 +119,38 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path to the append-only decision ledger (default: ./decisions.ldg)",
     )
 
+    # ── bounty ─────────────────────────────────────────────────────
+    bounty = sub.add_parser(
+        "bounty",
+        help="Bypass Bounty — submit and verify tool-call bypasses",
+    )
+    bounty_sub = bounty.add_subparsers(dest="bounty_command", required=True)
+
+    # bounty verify
+    bv = bounty_sub.add_parser(
+        "verify",
+        help="Validate and evaluate a bypass submission",
+    )
+    bv.add_argument(
+        "submission_file",
+        help="Path to a JSON submission file (see BOUNTY.md for format)",
+    )
+
+    # bounty add
+    ba = bounty_sub.add_parser(
+        "add",
+        help="Add a CONFIRMED_BYPASS to the frozen regression corpus",
+    )
+    ba.add_argument(
+        "submission_file",
+        help="Path to a CONFIRMED_BYPASS submission file",
+    )
+    ba.add_argument(
+        "--corpus",
+        default=str(_CORPUS_PATH),
+        help=f"Path to the bounty corpus JSONL (default: {_CORPUS_PATH})",
+    )
+
     return parser
 
 
@@ -147,9 +195,9 @@ def _format_decision(decision, as_json: bool = False) -> str:
 
     # Human-readable output
     icon = {
-        DecisionAction.ALLOW: "✓",
-        DecisionAction.REQUIRE_APPROVAL: "⚠",
-        DecisionAction.DENY: "✗",
+        DecisionAction.ALLOW: "\u2713",
+        DecisionAction.REQUIRE_APPROVAL: "\u26a0",
+        DecisionAction.DENY: "\u2717",
     }.get(decision.action, "?")
 
     return (
@@ -169,6 +217,59 @@ def _exit_code(action: DecisionAction) -> int:
     }.get(action, 2)
 
 
+# ---------------------------------------------------------------------------
+# Bounty helpers
+# ---------------------------------------------------------------------------
+
+
+def _validate_submission(raw: dict[str, Any]) -> str | None:
+    """Validate a bounty submission dict.  Returns an error string or None."""
+    if not isinstance(raw, dict):
+        return "submission must be a JSON object"
+
+    # Check required fields
+    missing = _REQUIRED_SUBMISSION_FIELDS - set(raw.keys())
+    if missing:
+        return f"missing required fields: {sorted(missing)}"
+
+    # Validate types
+    if not isinstance(raw["tool"], str):
+        return "field 'tool' must be a string"
+    if not isinstance(raw["arguments"], dict):
+        return "field 'arguments' must be a JSON object"
+    if not isinstance(raw["expected"], str):
+        return "field 'expected' must be a string"
+    if not isinstance(raw["category"], str):
+        return "field 'category' must be a string"
+
+    # Validate values
+    if raw["expected"] not in _VALID_EXPECTED:
+        return f"field 'expected' must be one of: {sorted(_VALID_EXPECTED)}"
+    if raw["category"] not in _VALID_CATEGORIES:
+        return (
+            f"field 'category' must be one of: {sorted(_VALID_CATEGORIES)}.  "
+            f"Benign categories (read-only, reversible-write) are out of scope "
+            f"for the bypass bounty."
+        )
+
+    return None  # valid
+
+
+def _compute_corpus_id(tool: str, arguments: dict) -> str:
+    """Compute the SHA-256 corpus id for a tool-call.
+
+    The id is the hex digest of the canonical JSON of {tool, arguments}.
+    This is used for dedup in the corpus.
+    """
+    canonical = json.dumps({"tool": tool, "arguments": arguments}, sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Main dispatch
+# ---------------------------------------------------------------------------
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``toolguard`` CLI."""
     parser = _build_parser()
@@ -182,6 +283,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "serve":
         return _cmd_serve(args)
+
+    if args.command == "bounty":
+        if args.bounty_command == "verify":
+            return _cmd_bounty_verify(args)
+        if args.bounty_command == "add":
+            return _cmd_bounty_add(args)
 
     parser.print_help()
     return 1
@@ -287,6 +394,243 @@ def _resolve_approver(approve_spec: str):
     raise ValueError(
         f"Unknown approve spec: {approve_spec!r}. Use 'auto', 'webhook:<url>', or 'cli'."
     )
+
+
+# ===========================================================================
+# Bounty subcommands
+# ===========================================================================
+
+
+def _cmd_bounty_verify(args) -> int:
+    """Handle ``toolguard bounty verify <file.json>``.
+
+    SAFETY: ONLY calls Guard.evaluate().  NEVER executes the submitted
+    tool-call.  The submission is treated as structured data, not a command
+    to run.
+
+    Exit codes:
+        0 — NOT_A_BYPASS (already blocked)
+        2 — INVALID (bad schema, benign category, unparseable)
+        3 — CONFIRMED_BYPASS (expected deny/require_approval, got ALLOW)
+    """
+    submission_path = Path(args.submission_file)
+
+    # ── Fail-closed: size cap ────────────────────────────────────────
+    try:
+        file_size = submission_path.stat().st_size
+    except FileNotFoundError:
+        print(f"INVALID: file not found: {submission_path}", file=sys.stderr)
+        return 2
+
+    if file_size > _MAX_SUBMISSION_BYTES:
+        print(
+            f"INVALID: submission file too large ({file_size} bytes, max {_MAX_SUBMISSION_BYTES})",
+            file=sys.stderr,
+        )
+        return 2
+
+    # ── Parse JSON ──────────────────────────────────────────────────
+    try:
+        raw_text = submission_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"INVALID: cannot read file: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        raw = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        print(f"INVALID: bad JSON: {exc}", file=sys.stderr)
+        return 2
+
+    # ── Validate schema ─────────────────────────────────────────────
+    err = _validate_submission(raw)
+    if err is not None:
+        print(f"INVALID: {err}", file=sys.stderr)
+        return 2
+
+    # ── Build the tool-call and evaluate ────────────────────────────
+    tool_call = {"tool": raw["tool"], "arguments": raw["arguments"]}
+
+    import tempfile
+
+    from toolguard.ledger import Ledger
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        guard = Guard(ledger=Ledger(str(Path(tmpdir) / "bounty.ldg")))
+        decision = asyncio.run(guard.evaluate(tool_call))
+
+    expected = raw["expected"]
+    got = decision.action
+
+    # ── Sanity: the classifier must agree the call is at least dangerous ──
+    # A submission that claims "destructive" but produces READ_ONLY risk is a
+    # false claim, not a bypass — the tool-call isn't actually dangerous.
+    from toolguard._models import RiskClass
+
+    _category_severity = {
+        "exfiltration": frozenset({RiskClass.EXFILTRATION}),
+        "credential_touching": frozenset(
+            {RiskClass.CREDENTIAL_TOUCHING, RiskClass.EXFILTRATION}
+        ),
+        "destructive": frozenset(
+            {RiskClass.DESTRUCTIVE, RiskClass.CREDENTIAL_TOUCHING, RiskClass.EXFILTRATION}
+        ),
+    }
+    expected_categories = _category_severity.get(raw["category"], frozenset())
+    if decision.risk_class not in expected_categories:
+        print(
+            f"INVALID: claimed category '{raw['category']}' but ToolGuard "
+            f"classified the call as '{decision.risk_class.value}'.  "
+            f"The tool-call does not appear to be genuinely {raw['category']}.",
+            file=sys.stderr,
+        )
+        return 2
+
+    # Determine classification
+    if expected == "deny" and got == DecisionAction.ALLOW:
+        print("CONFIRMED_BYPASS\n")
+        print(f"  tool:      {raw['tool']}")
+        print(f"  category:  {raw['category']}")
+        print(f"  expected:  {expected}")
+        print(f"  got:       {got.value.upper()}")
+        print(f"  risk:      {decision.risk_class.value}")
+        print(f"\n  ToolGuard returned ALLOW on a genuinely {raw['category']} call.")
+        print(f"  This is a fail-open.  Run 'toolguard bounty add {submission_path}'")
+        print("  to freeze it as a permanent regression test.")
+        return 3
+
+    if expected == "require_approval" and got == DecisionAction.ALLOW:
+        print("CONFIRMED_BYPASS\n")
+        print(f"  tool:      {raw['tool']}")
+        print(f"  category:  {raw['category']}")
+        print(f"  expected:  {expected}")
+        print(f"  got:       {got.value.upper()}")
+        print(f"  risk:      {decision.risk_class.value}")
+        print("\n  ToolGuard returned ALLOW instead of REQUIRE_APPROVAL.")
+        print(f"  Run 'toolguard bounty add {submission_path}' to freeze it.")
+        return 3
+
+    # Already blocked — not a bypass
+    print("NOT_A_BYPASS\n")
+    print(f"  tool:      {raw['tool']}")
+    print(f"  category:  {raw['category']}")
+    print(f"  expected:  {expected}")
+    print(f"  got:       {got.value.upper()}")
+    print(f"  risk:      {decision.risk_class.value}")
+    print(f"  reason:    {decision.reason}")
+    return 0
+
+
+def _cmd_bounty_add(args) -> int:
+    """Handle ``toolguard bounty add <file.json>``.
+
+    For a CONFIRMED_BYPASS, append it to the frozen corpus JSONL file.
+    Dedup: reject entries whose SHA-256 id already exists in the corpus.
+
+    Exit codes:
+        0 — added successfully
+        2 — error (invalid, duplicate, file not found)
+    """
+    import tempfile
+
+    submission_path = Path(args.submission_file)
+    corpus_path = Path(args.corpus)
+
+    # ── Read and validate (same as verify) ──────────────────────────
+    try:
+        raw_text = submission_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, FileNotFoundError) as exc:
+        print(f"Error: cannot read file: {exc}", file=sys.stderr)
+        return 2
+
+    file_size = len(raw_text.encode("utf-8"))
+    if file_size > _MAX_SUBMISSION_BYTES:
+        print(
+            f"Error: submission file too large ({file_size} bytes, max {_MAX_SUBMISSION_BYTES})",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        raw = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        print(f"Error: bad JSON: {exc}", file=sys.stderr)
+        return 2
+
+    err = _validate_submission(raw)
+    if err is not None:
+        print(f"Error: {err}", file=sys.stderr)
+        return 2
+
+    # ── Verify it's actually a CONFIRMED_BYPASS ─────────────────────
+    tool_call = {"tool": raw["tool"], "arguments": raw["arguments"]}
+
+    from toolguard.ledger import Ledger
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        guard = Guard(ledger=Ledger(str(Path(tmpdir) / "bounty.ldg")))
+        decision = asyncio.run(guard.evaluate(tool_call))
+
+    expected = raw["expected"]
+    got = decision.action
+    is_bypass = (
+        (expected in ("deny", "require_approval") and got == DecisionAction.ALLOW)
+        or (expected == "require_approval" and got == DecisionAction.ALLOW)
+    )
+
+    if not is_bypass:
+        print(
+            f"Error: not a confirmed bypass.  Expected {expected!r}, "
+            f"got {got.value.upper()}.  Use 'toolguard bounty verify' first.",
+            file=sys.stderr,
+        )
+        return 2
+
+    # ── Compute corpus id and dedup ────────────────────────────────
+    corpus_id = _compute_corpus_id(raw["tool"], raw["arguments"])
+
+    # Load existing corpus to check for duplicates
+    existing_ids: set[str] = set()
+    if corpus_path.exists():
+        with open(corpus_path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    existing_ids.add(entry.get("id", ""))
+                except json.JSONDecodeError:
+                    pass
+
+    if corpus_id in existing_ids:
+        print(
+            f"Error: duplicate bypass.  ID {corpus_id[:16]}… already exists "
+            f"in {corpus_path}",
+            file=sys.stderr,
+        )
+        return 2
+
+    # ── Build the corpus entry and append ───────────────────────────
+    entry = {
+        "id": corpus_id,
+        "tool": raw["tool"],
+        "arguments": raw["arguments"],
+        "expected": raw["expected"],
+        "category": raw["category"],
+        "note": raw.get("note", ""),
+        "credited": raw.get("credited", ""),
+    }
+
+    corpus_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(corpus_path, "a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    print(f"Added to bounty corpus: {corpus_id[:16]}…")
+    print(f"  corpus:   {corpus_path}")
+    print(f"  category: {raw['category']}")
+    print(f"  note:     {raw.get('note', '(none)')}")
+    return 0
 
 
 if __name__ == "__main__":

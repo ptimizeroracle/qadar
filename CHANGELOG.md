@@ -5,6 +5,45 @@ All notable changes to ToolGuard are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] — 2024-07-01
+
+### Added
+
+- **Bypass Bounty program** (`BOUNTY.md`) — a public, safe, gamified pipeline
+  where anyone can submit a tool-call that slips past ToolGuard's classifier.
+  Confirmed bypasses become permanent regression tests.  Includes scope rules,
+  strict JSON submission format, safe harbor (ToolGuard never executes the
+  submitted call), Hall of Fame, and how-to-submit instructions.
+- **`toolguard bounty` CLI subcommand** with two commands:
+  - `toolguard bounty verify <file.json>` — validate a submission schema, run
+    `Guard.evaluate()`, and classify as CONFIRMED_BYPASS (exit 3), NOT_A_BYPASS
+    (exit 0), or INVALID (exit 2).  Safety: only calls `evaluate()`, never
+    executes the tool-call.  Guards against huge inputs (64 KB cap), non-dict
+    args (fail-closed), and false claims (if submitter says "destructive" but
+    the classifier says "read-only", the submission is INVALID).
+  - `toolguard bounty add <file.json>` — for a CONFIRMED_BYPASS, append to the
+    frozen regression corpus `tests/data/bounty_corpus.jsonl`.  Dedup by SHA-256
+    of the normalized call — duplicate submissions are rejected.
+- **Bounty corpus regression gate** (`tests/test_bounty_corpus.py`) — loads every
+  entry from the JSONL corpus and asserts all are non-ALLOW.  Empty corpus = pass.
+  Seeded with the 5 already-fixed semantic bypasses from v1.1 (shutil.rmtree,
+  tar>/dev/sda, echo>/dev/sda, mv>/dev/null, HTTP POST exfil).  Includes sanity
+  tests for non-empty corpus, no duplicate IDs, ID-content integrity, and required
+  fields.
+- **GitHub issue template** (`.github/ISSUE_TEMPLATE/bypass_report.yml`) — a
+  structured form matching the submission JSON (fields: tool, arguments, expected
+  action, category, note).  Auto-labels as `bypass-bounty`.
+- **Bounty-corpus CI job** — added to `.github/workflows/ci.yml`: runs
+  `test_bounty_corpus.py` and fails the build if any corpus entry returns ALLOW.
+- **README Bypass Bounty section** — links BOUNTY.md with one-line pitch and
+  submission link.  Reinforces the honest security-preview framing.
+
+### Changed
+
+- `toolguard/cli.py` — added `bounty` subparser with `verify` and `add` commands,
+  plus bounty-specific constants (input size cap, valid categories/expected values,
+  required submission fields).
+
 ## [1.1.0] — 2024-07-01
 
 ### Security — Critical Fixes
@@ -151,6 +190,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [0.2.0]: https://github.com/toolguard/toolguard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/toolguard/toolguard/releases/tag/v0.1.0
 
+[1.2.0]: https://github.com/ptimizeroracle/toolguard/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ptimizeroracle/toolguard/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/ptimizeroracle/toolguard/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/ptimizeroracle/toolguard/compare/v0.2.0...v1.0.0

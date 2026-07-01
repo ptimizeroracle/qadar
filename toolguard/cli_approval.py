@@ -12,6 +12,7 @@ content all return DENIED.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from pathlib import Path
@@ -116,8 +117,7 @@ class CliApproval:
             request_path.write_text(json.dumps(payload, indent=2))
         except OSError as exc:
             logger.warning(
-                "CliApproval: cannot write request file %s (%s) — denying "
-                "(fail-closed)",
+                "CliApproval: cannot write request file %s (%s) — denying (fail-closed)",
                 request_path,
                 exc,
             )
@@ -140,8 +140,7 @@ class CliApproval:
             remaining = deadline - asyncio.get_event_loop().time()
             if remaining <= 0:
                 logger.warning(
-                    "CliApproval: timeout after %.1fs waiting for %s — "
-                    "denying (fail-closed)",
+                    "CliApproval: timeout after %.1fs waiting for %s — denying (fail-closed)",
                     self._timeout_s,
                     response_path,
                 )
@@ -160,8 +159,7 @@ class CliApproval:
             raw = path.read_text()
         except OSError as exc:
             logger.warning(
-                "CliApproval: cannot read response file %s (%s) — denying "
-                "(fail-closed)",
+                "CliApproval: cannot read response file %s (%s) — denying (fail-closed)",
                 path,
                 exc,
             )
@@ -185,10 +183,8 @@ class CliApproval:
     def _cleanup(request_path: Path, response_path: Path) -> None:
         """Delete both files; silence any errors (best-effort cleanup)."""
         for p in (request_path, response_path):
-            try:
+            with contextlib.suppress(OSError):
                 p.unlink(missing_ok=True)
-            except OSError:
-                pass
 
 
 # ---------------------------------------------------------------------------

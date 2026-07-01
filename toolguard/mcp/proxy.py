@@ -107,11 +107,10 @@ class ProxyServer:
 
         @server.call_tool()
         async def call_tool(
-            name: str, arguments: dict,
+            name: str,
+            arguments: dict,
         ) -> types.CallToolResult | list[types.ContentBlock]:
-            decision = await self._guard.evaluate(
-                {"tool": name, "arguments": arguments}
-            )
+            decision = await self._guard.evaluate({"tool": name, "arguments": arguments})
 
             action = decision.action
 
@@ -132,17 +131,15 @@ class ProxyServer:
                     content=[
                         types.TextContent(
                             type="text",
-                            text=(
-                                f"ToolGuard REQUIRE_APPROVAL: "
-                                f"{decision.reason}"
-                            ),
+                            text=(f"ToolGuard REQUIRE_APPROVAL: {decision.reason}"),
                         )
                     ],
                 )
 
             # ALLOW — forward to upstream
             result = await self._upstream.call_tool(
-                name=name, arguments=arguments,
+                name=name,
+                arguments=arguments,
             )
             return list(result.content)
 

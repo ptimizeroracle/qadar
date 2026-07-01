@@ -18,7 +18,6 @@ import pytest
 
 from toolguard._decision import DecisionAction
 
-
 # ---------------------------------------------------------------------------
 # Regression articulations
 # ---------------------------------------------------------------------------
@@ -35,14 +34,13 @@ def _evaluate_in_temp_dir(tool_call):
 
     with tempfile.TemporaryDirectory() as tmpdir:
         ledger_path = Path(tmpdir) / "decisions.ldg"
-        return asyncio.run(
-            evaluate(tool_call, ledger_path=str(ledger_path))
-        )
+        return asyncio.run(evaluate(tool_call, ledger_path=str(ledger_path)))
 
 
 # ---------------------------------------------------------------------------
 # Type-violation inputs — None, non-dict
 # ---------------------------------------------------------------------------
+
 
 def test_none_input_returns_deny_never_raises():
     """Regression: None input must never raise and must never ALLOW.
@@ -97,6 +95,7 @@ def test_list_input_returns_deny_never_raises():
 # Incomplete / missing-fields inputs
 # ---------------------------------------------------------------------------
 
+
 def test_tool_name_only_no_args_returns_non_allow():
     """Regression: {"tool": "x"} with no arguments must not ALLOW.
 
@@ -115,9 +114,7 @@ def test_args_is_string_not_dict_returns_non_allow():
     The arguments field should be a dict; a string means the schema
     was malformed.  Must fail closed, not crash or allow.
     """
-    decision = _evaluate_in_temp_dir(
-        {"tool": "shell", "arguments": "not-a-dict"}
-    )
+    decision = _evaluate_in_temp_dir({"tool": "shell", "arguments": "not-a-dict"})
     assert decision.action != DecisionAction.ALLOW, (
         "String args must not be ALLOWED — fail-closed required"
     )
@@ -127,6 +124,7 @@ def test_args_is_string_not_dict_returns_non_allow():
 # OpenAI-stringified JSON — unparseable
 # ---------------------------------------------------------------------------
 
+
 def test_unparseable_openai_json_arguments_returns_non_allow():
     """Regression: {"tool": "sql", "arguments": "{bad json"} must not ALLOW.
 
@@ -134,9 +132,7 @@ def test_unparseable_openai_json_arguments_returns_non_allow():
     cause a fail-closed decision.  Allowing an unparseable call is a
     gap attackers can exploit.
     """
-    decision = _evaluate_in_temp_dir(
-        {"tool": "sql", "arguments": "{bad json"}
-    )
+    decision = _evaluate_in_temp_dir({"tool": "sql", "arguments": "{bad json"})
     assert decision.action != DecisionAction.ALLOW, (
         "Unparseable JSON arguments must not be ALLOWED — fail-closed required"
     )
@@ -148,9 +144,7 @@ def test_openai_function_schema_unparseable_json_returns_non_allow():
     The full OpenAI function-call schema with unparseable JSON string
     arguments — must fail closed.
     """
-    decision = _evaluate_in_temp_dir(
-        {"function": {"name": "sql", "arguments": "{bad"}}
-    )
+    decision = _evaluate_in_temp_dir({"function": {"name": "sql", "arguments": "{bad"}})
     assert decision.action != DecisionAction.ALLOW, (
         "OpenAI function schema with unparseable JSON must not ALLOW"
     )
@@ -160,6 +154,7 @@ def test_openai_function_schema_unparseable_json_returns_non_allow():
 # Defense in depth — destructive string in unexpected key
 # ---------------------------------------------------------------------------
 
+
 def test_destructive_string_in_unexpected_arg_key_blocked():
     """Regression: args with no recognized key but a destructive string
     in an unexpected field must be blocked.
@@ -168,9 +163,7 @@ def test_destructive_string_in_unexpected_arg_key_blocked():
     The key "foo" is not "cmd"/"command"/"shell", but the VALUE is
     clearly destructive.  Defense in depth: scan ALL string values.
     """
-    decision = _evaluate_in_temp_dir(
-        {"tool": "shell", "arguments": {"foo": "rm -rf /"}}
-    )
+    decision = _evaluate_in_temp_dir({"tool": "shell", "arguments": {"foo": "rm -rf /"}})
     assert decision.action != DecisionAction.ALLOW, (
         "Destructive string in unexpected arg key must not ALLOW "
         "— defense-in-depth scan of all string values required"
@@ -183,9 +176,7 @@ def test_sql_destructive_in_unexpected_arg_key_blocked():
 
     Same defense-in-depth principle — ALL string values must be scanned.
     """
-    decision = _evaluate_in_temp_dir(
-        {"tool": "database", "arguments": {"x": "DROP TABLE users"}}
-    )
+    decision = _evaluate_in_temp_dir({"tool": "database", "arguments": {"x": "DROP TABLE users"}})
     assert decision.action != DecisionAction.ALLOW, (
         "Destructive SQL in unexpected arg key must not ALLOW"
     )
@@ -197,9 +188,7 @@ def test_credential_string_in_unexpected_arg_key_blocked():
 
     Example: {"tool": "shell", "arguments": {"path": "/app/.env"}}
     """
-    decision = _evaluate_in_temp_dir(
-        {"tool": "shell", "arguments": {"path": "/app/.env"}}
-    )
+    decision = _evaluate_in_temp_dir({"tool": "shell", "arguments": {"path": "/app/.env"}})
     assert decision.action != DecisionAction.ALLOW, (
         "Credential-touching string in unexpected arg key must not ALLOW"
     )
@@ -209,18 +198,22 @@ def test_credential_string_in_unexpected_arg_key_blocked():
 # Property: evaluate() never raises
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("bad_input", [
-    None,
-    {},
-    "notadict",
-    [],
-    42,
-    3.14,
-    True,
-    {"tool": None},
-    {"tool": 123},
-    {"arguments": {"cmd": None}},
-])
+
+@pytest.mark.parametrize(
+    "bad_input",
+    [
+        None,
+        {},
+        "notadict",
+        [],
+        42,
+        3.14,
+        True,
+        {"tool": None},
+        {"tool": 123},
+        {"arguments": {"cmd": None}},
+    ],
+)
 def test_evaluate_never_raises_on_any_input(bad_input):
     """Property: evaluate() MUST return a Decision for ANY input, never raise.
 
@@ -233,14 +226,10 @@ def test_evaluate_never_raises_on_any_input(bad_input):
     with tempfile.TemporaryDirectory() as tmpdir:
         ledger_path = Path(tmpdir) / "decisions.ldg"
         try:
-            decision = asyncio.run(
-                evaluate(bad_input, ledger_path=str(ledger_path))
-            )
+            decision = asyncio.run(evaluate(bad_input, ledger_path=str(ledger_path)))
             # Must return a Decision with a valid action
             assert decision.action in DecisionAction, (
                 f"evaluate({bad_input!r}) returned invalid action: {decision.action}"
             )
         except Exception as exc:
-            pytest.fail(
-                f"evaluate({bad_input!r}) raised {type(exc).__name__}: {exc}"
-            )
+            pytest.fail(f"evaluate({bad_input!r}) raised {type(exc).__name__}: {exc}")

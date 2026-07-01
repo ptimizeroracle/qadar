@@ -30,7 +30,8 @@ the dangerous action from ever running.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from toolguard._decision import DecisionAction
 from toolguard._guard import Guard
@@ -109,9 +110,7 @@ class GuardedTool:
             if hasattr(tool, attr):
                 setattr(self, attr, getattr(tool, attr))
 
-    async def on_invoke_tool(
-        self, context: Any, input_str: str
-    ) -> str:
+    async def on_invoke_tool(self, context: Any, input_str: str) -> str:
         """Intercept the tool invocation, evaluate through Guard, then forward.
 
         Parameters
@@ -140,14 +139,11 @@ class GuardedTool:
             arguments = {"raw": input_str}
 
         tool_name = (
-            self._tool.name if hasattr(self._tool, "name")
-            else getattr(self, "name", "unknown")
+            self._tool.name if hasattr(self._tool, "name") else getattr(self, "name", "unknown")
         )
 
         # Evaluate through the guard
-        decision = await self._guard.evaluate(
-            {"tool": tool_name, "arguments": arguments}
-        )
+        decision = await self._guard.evaluate({"tool": tool_name, "arguments": arguments})
 
         if decision.action in (DecisionAction.DENY, DecisionAction.REQUIRE_APPROVAL):
             raise ToolGuardBlockedError(

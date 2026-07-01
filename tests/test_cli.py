@@ -10,15 +10,15 @@ import pytest
 
 from toolguard._decision import DecisionAction
 
-
 # ---------------------------------------------------------------------------
 # Policy resolution
 # ---------------------------------------------------------------------------
 
+
 def test_resolve_builtin():
     """builtin spec returns BuiltinPolicy."""
-    from toolguard.cli import _resolve_policy
     from toolguard.builtin_policy import BuiltinPolicy
+    from toolguard.cli import _resolve_policy
 
     policy = _resolve_policy("builtin")
     assert isinstance(policy, BuiltinPolicy)
@@ -62,11 +62,12 @@ def test_resolve_missing_rego_file_raises():
 # Decision formatting
 # ---------------------------------------------------------------------------
 
+
 def test_format_decision_json():
     """JSON output is valid JSON with expected keys."""
-    from toolguard.cli import _format_decision
     from toolguard._decision import Decision
     from toolguard._models import RiskClass
+    from toolguard.cli import _format_decision
 
     d = Decision(
         action=DecisionAction.ALLOW,
@@ -87,9 +88,9 @@ def test_format_decision_json():
 
 def test_format_decision_human():
     """Human-readable output contains expected substrings."""
-    from toolguard.cli import _format_decision
     from toolguard._decision import Decision
     from toolguard._models import RiskClass
+    from toolguard.cli import _format_decision
 
     d = Decision(
         action=DecisionAction.DENY,
@@ -109,19 +110,24 @@ def test_format_decision_human():
 # main() integration — check subcommand
 # ---------------------------------------------------------------------------
 
+
 def test_main_check_builtin_allow():
     """toolguard check with builtin policy on read-only call returns 0."""
     from toolguard.cli import main
 
     with tempfile.TemporaryDirectory() as td:
         ledger = Path(td) / "decisions.ldg"
-        rc = main([
-            "check",
-            "--policy", "builtin",
-            "--ledger", str(ledger),
-            "--exit-code",
-            json.dumps({"tool": "shell", "arguments": {"cmd": "ls"}}),
-        ])
+        rc = main(
+            [
+                "check",
+                "--policy",
+                "builtin",
+                "--ledger",
+                str(ledger),
+                "--exit-code",
+                json.dumps({"tool": "shell", "arguments": {"cmd": "ls"}}),
+            ]
+        )
         assert rc == 0, f"Expected exit code 0 (ALLOW), got {rc}"
 
 
@@ -132,13 +138,17 @@ def test_main_check_rego_destructive_exit_code():
 
     with tempfile.TemporaryDirectory() as td:
         ledger = Path(td) / "decisions.ldg"
-        rc = main([
-            "check",
-            "--policy", "rego:policies/default.rego",
-            "--ledger", str(ledger),
-            "--exit-code",
-            json.dumps({"tool": "shell", "arguments": {"cmd": "rm -rf /"}}),
-        ])
+        rc = main(
+            [
+                "check",
+                "--policy",
+                "rego:policies/default.rego",
+                "--ledger",
+                str(ledger),
+                "--exit-code",
+                json.dumps({"tool": "shell", "arguments": {"cmd": "rm -rf /"}}),
+            ]
+        )
         # DESTRUCTIVE → REQUIRE_APPROVAL → AutoDeny → DENY → exit code 2
         assert rc == 2, f"Expected exit code 2 (DENY), got {rc}"
 
@@ -158,14 +168,28 @@ def test_main_check_builtin_vs_rego_same_exit_code():
         with tempfile.TemporaryDirectory() as td:
             ledger = Path(td) / "decisions.ldg"
 
-            rc_builtin = main([
-                "check", "--policy", "builtin",
-                "--ledger", str(ledger), "--exit-code", tc_json,
-            ])
-            rc_rego = main([
-                "check", "--policy", "rego:policies/default.rego",
-                "--ledger", str(ledger), "--exit-code", tc_json,
-            ])
+            rc_builtin = main(
+                [
+                    "check",
+                    "--policy",
+                    "builtin",
+                    "--ledger",
+                    str(ledger),
+                    "--exit-code",
+                    tc_json,
+                ]
+            )
+            rc_rego = main(
+                [
+                    "check",
+                    "--policy",
+                    "rego:policies/default.rego",
+                    "--ledger",
+                    str(ledger),
+                    "--exit-code",
+                    tc_json,
+                ]
+            )
 
             assert rc_builtin == rc_rego == expected_rc, (
                 f"Mismatch for {tc_json}:\n"
@@ -187,17 +211,21 @@ def test_main_check_unknown_policy_returns_2():
     """Unknown policy spec returns exit code 2."""
     from toolguard.cli import main
 
-    rc = main([
-        "check",
-        "--policy", "nonexistent",
-        json.dumps({"tool": "shell", "arguments": {"cmd": "ls"}}),
-    ])
+    rc = main(
+        [
+            "check",
+            "--policy",
+            "nonexistent",
+            json.dumps({"tool": "shell", "arguments": {"cmd": "ls"}}),
+        ]
+    )
     assert rc == 2, f"Expected exit code 2 for unknown policy, got {rc}"
 
 
 # ---------------------------------------------------------------------------
 # verify-ledger
 # ---------------------------------------------------------------------------
+
 
 def test_verify_ledger_clean_exits_zero():
     """verify-ledger on an intact chain exits 0."""
@@ -210,12 +238,16 @@ def test_verify_ledger_clean_exits_zero():
             json.dumps({"tool": "shell", "arguments": {"cmd": "ls"}}),
             json.dumps({"tool": "shell", "arguments": {"cmd": "cat /etc/hosts"}}),
         ]:
-            main([
-                "check",
-                "--policy", "builtin",
-                "--ledger", ledger_path,
-                tc,
-            ])
+            main(
+                [
+                    "check",
+                    "--policy",
+                    "builtin",
+                    "--ledger",
+                    ledger_path,
+                    tc,
+                ]
+            )
 
         # Now verify
         rc = main(["verify-ledger", ledger_path])
@@ -233,15 +265,19 @@ def test_verify_ledger_tampered_exits_nonzero():
             json.dumps({"tool": "shell", "arguments": {"cmd": "ls"}}),
             json.dumps({"tool": "shell", "arguments": {"cmd": "whoami"}}),
         ]:
-            main([
-                "check",
-                "--policy", "builtin",
-                "--ledger", ledger_path,
-                tc,
-            ])
+            main(
+                [
+                    "check",
+                    "--policy",
+                    "builtin",
+                    "--ledger",
+                    ledger_path,
+                    tc,
+                ]
+            )
 
         # Tamper: corrupt a hash in the file
-        with open(ledger_path, "r") as f:
+        with open(ledger_path) as f:
             lines = f.readlines()
         # Modify the hash of the first record
         record = json.loads(lines[0])

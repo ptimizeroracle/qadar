@@ -17,15 +17,15 @@ v0.2: Added multi-schema recognition and fail-safe parsing for:
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
-import re
-import json
-
 
 # ---------------------------------------------------------------------------
 # Public types
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class NormalizedCall:
@@ -58,6 +58,7 @@ class NormalizedCall:
 # Internal — schema error
 # ---------------------------------------------------------------------------
 
+
 class _SchemaError(Exception):
     """Raised (and caught internally) when a tool-call schema cannot be parsed."""
 
@@ -65,6 +66,7 @@ class _SchemaError(Exception):
 # ---------------------------------------------------------------------------
 # Public API — the single entry point
 # ---------------------------------------------------------------------------
+
 
 def normalize(tool_call: Any) -> NormalizedCall:
     """Normalize a raw tool-call into a canonical NormalizedCall.
@@ -121,6 +123,7 @@ def normalize(tool_call: Any) -> NormalizedCall:
 # Internal — multi-schema parsing
 # ---------------------------------------------------------------------------
 
+
 def _parse_schema(tool_call: Any) -> tuple[str, dict[str, Any]]:
     """Parse any recognized tool-call schema into (tool_name, args_dict).
 
@@ -128,14 +131,10 @@ def _parse_schema(tool_call: Any) -> tuple[str, dict[str, Any]]:
     schema is found.
     """
     if not isinstance(tool_call, dict):
-        raise _SchemaError(
-            "unrecognized/unparseable tool-call schema — failing closed"
-        )
+        raise _SchemaError("unrecognized/unparseable tool-call schema — failing closed")
 
     if not tool_call:
-        raise _SchemaError(
-            "empty tool-call — failing closed"
-        )
+        raise _SchemaError("empty tool-call — failing closed")
 
     # ── Schema 1: OpenAI function-call ─────────────────────────────
     # {"function": {"name": str, "arguments": <JSON string>}}
@@ -152,7 +151,7 @@ def _parse_schema(tool_call: Any) -> tuple[str, dict[str, Any]]:
         return tool_name, args
 
     # ── Schema 2: Extract tool name from "tool" or "name" ──────────
-    tool_name = tool_call.get("tool") or tool_call.get("name")
+    tool_name = str(tool_call.get("tool") or tool_call.get("name") or "")
     if tool_name is not None and not isinstance(tool_name, str):
         tool_name = str(tool_name)
 
@@ -165,14 +164,10 @@ def _parse_schema(tool_call: Any) -> tuple[str, dict[str, Any]]:
 
     # ── If we have a tool name but no args → fail closed ───────────
     if tool_name is not None:
-        raise _SchemaError(
-            "tool-call has a name but no recognizable arguments — failing closed"
-        )
+        raise _SchemaError("tool-call has a name but no recognizable arguments — failing closed")
 
     # ── Nothing recognizable ───────────────────────────────────────
-    raise _SchemaError(
-        "unrecognized/unparseable tool-call schema — failing closed"
-    )
+    raise _SchemaError("unrecognized/unparseable tool-call schema — failing closed")
 
 
 def _coerce_args_to_dict(raw: Any) -> dict[str, Any]:
@@ -189,18 +184,12 @@ def _coerce_args_to_dict(raw: Any) -> dict[str, Any]:
         try:
             parsed = json.loads(raw)
         except (json.JSONDecodeError, TypeError):
-            raise _SchemaError(
-                "unparseable JSON arguments — failing closed"
-            )
+            raise _SchemaError("unparseable JSON arguments — failing closed")
         if not isinstance(parsed, dict):
-            raise _SchemaError(
-                "arguments parsed but not a dict — failing closed"
-            )
+            raise _SchemaError("arguments parsed but not a dict — failing closed")
         return parsed
 
-    raise _SchemaError(
-        "unrecognized arguments type — failing closed"
-    )
+    raise _SchemaError("unrecognized arguments type — failing closed")
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +223,7 @@ def _extract_command_text(tool_name: str, args: dict[str, Any]) -> str:
     elif tool_name == "shell":
         priority_keys = _SHELL_ARG_KEYS
     else:
-        priority_keys = ()
+        priority_keys: tuple[str, ...] = ()  # type: ignore[assignment,no-redef]
 
     for key, value in args.items():
         text = _value_to_text(value)
@@ -326,6 +315,7 @@ def _normalize_shell(raw: str) -> str:
 # ---------------------------------------------------------------------------
 # Internal — Generic normalization (unknown tool types)
 # ---------------------------------------------------------------------------
+
 
 def _normalize_generic(raw: str) -> str:
     """Normalize text from an unrecognized tool type.

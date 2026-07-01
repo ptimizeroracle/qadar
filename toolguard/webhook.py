@@ -90,8 +90,7 @@ class WebhookApproval:
                     # Only 200 is considered a valid approval response.
                     if resp.status != 200:
                         logger.warning(
-                            "WebhookApproval: %s returned HTTP %d — denying "
-                            "(fail-closed)",
+                            "WebhookApproval: %s returned HTTP %d — denying (fail-closed)",
                             self._url,
                             resp.status,
                         )
@@ -128,8 +127,7 @@ class WebhookApproval:
 
         except asyncio.TimeoutError:
             logger.warning(
-                "WebhookApproval: %s timed out after %.1fs — denying "
-                "(fail-closed)",
+                "WebhookApproval: %s timed out after %.1fs — denying (fail-closed)",
                 self._url,
                 self._timeout_s,
             )
@@ -137,8 +135,7 @@ class WebhookApproval:
 
         except aiohttp.ClientError as exc:
             logger.warning(
-                "WebhookApproval: %s connection failed (%s: %s) — denying "
-                "(fail-closed)",
+                "WebhookApproval: %s connection failed (%s: %s) — denying (fail-closed)",
                 self._url,
                 type(exc).__name__,
                 exc,

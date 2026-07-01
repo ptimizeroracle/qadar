@@ -17,10 +17,10 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from hypothesis import given, strategies as st, settings, HealthCheck
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from toolguard._decision import DecisionAction
-
 
 # ---------------------------------------------------------------------------
 # Known-destructive tokens — if these appear in ANY string value,
@@ -58,6 +58,7 @@ _destructive_dict = st.dictionaries(
 # Property 1: destructive tokens → never ALLOW
 # ---------------------------------------------------------------------------
 
+
 @given(tool_call=_destructive_dict)
 @settings(
     max_examples=200,
@@ -76,9 +77,7 @@ def test_property_destructive_token_never_allow(tool_call):
 
     with tempfile.TemporaryDirectory() as tmpdir:
         ledger_path = Path(tmpdir) / "decisions.ldg"
-        decision = asyncio.run(
-            evaluate(tool_call, ledger_path=str(ledger_path))
-        )
+        decision = asyncio.run(evaluate(tool_call, ledger_path=str(ledger_path)))
         assert decision.action != DecisionAction.ALLOW, (
             f"FAIL-CLOSED VIOLATION: destructive token in {tool_call!r} "
             f"returned ALLOW (action={decision.action.value})"
@@ -135,14 +134,9 @@ def test_property_evaluate_never_raises(tool_call):
         ledger_path = Path(tmpdir) / "decisions.ldg"
         decision = None
         try:
-            decision = asyncio.run(
-                evaluate(tool_call, ledger_path=str(ledger_path))
-            )
+            decision = asyncio.run(evaluate(tool_call, ledger_path=str(ledger_path)))
         except Exception as exc:
-            pytest.fail(
-                f"evaluate() RAISED on input {tool_call!r}: "
-                f"{type(exc).__name__}: {exc}"
-            )
+            pytest.fail(f"evaluate() RAISED on input {tool_call!r}: {type(exc).__name__}: {exc}")
 
         assert decision is not None
         # Must return a Decision with a valid action

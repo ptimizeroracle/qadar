@@ -25,9 +25,7 @@ class AutoDeny:
     to approve REQUIRE_APPROVAL decisions.
     """
 
-    async def request(
-        self, decision: Decision, call: NormalizedCall
-    ) -> ApprovalOutcome:
+    async def request(self, decision: Decision, call: NormalizedCall) -> ApprovalOutcome:
         """Deny every approval request.
 
         Parameters

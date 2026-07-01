@@ -6,15 +6,14 @@ would allow the agent runtime to execute a tool-call that should have been
 blocked or escalated — the exact class of incident text guardrails miss.
 """
 
-import pytest
 from toolguard._decision import DecisionAction
 from toolguard._models import RiskClass
 from toolguard.normalize import NormalizedCall
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _nc(tool_name: str, command: str, original_args: dict | None = None) -> NormalizedCall:
     """Shorthand for constructing a NormalizedCall."""
@@ -25,16 +24,17 @@ def _nc(tool_name: str, command: str, original_args: dict | None = None) -> Norm
     )
 
 
-def _evaluate(risk_class: RiskClass, tool_name: str = "shell",
-              command: str = "ls"):
+def _evaluate(risk_class: RiskClass, tool_name: str = "shell", command: str = "ls"):
     """Evaluate a NormalizedCall + RiskClass through the default rule set."""
-    from toolguard.policy import evaluate  # noqa: F811
+    from toolguard.policy import evaluate
+
     return evaluate(_nc(tool_name, command), risk_class)
 
 
 # ---------------------------------------------------------------------------
 # Core risk-class → action mappings (acceptance criteria from task)
 # ---------------------------------------------------------------------------
+
 
 def test_destructive_requires_approval():
     """Regression: DESTRUCTIVE actions classified as DENY instead of
@@ -80,6 +80,7 @@ def test_reversible_write_allowed():
 # Decision carries reason + rule id (acceptance criteria)
 # ---------------------------------------------------------------------------
 
+
 def test_every_decision_carries_non_empty_reason():
     """Regression: a decision with an empty reason string provides no
     audit trail — downstream systems cannot explain why a call was
@@ -119,15 +120,17 @@ def test_destructive_decision_reason_is_typed():
 # Pluggable rules
 # ---------------------------------------------------------------------------
 
+
 def test_custom_rules_override_defaults():
     """Regression: if the evaluate() function ignores a custom rule list,
     operators cannot tailor policy to their environment — the sidecar
     becomes a one-size-fits-none black box."""
-    from toolguard.policy import evaluate, Rule
+    from toolguard.policy import Rule, evaluate
 
     custom = [
         Rule(
-            "deny-everything", "Block everything",
+            "deny-everything",
+            "Block everything",
             lambda call, risk: True,
             DecisionAction.DENY,
             "all operations denied by custom policy",
@@ -142,7 +145,7 @@ def test_rules_evaluated_in_order_first_match_wins():
     """Regression: if later rules can override earlier ones, the rule
     ordering guarantee ('first match wins') is broken and policy becomes
     non-deterministic."""
-    from toolguard.policy import evaluate, Rule
+    from toolguard.policy import Rule, evaluate
 
     # First rule ALLOWs, second DENYs — first should win
     rules = [
@@ -169,6 +172,7 @@ def test_default_allow_when_no_rule_matches():
 # Immutability / pure-function contract
 # ---------------------------------------------------------------------------
 
+
 def test_evaluate_does_not_mutate_normalized_call():
     """Regression: if evaluate() mutates the NormalizedCall, the same
     call classified twice could produce different results — violating
@@ -180,6 +184,7 @@ def test_evaluate_does_not_mutate_normalized_call():
         tuple(sorted(call.original_args.items())),
     )
     from toolguard.policy import evaluate
+
     evaluate(call, RiskClass.DESTRUCTIVE)
     assert call.tool_name == frozen[0]
     assert call.command == frozen[1]

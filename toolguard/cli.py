@@ -36,7 +36,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     check.add_argument(
         "tool_call",
-        help="Tool-call as a JSON string (e.g. '{\"tool\":\"shell\",\"arguments\":{\"cmd\":\"ls\"}}')",
+        help='Tool-call as a JSON string (e.g. \'{"tool":"shell","arguments":{"cmd":"ls"}}\')',
     )
     check.add_argument(
         "--policy",
@@ -95,10 +95,7 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--approve",
         default="auto",
-        help=(
-            "Approval broker: 'auto' (default, fail-closed AutoDeny), "
-            "'webhook:<url>', or 'cli'"
-        ),
+        help=("Approval broker: 'auto' (default, fail-closed AutoDeny), 'webhook:<url>', or 'cli'"),
     )
     serve.add_argument(
         "--ledger",
@@ -129,8 +126,7 @@ def _resolve_policy(policy_spec: str):
         return RegoPolicy(policy_spec)
 
     raise ValueError(
-        f"Unknown policy spec: {policy_spec!r}. "
-        "Use 'builtin' or 'rego:path/to/policy.rego'."
+        f"Unknown policy spec: {policy_spec!r}. Use 'builtin' or 'rego:path/to/policy.rego'."
     )
 
 
@@ -274,20 +270,22 @@ def _resolve_approver(approve_spec: str):
     """
     if approve_spec == "auto":
         from toolguard.auto_deny import AutoDeny
+
         return AutoDeny()
 
     if approve_spec.startswith("webhook:"):
         url = approve_spec[8:]
         from toolguard.webhook import WebhookApproval
+
         return WebhookApproval(url)
 
     if approve_spec == "cli":
         from toolguard.cli_approval import CliApproval
+
         return CliApproval()
 
     raise ValueError(
-        f"Unknown approve spec: {approve_spec!r}. "
-        "Use 'auto', 'webhook:<url>', or 'cli'."
+        f"Unknown approve spec: {approve_spec!r}. Use 'auto', 'webhook:<url>', or 'cli'."
     )
 
 

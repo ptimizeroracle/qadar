@@ -54,9 +54,7 @@ class _PassThroughBroker:
     ``AutoDeny`` which is fail-closed.
     """
 
-    async def request(
-        self, decision: Decision, call: NormalizedCall
-    ) -> ApprovalOutcome:
+    async def request(self, decision: Decision, call: NormalizedCall) -> ApprovalOutcome:
         return ApprovalOutcome.APPROVED
 
 

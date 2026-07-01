@@ -10,12 +10,9 @@ CLI command.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import shlex
 import sys
-from pathlib import Path
-from typing import Any
 from urllib.parse import urlparse
 
 from toolguard._guard import Guard
@@ -53,6 +50,7 @@ async def run_serve(
 
     if approver is None:
         from toolguard.auto_deny import AutoDeny
+
         approver = AutoDeny()
 
     guard = Guard(policy=policy, approver=approver, ledger=Ledger(ledger_path))
@@ -69,7 +67,7 @@ async def _serve_stdio(guard: Guard, upstream_cmd: str) -> None:
     """Run the proxy with an upstream stdio MCP server."""
     try:
         from mcp import ClientSession
-        from mcp.client.stdio import stdio_client, StdioServerParameters
+        from mcp.client.stdio import StdioServerParameters, stdio_client
         from mcp.server.stdio import stdio_server
     except ImportError:
         raise ImportError(
@@ -88,18 +86,19 @@ async def _serve_stdio(guard: Guard, upstream_cmd: str) -> None:
     print(f"ToolGuard proxy — upstream: {upstream_cmd}", file=sys.stderr)
 
     up = StdioServerParameters(command=cmd, args=cmd_args)
-    async with stdio_client(up) as (ur, uw):
-        async with ClientSession(ur, uw) as upstream:
-            await upstream.initialize()
+    async with stdio_client(up) as (ur, uw), ClientSession(ur, uw) as upstream:
+        await upstream.initialize()
 
-            proxy = ProxyServer(upstream, guard)
-            server = proxy.create_server()
+        proxy = ProxyServer(upstream, guard)
+        server = proxy.create_server()
 
-            async with stdio_server() as (cr, cw):
-                await server.run(
-                    cr, cw, server.create_initialization_options(),
-                    raise_exceptions=False,
-                )
+        async with stdio_server() as (cr, cw):
+            await server.run(
+                cr,
+                cw,
+                server.create_initialization_options(),
+                raise_exceptions=False,
+            )
 
 
 async def _serve_http(guard: Guard, upstream_url: str) -> None:
@@ -128,6 +127,8 @@ async def _serve_http(guard: Guard, upstream_url: str) -> None:
 
             async with stdio_server() as (cr, cw):
                 await server.run(
-                    cr, cw, server.create_initialization_options(),
+                    cr,
+                    cw,
+                    server.create_initialization_options(),
                     raise_exceptions=False,
                 )

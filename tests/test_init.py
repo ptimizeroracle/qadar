@@ -10,7 +10,9 @@ def test_package_version_is_a_string():
     # Version must follow semver (major.minor.patch) format
     parts = toolguard.__version__.split(".")
     assert len(parts) == 3, f"Version must be semver, got {toolguard.__version__}"
-    assert all(p.isdigit() for p in parts), f"Version parts must be digits, got {toolguard.__version__}"
+    assert all(p.isdigit() for p in parts), (
+        f"Version parts must be digits, got {toolguard.__version__}"
+    )
 
 
 def test_public_api_exports():

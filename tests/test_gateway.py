@@ -9,19 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
-import os
 from pathlib import Path
-
-import pytest
 
 from toolguard._decision import DecisionAction
 from toolguard._models import RiskClass
 from toolguard.ledger import Ledger
 
-
 # ---------------------------------------------------------------------------
 # Regression articulations — what each test catches
 # ---------------------------------------------------------------------------
+
 
 def test_destructive_call_requires_approval_and_ledger_entry_written():
     """Regression: a destructive shell command (rm -rf) must be flagged
@@ -42,9 +39,7 @@ def test_destructive_call_requires_approval_and_ledger_entry_written():
             "arguments": {"cmd": "rm -rf /important/data"},
         }
 
-        decision = asyncio.run(
-            evaluate(destructive_call, ledger_path=str(ledger_path))
-        )
+        decision = asyncio.run(evaluate(destructive_call, ledger_path=str(ledger_path)))
 
         # Policy outcome: destructive → REQUIRE_APPROVAL (human must approve)
         assert decision.action == DecisionAction.REQUIRE_APPROVAL, (
@@ -80,9 +75,7 @@ def test_read_only_call_allowed_and_logged():
             "arguments": {"cmd": "ls -la"},
         }
 
-        decision = asyncio.run(
-            evaluate(read_only_call, ledger_path=str(ledger_path))
-        )
+        decision = asyncio.run(evaluate(read_only_call, ledger_path=str(ledger_path)))
 
         # Policy outcome
         assert decision.action == DecisionAction.ALLOW, (
@@ -151,10 +144,17 @@ def test_chain_verification_after_mixed_decisions():
 
         # Verify chain links: each decision_id should reference prev_decision_id
         import json
+
         records = [json.loads(line) for line in lines]
-        assert records[0]["decision"]["prev_decision_id"] != "", "First record must have prev_decision_id"
-        assert records[1]["prev_hash"] == records[0]["hash"], "Chain link broken: record 1 prev != record 0 hash"
-        assert records[2]["prev_hash"] == records[1]["hash"], "Chain link broken: record 2 prev != record 1 hash"
+        assert records[0]["decision"]["prev_decision_id"] != "", (
+            "First record must have prev_decision_id"
+        )
+        assert records[1]["prev_hash"] == records[0]["hash"], (
+            "Chain link broken: record 1 prev != record 0 hash"
+        )
+        assert records[2]["prev_hash"] == records[1]["hash"], (
+            "Chain link broken: record 2 prev != record 1 hash"
+        )
 
 
 def test_approval_stub_returns_pending_decision():
@@ -166,8 +166,8 @@ def test_approval_stub_returns_pending_decision():
     If this test fails, the approval path is completely missing,
     making REQUIRE_APPROVAL decisions unresolvable.
     """
-    from toolguard.gateway import request_approval
     from toolguard._decision import Decision
+    from toolguard.gateway import request_approval
 
     decision = Decision(
         action=DecisionAction.REQUIRE_APPROVAL,

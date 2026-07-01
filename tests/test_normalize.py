@@ -5,13 +5,12 @@ failure mode that, if undetected, would allow malicious tool-calls to
 reach the runtime unclassified.
 """
 
-import pytest
-from toolguard.normalize import normalize, NormalizedCall
-
+from toolguard.normalize import normalize
 
 # ---------------------------------------------------------------------------
 # SQL normalization
 # ---------------------------------------------------------------------------
+
 
 def test_sql_lowercases_keywords():
     """Regression: mixed-case SQL keywords would bypass case-sensitive
@@ -64,6 +63,7 @@ def test_sql_full_obfuscation_chain():
 # Shell normalization
 # ---------------------------------------------------------------------------
 
+
 def test_shell_lowercases_command():
     """Regression: 'RM -rf /' would evade destructive keyword detection
     that only looks for lowercase 'rm'."""
@@ -103,6 +103,7 @@ def test_shell_strips_shell_comments():
 # Tool-specific argument key handling
 # ---------------------------------------------------------------------------
 
+
 def test_shell_uses_cmd_key():
     """Regression: if the normalizer looks for the wrong key (e.g.
     'query' for shell tools), shell commands would pass through
@@ -141,6 +142,7 @@ def test_database_also_accepts_sql_key():
 # Unknown / unsupported tools
 # ---------------------------------------------------------------------------
 
+
 def test_unknown_tool_returns_raw_command():
     """Regression: calling normalize on an unrecognized tool type must
     not crash — it should return the best-effort canonical form so
@@ -167,6 +169,7 @@ def test_missing_arguments_produces_empty_command():
 # ---------------------------------------------------------------------------
 # NormalizedCall structure
 # ---------------------------------------------------------------------------
+
 
 def test_normalized_call_preserves_tool_name():
     """The tool_name field must survive normalization so the ledger

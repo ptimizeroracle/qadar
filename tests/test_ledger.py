@@ -7,20 +7,20 @@ decisions in the audit trail without detection.
 
 from __future__ import annotations
 
+import contextlib
 import json
-import tempfile
 import os
-from pathlib import Path
+import tempfile
 
 import pytest
 
 from toolguard._decision import Decision, DecisionAction
 from toolguard._models import RiskClass
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 def _make_decision(
     action: DecisionAction = DecisionAction.ALLOW,
@@ -52,22 +52,22 @@ def ledger_path():
     fd, path = tempfile.mkstemp(suffix=".ldg", prefix="test_ledger_")
     os.close(fd)
     yield path
-    try:
+    with contextlib.suppress(FileNotFoundError):
         os.unlink(path)
-    except FileNotFoundError:
-        pass
 
 
 @pytest.fixture
 def ledger(ledger_path):
     """Create a fresh Ledger instance backed by a temp file."""
     from toolguard.ledger import Ledger
+
     return Ledger(ledger_path)
 
 
 # ---------------------------------------------------------------------------
 # Append: basic write semantics
 # ---------------------------------------------------------------------------
+
 
 def test_append_writes_record_to_file(ledger, ledger_path):
     """Regression: if append() doesn't actually write to the file, decisions
@@ -127,6 +127,7 @@ def test_append_preserves_decision_content(ledger):
 # Hash-chain structure
 # ---------------------------------------------------------------------------
 
+
 def test_first_record_prev_hash_is_genesis(ledger):
     """Regression: if the first record doesn't use the GENESIS seed
     as its prev_hash, the chain has no defined root and verify_chain()
@@ -135,6 +136,7 @@ def test_first_record_prev_hash_is_genesis(ledger):
     result = ledger.append(decision, _make_tool_call())
 
     from toolguard.ledger import GENESIS
+
     assert result.prev_decision_id == GENESIS
 
 
@@ -174,15 +176,14 @@ def test_decision_id_includes_prev_hash(ledger):
     os.close(fd)
     try:
         from toolguard.ledger import Ledger
+
         ledger2 = Ledger(path2)
         d1b = ledger2.append(
             _make_decision(reason="r1", normalized_args={"cmd": "rm"}),
             _make_tool_call(arguments={"cmd": "rm"}),
         )
         # Same content but different prev_hash → different decision_id
-        assert d1.decision_id != d1b.decision_id, (
-            "decision_id should change when prev_hash changes"
-        )
+        assert d1.decision_id != d1b.decision_id, "decision_id should change when prev_hash changes"
     finally:
         os.unlink(path2)
 
@@ -190,6 +191,7 @@ def test_decision_id_includes_prev_hash(ledger):
 # ---------------------------------------------------------------------------
 # verify_chain: integrity checks
 # ---------------------------------------------------------------------------
+
 
 def test_verify_chain_true_for_intact_ledger(ledger):
     """Regression: if verify_chain() returns False on a clean ledger
@@ -208,7 +210,7 @@ def test_verify_chain_detects_single_byte_tamper(ledger, ledger_path):
     ledger.append(_make_decision(reason="original"), _make_tool_call())
 
     # Mutate one byte in the stored file
-    with open(ledger_path, "r") as f:
+    with open(ledger_path) as f:
         content = f.read()
     mutated = content.replace('"original"', '"altered!!"', 1)
     with open(ledger_path, "w") as f:
@@ -244,19 +246,24 @@ def test_verify_chain_detects_inserted_record(ledger, ledger_path):
     # Inject a fake record in the middle by hand-editing the JSONL
     with open(ledger_path) as f:
         lines = f.readlines()
-    fake = json.dumps({
-        "prev_hash": "0" * 64,
-        "hash": "1" * 64,
-        "decision": {
-            "action": "allow",
-            "risk_class": "read-only",
-            "reason": "fake injected record",
-            "tool_name": "shell",
-            "normalized_args": {"cmd": "bad-thing"},
-            "decision_id": "1" * 64,
-            "prev_decision_id": "0" * 64,
-        },
-    }) + "\n"
+    fake = (
+        json.dumps(
+            {
+                "prev_hash": "0" * 64,
+                "hash": "1" * 64,
+                "decision": {
+                    "action": "allow",
+                    "risk_class": "read-only",
+                    "reason": "fake injected record",
+                    "tool_name": "shell",
+                    "normalized_args": {"cmd": "bad-thing"},
+                    "decision_id": "1" * 64,
+                    "prev_decision_id": "0" * 64,
+                },
+            }
+        )
+        + "\n"
+    )
     lines.insert(1, fake)
     with open(ledger_path, "w") as f:
         f.writelines(lines)
@@ -340,6 +347,7 @@ def test_verify_chain_after_reopen(ledger, ledger_path):
 # Record count
 # ---------------------------------------------------------------------------
 
+
 def test_len_returns_record_count(ledger):
     """Regression: if __len__ is inaccurate, callers cannot detect
     an empty vs populated ledger without parsing the file themselves."""
@@ -354,6 +362,7 @@ def test_len_returns_record_count(ledger):
 # Determinism
 # ---------------------------------------------------------------------------
 
+
 def test_same_input_produces_same_decision_id(ledger):
     """Regression: if the same content in two independent ledgers
     produces different decision_ids (when prev_hash is the same),
@@ -363,6 +372,7 @@ def test_same_input_produces_same_decision_id(ledger):
     os.close(fd)
     try:
         from toolguard.ledger import Ledger
+
         ledger2 = Ledger(path2)
 
         d1 = ledger.append(_make_decision(reason="same"), _make_tool_call())

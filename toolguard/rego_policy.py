@@ -18,15 +18,14 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from toolguard._decision import Decision, DecisionAction
 from toolguard._models import RiskClass
 from toolguard.normalize import NormalizedCall
-
 
 # ---------------------------------------------------------------------------
 # Public API — RegoPolicy (implements PolicyEngine protocol)
@@ -60,17 +59,13 @@ class RegoPolicy:
     ) -> None:
         self._policy_path = Path(policy_path)
         if not self._policy_path.is_file():
-            raise FileNotFoundError(
-                f"Rego policy file not found: {self._policy_path}"
-            )
+            raise FileNotFoundError(f"Rego policy file not found: {self._policy_path}")
 
         self._engine = engine
         self._source = self._policy_path.read_text(encoding="utf-8")
 
         # Resolve engine and pre-parse for the built-in path.
-        self._resolved_engine, self._rule_table = _resolve_engine(
-            engine, self._source
-        )
+        self._resolved_engine, self._rule_table = _resolve_engine(engine, self._source)
 
     def decide(self, call: NormalizedCall, risk: RiskClass) -> Decision:
         """Evaluate *call* at *risk* against the Rego policy.
@@ -92,9 +87,7 @@ class RegoPolicy:
             "require_approval": DecisionAction.REQUIRE_APPROVAL,
             "require-approval": DecisionAction.REQUIRE_APPROVAL,
         }
-        action = action_map.get(
-            result.get("action", "").lower(), DecisionAction.DENY
-        )
+        action = action_map.get(result.get("action", "").lower(), DecisionAction.DENY)
 
         return Decision(
             action=action,
@@ -110,9 +103,7 @@ class RegoPolicy:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_engine(
-    requested: str, source: str
-) -> tuple[str, dict[str, dict[str, str]]]:
+def _resolve_engine(requested: str, source: str) -> tuple[str, dict[str, dict[str, str]]]:
     """Resolve which engine to use and, if built-in, pre-parse the source.
 
     Returns ``(engine_name, rule_table)`` where ``rule_table`` is only
@@ -120,9 +111,7 @@ def _resolve_engine(
     """
     if requested == "opa":
         if not shutil.which("opa"):
-            raise RuntimeError(
-                "RegoPolicy engine='opa' but opa binary is not on $PATH"
-            )
+            raise RuntimeError("RegoPolicy engine='opa' but opa binary is not on $PATH")
         return ("opa", {})
 
     if requested == "builtin":
@@ -154,7 +143,8 @@ def _opa_eval(source: str, risk_class: str) -> dict[str, str]:
         [
             "opa",
             "eval",
-            "--format", "json",
+            "--format",
+            "json",
             "--stdin-input",
             "data.toolguard.decision",
         ],
@@ -261,7 +251,7 @@ def _parse_rego(source: str) -> dict[str, dict[str, str]]:
 
     # Pattern for rule start:  (default)? <name> := <value>
     # We look for "decision" as the rule name.
-    rule_pattern = re.compile(
+    re.compile(
         r"(default\s+)?decision\s*:=\s*",
     )
 
@@ -314,9 +304,7 @@ def _split_rule_blocks(source: str) -> list[str]:
             continue
 
         # Detect rule start: "default decision :=" or "decision :="
-        is_rule_start = bool(
-            re.match(r"(default\s+)?decision\s*:=", stripped)
-        )
+        is_rule_start = bool(re.match(r"(default\s+)?decision\s*:=", stripped))
 
         if is_rule_start and not in_block:
             if current_block:
@@ -360,9 +348,7 @@ def _parse_rule_block(block: str) -> dict[str, Any] | None:
         return None
 
     # Detect: "default decision := ..."
-    default_match = re.match(
-        r"default\s+decision\s*:=\s*(.+)$", block, re.DOTALL
-    )
+    default_match = re.match(r"default\s+decision\s*:=\s*(.+)$", block, re.DOTALL)
     if default_match:
         value = _parse_object_literal(default_match.group(1).strip())
         if value is not None:
@@ -370,9 +356,7 @@ def _parse_rule_block(block: str) -> dict[str, Any] | None:
         return None
 
     # Detect: "decision := ... if { ... }"
-    cond_match = re.match(
-        r"decision\s*:=\s*(.+?)\s+if\s*\{(.+?)\}\s*$", block, re.DOTALL
-    )
+    cond_match = re.match(r"decision\s*:=\s*(.+?)\s+if\s*\{(.+?)\}\s*$", block, re.DOTALL)
     if not cond_match:
         return None
 
@@ -424,20 +408,21 @@ def _parse_object_literal(text: str) -> dict[str, str] | None:
     return result if result else None
 
 
-def _minimal_eval(
-    rule_table: dict[str, dict[str, str]], risk_class: str
-) -> dict[str, str]:
+def _minimal_eval(rule_table: dict[str, dict[str, str]], risk_class: str) -> dict[str, str]:
     """Evaluate by looking up *risk_class* in the parsed rule table.
 
     Falls back to ``__default__`` if no explicit rule matches.
     """
     if risk_class in rule_table and risk_class != "__default__":
         return rule_table[risk_class]
-    return rule_table.get("__default__", {
-        "action": "deny",
-        "reason": "no matching allow rule",
-        "rule": "default_deny",
-    })
+    return rule_table.get(
+        "__default__",
+        {
+            "action": "deny",
+            "reason": "no matching allow rule",
+            "rule": "default_deny",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -450,11 +435,8 @@ def _check_protocol() -> None:
 
     # Use a default policy for the check (any valid .rego works).
     default_path = Path(__file__).parent.parent / "policies" / "default.rego"
-    if default_path.is_file():
-        if not isinstance(RegoPolicy(default_path), PolicyEngine):
-            raise TypeError(
-                "RegoPolicy does not satisfy PolicyEngine protocol"
-            )
+    if default_path.is_file() and not isinstance(RegoPolicy(default_path), PolicyEngine):
+        raise TypeError("RegoPolicy does not satisfy PolicyEngine protocol")
 
 
 _check_protocol()

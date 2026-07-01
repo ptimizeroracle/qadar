@@ -15,35 +15,35 @@ Plugins (hidden behind Guard)::
     guard = Guard(policy=MyCustomPolicy(), approver=MyApprover())
 """
 
-__version__ = "0.2.0"
+__version__ = "1.0.0"
 
 from toolguard._decision import Decision, DecisionAction
-from toolguard._models import RiskClass
 from toolguard._guard import Guard, ToolGuard  # ToolGuard is a back-compat alias
+from toolguard._models import RiskClass
+from toolguard.auto_deny import AutoDeny
+from toolguard.builtin_policy import BuiltinPolicy
 from toolguard.gateway import evaluate
 from toolguard.protocols import (
     ApprovalBroker,
     ApprovalOutcome,
     PolicyEngine,
 )
-from toolguard.builtin_policy import BuiltinPolicy
-from toolguard.auto_deny import AutoDeny
 from toolguard.rego_policy import RegoPolicy
 
 __all__ = [
-    # Core
-    "Guard",
-    "ToolGuard",          # backward-compat alias (deprecated — use Guard)
-    "Decision",
-    "DecisionAction",
-    "RiskClass",
-    "evaluate",
-    # Protocols
-    "PolicyEngine",
     "ApprovalBroker",
     "ApprovalOutcome",
+    "AutoDeny",
     # Default implementations
     "BuiltinPolicy",
-    "AutoDeny",
+    "Decision",
+    "DecisionAction",
+    # Core
+    "Guard",
+    # Protocols
+    "PolicyEngine",
     "RegoPolicy",
+    "RiskClass",
+    "ToolGuard",  # backward-compat alias (deprecated — use Guard)
+    "evaluate",
 ]

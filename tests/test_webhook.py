@@ -10,19 +10,16 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-import tempfile
-
-import pytest
 
 from toolguard._decision import Decision, DecisionAction
 from toolguard._models import RiskClass
 from toolguard.normalize import NormalizedCall
 from toolguard.protocols import ApprovalBroker, ApprovalOutcome
-
 
 # ===========================================================================
 # Stub HTTP server — runs in a background thread, configurable per test
@@ -33,16 +30,17 @@ class StubHandler(BaseHTTPRequestHandler):
     """Handler whose behaviour is set via class-level variables before each test."""
 
     # Set by the fixture before each test:
-    respond_json: dict | None = None       # JSON body to return
-    respond_status: int = 200              # HTTP status code
-    respond_delay: float = 0.0             # seconds to sleep before responding
-    respond_headers: dict = {"Content-Type": "application/json"}
+    respond_json: dict | None = None  # JSON body to return
+    respond_status: int = 200  # HTTP status code
+    respond_delay: float = 0.0  # seconds to sleep before responding
+    respond_headers: dict | None = None
 
     def do_POST(self):
         if self.respond_delay:
             time.sleep(self.respond_delay)
+        headers = self.respond_headers or {"Content-Type": "application/json"}
         self.send_response(self.respond_status)
-        for key, val in self.respond_headers.items():
+        for key, val in headers.items():
             self.send_header(key, val)
         self.end_headers()
         if self.respond_json is not None:
@@ -126,6 +124,7 @@ def _make_call(**overrides) -> NormalizedCall:
 def _import_webhook():
     """Import WebhookApproval — will fail (RED) until implemented."""
     from toolguard.webhook import WebhookApproval
+
     return WebhookApproval
 
 
@@ -155,9 +154,7 @@ def test_webhook_approve_returns_approved():
             return await broker.request(decision, call)
 
         outcome = asyncio.run(_run())
-        assert outcome == ApprovalOutcome.APPROVED, (
-            f"Expected APPROVED, got {outcome}"
-        )
+        assert outcome == ApprovalOutcome.APPROVED, f"Expected APPROVED, got {outcome}"
 
 
 def test_webhook_deny_returns_denied():
@@ -178,9 +175,7 @@ def test_webhook_deny_returns_denied():
             return await broker.request(decision, call)
 
         outcome = asyncio.run(_run())
-        assert outcome == ApprovalOutcome.DENIED, (
-            f"Expected DENIED, got {outcome}"
-        )
+        assert outcome == ApprovalOutcome.DENIED, f"Expected DENIED, got {outcome}"
 
 
 # ---------------------------------------------------------------------------
@@ -230,9 +225,7 @@ def test_webhook_connection_error_returns_denied():
         dead_port = s.getsockname()[1]
     # Socket is closed now so port is free and nothing is listening
 
-    broker = WebhookApproval(
-        f"http://127.0.0.1:{dead_port}", timeout_s=2
-    )
+    broker = WebhookApproval(f"http://127.0.0.1:{dead_port}", timeout_s=2)
     decision = _make_decision()
     call = _make_call()
 
@@ -377,6 +370,7 @@ def test_guard_with_webhook_approval_approve_flows_through():
     action.  This is the full end-to-end human-in-the-loop path."""
     from toolguard._guard import Guard
     from toolguard.ledger import Ledger
+
     WebhookApproval = _import_webhook()
 
     with StubServer() as server:
@@ -391,9 +385,7 @@ def test_guard_with_webhook_approval_approve_flows_through():
             )
 
             decision = asyncio.run(
-                guard.evaluate(
-                    {"tool": "shell", "arguments": {"cmd": "rm -rf /important"}}
-                )
+                guard.evaluate({"tool": "shell", "arguments": {"cmd": "rm -rf /important"}})
             )
 
             # With approval granted, the decision stays REQUIRE_APPROVAL
@@ -419,6 +411,7 @@ def test_guard_with_webhook_approval_deny_flows_through():
     the REQUIRE_APPROVAL to DENY and record it in the ledger."""
     from toolguard._guard import Guard
     from toolguard.ledger import Ledger
+
     WebhookApproval = _import_webhook()
 
     with StubServer() as server:
@@ -433,9 +426,7 @@ def test_guard_with_webhook_approval_deny_flows_through():
             )
 
             decision = asyncio.run(
-                guard.evaluate(
-                    {"tool": "shell", "arguments": {"cmd": "rm -rf /important"}}
-                )
+                guard.evaluate({"tool": "shell", "arguments": {"cmd": "rm -rf /important"}})
             )
 
             assert decision.action == DecisionAction.DENY, (

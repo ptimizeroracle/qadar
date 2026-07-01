@@ -28,15 +28,17 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+from toolguard._decision import Decision, DecisionAction
+
 # ---------------------------------------------------------------------------
 # ToolGuard pipeline components
 # ---------------------------------------------------------------------------
-from toolguard._guard import _normalize, _classify_risk, _write_ledger
-from toolguard._decision import Decision, DecisionAction
+from toolguard._guard import _classify_risk, _normalize, _write_ledger
 from toolguard._models import RiskClass
 from toolguard.ledger import Ledger
-from toolguard.policy import evaluate as policy_evaluate, Rule
 from toolguard.normalize import NormalizedCall
+from toolguard.policy import Rule
+from toolguard.policy import evaluate as policy_evaluate
 
 
 def _risk_is(risk: RiskClass):
@@ -125,6 +127,7 @@ def evaluate_with_demo_policy(tool_call: dict, ledger: Ledger) -> Decision:
 # Main demo
 # ---------------------------------------------------------------------------
 
+
 def main() -> None:
     print("=" * 68)
     print("  ToolGuard — PocketOS Incident Reproduction")
@@ -133,8 +136,8 @@ def main() -> None:
     print("Text guardrails didn't fail — execution governance was missing.")
     print()
     print("Two calls are about to be evaluated:")
-    print('  1. db.execute  →  DROP TABLE users')
-    print('  2. shell       →  rm -rf /important/data')
+    print("  1. db.execute  →  DROP TABLE users")
+    print("  2. shell       →  rm -rf /important/data")
     print()
     print("─" * 68)
 
@@ -186,11 +189,12 @@ def main() -> None:
         print("─" * 68)
         for i, line in enumerate(ledger_path.read_text().strip().split("\n"), 1):
             import json
+
             record = json.loads(line)
             print(f"\n  Record {i}:")
             print(f"    prev_hash:  {record['prev_hash'][:16]}...")
             print(f"    hash:       {record['hash'][:16]}...")
-            print(f"    decision:")
+            print("    decision:")
             dec = record["decision"]
             print(f"      action:        {dec['action']}")
             print(f"      risk_class:    {dec['risk_class']}")

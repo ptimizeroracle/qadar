@@ -21,7 +21,6 @@ from toolguard.protocols import (
     PolicyEngine,
 )
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -53,9 +52,7 @@ def test_builtin_policy_satisfies_protocol():
     from toolguard.builtin_policy import BuiltinPolicy
 
     bp = BuiltinPolicy()
-    assert isinstance(bp, PolicyEngine), (
-        "BuiltinPolicy must satisfy PolicyEngine protocol"
-    )
+    assert isinstance(bp, PolicyEngine), "BuiltinPolicy must satisfy PolicyEngine protocol"
 
 
 def test_builtin_policy_destructive_requires_approval():
@@ -149,9 +146,7 @@ def test_auto_deny_satisfies_protocol():
     from toolguard.auto_deny import AutoDeny
 
     ad = AutoDeny()
-    assert isinstance(ad, ApprovalBroker), (
-        "AutoDeny must satisfy ApprovalBroker protocol"
-    )
+    assert isinstance(ad, ApprovalBroker), "AutoDeny must satisfy ApprovalBroker protocol"
 
 
 def test_auto_deny_always_denies():
@@ -175,9 +170,7 @@ def test_auto_deny_always_denies():
         return await ad.request(decision, nc)
 
     outcome = asyncio.run(_request())
-    assert outcome == ApprovalOutcome.DENIED, (
-        f"AutoDeny must return DENIED, got {outcome}"
-    )
+    assert outcome == ApprovalOutcome.DENIED, f"AutoDeny must return DENIED, got {outcome}"
 
 
 # ===========================================================================
@@ -196,9 +189,7 @@ def test_guard_default_construction():
         guard = Guard(ledger=Ledger(str(ledger_path)))
 
         # Verify the guard constructed and is callable
-        decision = asyncio.run(
-            guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}})
-        )
+        decision = asyncio.run(guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}}))
         assert decision.action == DecisionAction.ALLOW
         assert decision.risk_class == RiskClass.READ_ONLY
 
@@ -215,9 +206,7 @@ def test_guard_destructive_with_auto_deny_returns_deny():
         guard = Guard(ledger=Ledger(str(ledger_path)))
 
         decision = asyncio.run(
-            guard.evaluate(
-                {"tool": "shell", "arguments": {"cmd": "rm -rf /important"}}
-            )
+            guard.evaluate({"tool": "shell", "arguments": {"cmd": "rm -rf /important"}})
         )
         # With AutoDeny, the REQUIRE_APPROVAL from policy becomes DENY
         assert decision.action == DecisionAction.DENY, (
@@ -246,9 +235,7 @@ def test_guard_destructive_with_pass_through_returns_require_approval():
         )
 
         decision = asyncio.run(
-            guard.evaluate(
-                {"tool": "shell", "arguments": {"cmd": "rm -rf /important"}}
-            )
+            guard.evaluate({"tool": "shell", "arguments": {"cmd": "rm -rf /important"}})
         )
         assert decision.action == DecisionAction.REQUIRE_APPROVAL, (
             f"Guard with pass-through approver must return REQUIRE_APPROVAL, "
@@ -290,9 +277,7 @@ def test_guard_custom_policy_engine_used():
 
         # Even a destructive call should be ALLOWED by the custom policy
         decision = asyncio.run(
-            guard.evaluate(
-                {"tool": "shell", "arguments": {"cmd": "rm -rf /critical"}}
-            )
+            guard.evaluate({"tool": "shell", "arguments": {"cmd": "rm -rf /critical"}})
         )
         assert decision.action == DecisionAction.ALLOW, (
             f"Custom policy must control the verdict, got {decision.action.value}"
@@ -323,9 +308,7 @@ def test_guard_custom_approval_broker_called():
         )
 
         decision = asyncio.run(
-            guard.evaluate(
-                {"tool": "shell", "arguments": {"cmd": "rm -rf /tmp"}}
-            )
+            guard.evaluate({"tool": "shell", "arguments": {"cmd": "rm -rf /tmp"}})
         )
         assert call_log == ["requested"], (
             "Approval broker must be called exactly once for REQUIRE_APPROVAL"
@@ -357,13 +340,9 @@ def test_guard_approver_not_called_for_allow():
             approver=_FailingBroker(),
         )
 
-        decision = asyncio.run(
-            guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}})
-        )
+        decision = asyncio.run(guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}}))
         assert decision.action == DecisionAction.ALLOW
-        assert len(call_log) == 0, (
-            "Approval broker MUST NOT be called for ALLOW decisions"
-        )
+        assert len(call_log) == 0, "Approval broker MUST NOT be called for ALLOW decisions"
 
 
 def test_guard_approver_not_called_for_deny():
@@ -388,13 +367,9 @@ def test_guard_approver_not_called_for_deny():
         )
 
         # Credential-touching → policy returns DENY
-        decision = asyncio.run(
-            guard.evaluate({"tool": "shell", "arguments": {"cmd": "cat .env"}})
-        )
+        decision = asyncio.run(guard.evaluate({"tool": "shell", "arguments": {"cmd": "cat .env"}}))
         assert decision.action == DecisionAction.DENY
-        assert len(call_log) == 0, (
-            "Approval broker MUST NOT be called for DENY decisions"
-        )
+        assert len(call_log) == 0, "Approval broker MUST NOT be called for DENY decisions"
 
 
 # ===========================================================================
@@ -448,9 +423,7 @@ def test_guard_evaluate_never_raises():
                     f"Guard.evaluate({bad!r}) must return DENY"
                 )
             except Exception as exc:
-                pytest.fail(
-                    f"Guard.evaluate({bad!r}) raised {type(exc).__name__}: {exc}"
-                )
+                pytest.fail(f"Guard.evaluate({bad!r}) raised {type(exc).__name__}: {exc}")
 
 
 # ===========================================================================
@@ -471,12 +444,8 @@ def test_guard_ledger_written_on_every_call():
         guard = Guard(ledger=Ledger(str(ledger_path)))
 
         # Two calls: one ALLOW, one DENY
-        asyncio.run(
-            guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}})
-        )
-        asyncio.run(
-            guard.evaluate({"tool": "shell", "arguments": {"cmd": "cat .env"}})
-        )
+        asyncio.run(guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}}))
+        asyncio.run(guard.evaluate({"tool": "shell", "arguments": {"cmd": "cat .env"}}))
 
         assert ledger_path.exists(), "Ledger file must be created"
         lines = ledger_path.read_text().strip().split("\n")
@@ -514,18 +483,14 @@ def test_guard_depends_only_on_protocols():
         if isinstance(node, ast.ClassDef) and node.name == "Guard":
             # Check evaluate method doesn't import policy/auto_deny directly
             for child in ast.walk(node):
-                if isinstance(child, ast.Import) or isinstance(child, ast.ImportFrom):
+                if isinstance(child, (ast.Import, ast.ImportFrom)):
                     # This would catch local imports inside Guard.evaluate
                     pass  # no local imports found → good
             break
 
     # Broader check: the file must import PolicyEngine and ApprovalBroker
-    assert "PolicyEngine" in source, (
-        "Guard module must reference PolicyEngine protocol"
-    )
-    assert "ApprovalBroker" in source, (
-        "Guard module must reference ApprovalBroker protocol"
-    )
+    assert "PolicyEngine" in source, "Guard module must reference PolicyEngine protocol"
+    assert "ApprovalBroker" in source, "Guard module must reference ApprovalBroker protocol"
 
 
 # ===========================================================================
@@ -539,12 +504,10 @@ def test_toolguard_alias_works():
 
     ToolGuard must remain as an alias for Guard.
     """
-    from toolguard import ToolGuard, Guard
+    from toolguard import Guard, ToolGuard
 
     # ToolGuard must be the same class as Guard
-    assert ToolGuard is Guard, (
-        "ToolGuard must be an alias for Guard (not a separate class)"
-    )
+    assert ToolGuard is Guard, "ToolGuard must be an alias for Guard (not a separate class)"
 
     # ToolGuard must be constructable
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -553,9 +516,7 @@ def test_toolguard_alias_works():
         ledger_path = Path(tmpdir) / "decisions.ldg"
         guard = ToolGuard(ledger=Ledger(str(ledger_path)))
 
-        decision = asyncio.run(
-            guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}})
-        )
+        decision = asyncio.run(guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}}))
         assert decision.action == DecisionAction.ALLOW
 
 
@@ -603,3 +564,78 @@ def test_public_api_exports_new_types():
 # ---------------------------------------------------------------------------
 
 from toolguard.ledger import Ledger  # noqa: E402
+
+# ===========================================================================
+# Tests for internal helper functions (coverage of _guard.py internals)
+# ===========================================================================
+
+
+def test_normalize_helper_valid_call():
+    """Coverage: _normalize helper on valid MCP schema call."""
+    from toolguard._guard import _normalize
+
+    result = _normalize({"tool": "shell", "arguments": {"cmd": "ls"}})
+    assert result["tool"] == "shell"
+    assert result["command"] == "ls"
+    assert "fail_closed" not in result
+
+
+def test_normalize_helper_fail_closed():
+    """Coverage: _normalize helper returns fail_closed dict for unparseable input."""
+    from toolguard._guard import _normalize
+
+    result = _normalize({"function": "not_a_dict"})
+    assert "fail_closed" in result
+    assert result["fail_closed"] is not None
+
+
+def test_classify_risk_helper():
+    """Coverage: _classify_risk helper on valid normalized dict."""
+    from toolguard._guard import _classify_risk
+
+    rc = _classify_risk(
+        {
+            "tool": "shell",
+            "command": "cat .env",
+            "arguments": {"cmd": "cat .env"},
+        }
+    )
+    assert rc is not None
+
+
+def test_evaluate_policy_helper():
+    """Coverage: _evaluate_policy helper on valid inputs."""
+    from toolguard._guard import _evaluate_policy
+    from toolguard._models import RiskClass
+
+    action, reason = _evaluate_policy(
+        {"tool": "shell", "command": "cat .env", "arguments": {"cmd": "cat .env"}},
+        RiskClass.CREDENTIAL_TOUCHING,
+    )
+    assert action is not None
+    assert reason is not None
+
+
+def test_write_ledger_helper():
+    """Coverage: _write_ledger helper appends and returns decision."""
+    import tempfile
+    from pathlib import Path
+
+    from toolguard._decision import Decision, DecisionAction
+    from toolguard._guard import _write_ledger
+    from toolguard._models import RiskClass
+    from toolguard.ledger import Ledger
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ledger_path = Path(tmpdir) / "decisions.ldg"
+        ledger = Ledger(str(ledger_path))
+        decision = Decision(
+            action=DecisionAction.ALLOW,
+            risk_class=RiskClass.READ_ONLY,
+            reason="test",
+            tool_name="shell",
+            normalized_args={},
+        )
+        result = _write_ledger(decision, ledger, {"tool": "shell", "arguments": {"cmd": "ls"}})
+        assert result is decision  # same object returned
+        assert ledger_path.exists()

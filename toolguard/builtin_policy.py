@@ -8,7 +8,7 @@ PolicyEngine is provided.  It delegates to ``toolguard.policy.evaluate()``
 
 from __future__ import annotations
 
-from toolguard._decision import Decision, DecisionAction
+from toolguard._decision import Decision
 from toolguard._models import RiskClass
 from toolguard.normalize import NormalizedCall
 

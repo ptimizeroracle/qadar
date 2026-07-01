@@ -211,9 +211,7 @@ class Ledger:
                     decision_part = record.get("decision", {})
                     content = _canonical_fields_json(decision_part)
                     content_hash = hashlib.sha256(content).hexdigest()
-                    expected_hash = _compute_chain_hash(
-                        expected_prev, content_hash
-                    )
+                    expected_hash = _compute_chain_hash(expected_prev, content_hash)
 
                     # Verify the chain hash
                     if record.get("hash") != expected_hash:

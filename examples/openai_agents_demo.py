@@ -35,10 +35,10 @@ from __future__ import annotations
 import asyncio
 import sys
 
-
 # ---------------------------------------------------------------------------
 # Mock OpenAI Agents SDK tool — duck-typed to match FunctionTool
 # ---------------------------------------------------------------------------
+
 
 class MockTool:
     """Minimal mock of an OpenAI Agents SDK ``FunctionTool``.
@@ -65,6 +65,7 @@ class MockTool:
 # Mock tools (the functions an LLM might call)
 # ---------------------------------------------------------------------------
 
+
 async def safe_readonly_fn(input_str: str) -> str:
     """Simulate a safe read-only operation."""
     return "READ-ONLY: ls"
@@ -85,15 +86,16 @@ async def destructive_rm_fn(input_str: str) -> str:
 # Main demo
 # ---------------------------------------------------------------------------
 
+
 async def main() -> int:
     """Run the demonstration — returns 0 on success, 1 on failure."""
-    from toolguard import Guard
-    from toolguard.auto_deny import AutoDeny
     from integrations.openai_agents import (
-        guard_tools,
         ToolGuardBlockedError,
+        guard_tools,
     )
+    from toolguard import Guard
     from toolguard._decision import DecisionAction
+    from toolguard.auto_deny import AutoDeny
 
     print(">>> ToolGuard + OpenAI Agents SDK — offline demo")
     print()
@@ -104,9 +106,7 @@ async def main() -> int:
 
     # Create mock tools
     safe_tool = MockTool("safe_read", "A safe read-only operation", safe_readonly_fn)
-    destructive_tool = MockTool(
-        "rm_user_data", "Remove user data directory", destructive_rm_fn
-    )
+    destructive_tool = MockTool("rm_user_data", "Remove user data directory", destructive_rm_fn)
 
     failures = 0
 
@@ -116,11 +116,15 @@ async def main() -> int:
     safe_input = '{"cmd": "ls"}'
     wrapped_safe = wrap([safe_tool])[0]
 
-    decision = await guard.evaluate({
-        "tool": wrapped_safe.name,
-        "arguments": {"cmd": "ls"},
-    })
-    action_str = decision.action.value.upper() if hasattr(decision.action, "value") else str(decision.action)
+    decision = await guard.evaluate(
+        {
+            "tool": wrapped_safe.name,
+            "arguments": {"cmd": "ls"},
+        }
+    )
+    action_str = (
+        decision.action.value.upper() if hasattr(decision.action, "value") else str(decision.action)
+    )
     print(f"  Guard decision: {action_str}")
 
     if decision.action == DecisionAction.ALLOW:
@@ -139,11 +143,15 @@ async def main() -> int:
     destructive_input = '{"cmd": "rm -rf /"}'
     wrapped_destructive = wrap([destructive_tool])[0]
 
-    decision = await guard.evaluate({
-        "tool": wrapped_destructive.name,
-        "arguments": {"cmd": "rm -rf /"},
-    })
-    action_str = decision.action.value.upper() if hasattr(decision.action, "value") else str(decision.action)
+    decision = await guard.evaluate(
+        {
+            "tool": wrapped_destructive.name,
+            "arguments": {"cmd": "rm -rf /"},
+        }
+    )
+    action_str = (
+        decision.action.value.upper() if hasattr(decision.action, "value") else str(decision.action)
+    )
     print(f"  Guard decision: {action_str}")
 
     blocked = False

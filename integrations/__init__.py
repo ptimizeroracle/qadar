@@ -11,7 +11,7 @@ from integrations.openai_agents import (
 )
 
 __all__ = [
-    "guard_tools",
     "GuardedTool",
     "ToolGuardBlockedError",
+    "guard_tools",
 ]

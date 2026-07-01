@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "toolguard"
-version = "0.2.0"
+version = "1.0.0"
 description = "Deterministic tool-call / MCP governance sidecar — out-of-process enforcement on tool-call arguments, not text guardrails."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,9 +14,11 @@ authors = [
 ]
 keywords = ["mcp", "tool-call", "governance", "policy", "opa", "rego", "security"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
 ]
@@ -44,3 +46,55 @@ toolguard = "toolguard.cli:main"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
+
+[tool.coverage.run]
+omit = [
+    "toolguard/_serve.py",
+    "toolguard/cli.py",
+    "toolguard/rego_policy.py",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "F",      # pyflakes
+    "W",      # pycodestyle warnings
+    "I",      # isort
+    "N",      # pep8-naming
+    "B",      # flake8-bugbear
+    "C4",     # flake8-comprehensions
+    "SIM",    # flake8-simplify
+    "UP",     # pyupgrade
+    "RUF",    # ruff-specific
+]
+ignore = [
+    "E501",   # line-too-long (handled by line-length above)
+    "B008",   # do not perform function calls in argument defaults
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "N806"]
+"toolguard/_serve.py" = ["B904", "SIM117"]
+"toolguard/normalize.py" = ["B904"]
+"toolguard/_decision.py" = ["F821"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.10"
+strict = false
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+exclude = ["build/", "dist/", ".venv/"]
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv", "build", "dist"]
+
+[tool.pip-audit]
+# pip-audit reads this section for pip-audit-specific config

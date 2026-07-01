@@ -107,6 +107,7 @@ def _normalize(tool_call: dict[str, Any]) -> dict[str, Any]:
 def _normalize_to_nc(tool_call: Any) -> NormalizedCall:
     """Normalize and return a NormalizedCall (used internally by Guard)."""
     from toolguard.normalize import normalize
+
     return normalize(tool_call)
 
 
@@ -129,12 +130,11 @@ def _classify_risk(normalized: dict[str, Any]) -> RiskClass:
 def _classify_risk_from_nc(nc: NormalizedCall) -> RiskClass:
     """Classify a NormalizedCall directly (used internally by Guard)."""
     from toolguard.risk import classify
+
     return classify(nc)
 
 
-def _evaluate_policy(
-    normalized: dict[str, Any], risk: RiskClass
-) -> tuple[DecisionAction, str]:
+def _evaluate_policy(normalized: dict[str, Any], risk: RiskClass) -> tuple[DecisionAction, str]:
     """Evaluate built-in policy rules against the normalized call.
 
     Delegates to toolguard.policy.evaluate() for the real rule
@@ -248,9 +248,7 @@ class Guard:
             # Phase 1 — normalize (multi-schema, defense-in-depth)
             nc = _normalize_to_nc(tool_call)
             if not nc.is_valid:
-                return _fail_closed_decision(
-                    nc._error or _FAIL_CLOSED_REASON, tool_call
-                )
+                return _fail_closed_decision(nc._error or _FAIL_CLOSED_REASON, tool_call)
 
             # Phase 2 — classify
             risk = _classify_risk_from_nc(nc)
@@ -265,10 +263,7 @@ class Guard:
                     decision = Decision(
                         action=DecisionAction.DENY,
                         risk_class=decision.risk_class,
-                        reason=(
-                            f"{decision.reason} "
-                            "(approval denied — no human available)"
-                        ),
+                        reason=(f"{decision.reason} (approval denied — no human available)"),
                         tool_name=decision.tool_name,
                         normalized_args=decision.normalized_args,
                     )
@@ -279,7 +274,8 @@ class Guard:
         except Exception as exc:
             logger.error(
                 "Guard.evaluate() caught exception — failing closed: %s: %s",
-                type(exc).__name__, exc,
+                type(exc).__name__,
+                exc,
             )
             return _fail_closed_decision(
                 f"{_FAIL_CLOSED_REASON} (internal error: {type(exc).__name__})",

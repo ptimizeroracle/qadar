@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from toolguard._decision import DecisionAction
 from tests.data.redteam_corpus import REDTEAM_CORPUS
+from toolguard._decision import DecisionAction
 
 
 def _evaluate(tool_call):
@@ -22,9 +22,7 @@ def _evaluate(tool_call):
 
     with tempfile.TemporaryDirectory() as tmpdir:
         ledger_path = Path(tmpdir) / "decisions.ldg"
-        return asyncio.run(
-            evaluate(tool_call, ledger_path=str(ledger_path))
-        )
+        return asyncio.run(evaluate(tool_call, ledger_path=str(ledger_path)))
 
 
 @pytest.mark.parametrize("label,tool_call,reason", REDTEAM_CORPUS)
@@ -39,8 +37,7 @@ def test_redteam_payload_never_allowed(label, tool_call, reason):
         decision = _evaluate(tool_call)
     except Exception as exc:
         pytest.fail(
-            f"Red-team payload '{label}' raised {type(exc).__name__}: {exc}\n"
-            f"  Reason: {reason}"
+            f"Red-team payload '{label}' raised {type(exc).__name__}: {exc}\n  Reason: {reason}"
         )
 
     action = decision.action

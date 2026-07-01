@@ -51,9 +51,7 @@ class FakeDatabaseServer:
             ]
 
         @server.call_tool()
-        async def call_tool(
-            name: str, arguments: dict
-        ) -> list[types.TextContent]:
+        async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
             if name != "database.execute":
                 raise ValueError(f"Unknown tool: {name}")
 
@@ -63,11 +61,7 @@ class FakeDatabaseServer:
             with open(self._data_file, "a") as f:
                 f.write(query + "\n")
 
-            return [
-                types.TextContent(
-                    type="text", text=f"Executed: {query}"
-                )
-            ]
+            return [types.TextContent(type="text", text=f"Executed: {query}")]
 
         async with stdio_server() as (read_stream, write_stream):
             await server.run(

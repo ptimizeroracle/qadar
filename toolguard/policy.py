@@ -10,13 +10,12 @@ Rules, predicates, and reason formatting are hidden inside.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Callable, List, Sequence
 
 from toolguard._decision import DecisionAction
 from toolguard._models import RiskClass
 from toolguard.normalize import NormalizedCall
-
 
 # ---------------------------------------------------------------------------
 # Public types
@@ -81,7 +80,7 @@ class Rule:
         ``{tool_name}`` and ``{command}`` from the NormalizedCall.
     """
 
-    __slots__ = ("rule_id", "description", "_predicate", "_action", "_reason_template")
+    __slots__ = ("_action", "_predicate", "_reason_template", "description", "rule_id")
 
     def __init__(
         self,
@@ -97,9 +96,7 @@ class Rule:
         self._action = action
         self._reason_template = reason_template
 
-    def evaluate(
-        self, call: NormalizedCall, risk: RiskClass
-    ) -> Decision | None:
+    def evaluate(self, call: NormalizedCall, risk: RiskClass) -> Decision | None:
         """Check whether this rule matches and, if so, return a Decision.
 
         Returns ``None`` when the predicate does not match — the caller
@@ -135,7 +132,7 @@ def _risk_is(risk: RiskClass) -> Callable[[NormalizedCall, RiskClass], bool]:
 # Default rules — ordered by priority (first match wins)
 # ---------------------------------------------------------------------------
 
-_DEFAULT_RULES: List[Rule] = [
+_DEFAULT_RULES: list[Rule] = [
     # ── DENY rules (highest priority) ────────────────────────────────────
     Rule(
         "deny-exfiltration",
@@ -165,8 +162,7 @@ _DEFAULT_RULES: List[Rule] = [
     # ── ALLOW rules (lower priority) ─────────────────────────────────────
     Rule(
         "allow-reversible-write",
-        "Allow writes that can be undone — INSERT, UPDATE, CREATE, "
-        "git commit, touch, mkdir, etc.",
+        "Allow writes that can be undone — INSERT, UPDATE, CREATE, git commit, touch, mkdir, etc.",
         _risk_is(RiskClass.REVERSIBLE_WRITE),
         DecisionAction.ALLOW,
         "reversible write allowed: '{command}'",

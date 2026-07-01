@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import json
 
-import anyio
 import pytest
 
 from toolguard import Guard
-from toolguard._decision import DecisionAction
 from toolguard.auto_deny import AutoDeny
-
 
 # Regression: guard_tools must wrap tools so the SDK sees name/description
 # and ToolGuard intercepts every on_invoke_tool BEFORE execution.
@@ -36,9 +33,10 @@ class FakeTool:
 # guard_tools
 # ---------------------------------------------------------------------------
 
+
 def test_guard_tools_wraps_all_tools():
     """guard_tools returns a list of GuardedTool wrappers with correct names."""
-    from integrations.openai_agents import guard_tools, GuardedTool
+    from integrations.openai_agents import GuardedTool, guard_tools
 
     guard = Guard()
     tools = [
@@ -68,6 +66,7 @@ def test_guard_tools_preserves_descriptions():
 # GuardedTool — safe calls
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.anyio
 async def test_guarded_tool_allows_safe_call():
     """Safe (read-only) tool calls are allowed and forwarded."""
@@ -86,6 +85,7 @@ async def test_guarded_tool_allows_safe_call():
 # ---------------------------------------------------------------------------
 # GuardedTool — destructive calls (BLOCKED)
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.anyio
 async def test_guarded_tool_blocks_destructive_call():
@@ -140,6 +140,7 @@ async def test_guarded_tool_blocks_exfiltration():
 # GuardedTool — malformed input (fail-closed)
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.anyio
 async def test_guarded_tool_fail_closed_on_unparseable_args():
     """Args that normalise to a benign command are allowed (correct behavior).
@@ -159,7 +160,7 @@ async def test_guarded_tool_fail_closed_on_unparseable_args():
     gt = GuardedTool(tool, guard)
 
     # Garbled input that normalizes to benign text → ALLOW (not blocked)
-    result = await gt.on_invoke_tool(None, "not valid json {{{")
+    await gt.on_invoke_tool(None, "not valid json {{{")
 
     assert tool.invoked, (
         "Tool was invoked because the garbled input normalized to a benign "
@@ -170,6 +171,7 @@ async def test_guarded_tool_fail_closed_on_unparseable_args():
 # ---------------------------------------------------------------------------
 # ToolGuardBlockedError
 # ---------------------------------------------------------------------------
+
 
 def test_blocked_error_contains_reason_and_tool_name():
     """ToolGuardBlockedError captures the reason and tool name."""
@@ -188,6 +190,7 @@ def test_blocked_error_contains_reason_and_tool_name():
 # ---------------------------------------------------------------------------
 # Demo script verification (integration)
 # ---------------------------------------------------------------------------
+
 
 def test_demo_script_runs_clean():
     """The demo script runs and returns 0 (all checks pass)."""

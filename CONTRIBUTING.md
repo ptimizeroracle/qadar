@@ -121,6 +121,77 @@ Five internal modules — normalize, risk, policy, approval, ledger —
 are hidden behind that interface. Changes to any module should not
 require callers to update their code.
 
+## Semantic Versioning
+
+ToolGuard follows [Semantic Versioning 2.0.0](https://semver.org/).
+
+| Change | Version bump | Example |
+|--------|-------------|---------|
+| Bug fix (backward-compatible) | PATCH | `1.0.0` → `1.0.1` |
+| New feature (backward-compatible) | MINOR | `1.0.0` → `1.1.0` |
+| Breaking change to API or behavior | MAJOR | `1.0.0` → `2.0.0` |
+
+Breaking changes include:
+- Removing or renaming a public symbol (class, function, protocol).
+- Changing the return type or exception semantics of a public method.
+- Changing the shape of the `Decision` or `RiskClass` API.
+- Changing the default policy or approval behavior in a way that
+  callers would observe.
+
+Additions to the corpus (new adversarial entries) and internal
+refactoring are **never** breaking changes.
+
+### Release Process
+
+1. Create a branch `release/x.y.z`.
+2. Update the version in `toolguard/__init__.py` and `pyproject.toml`.
+3. Update `CHANGELOG.md` with all changes since the last tag.
+4. Open a PR and ensure CI passes (including security-corpus gate).
+5. Merge to `main`, then tag:
+
+```bash
+git checkout main
+git pull
+git tag -a v1.0.0 -m "ToolGuard v1.0.0"
+git push origin v1.0.0
+```
+
+6. The `release.yml` workflow triggers on the tag, building and
+   publishing to PyPI via trusted publishing (OIDC).
+
+## Branch Protection
+
+The `main` branch is protected:
+
+- **Require CI to pass**: The `lint`, `typecheck`, `test` (all matrix
+  versions), `security-corpus`, `pip-audit`, and `bandit` jobs must
+  all be green before merging.
+- **Require a pull request**: Direct pushes to `main` are blocked.
+  All changes flow through PRs.
+- **Require review**: At least one approving review is required.
+- **Linear history**: Merge commits or squash merges only; no fast-forward
+  merges that lose the PR context.
+- **Signed commits**: Recommended but not enforced.
+
+These rules are enforced via GitHub branch protection settings on the
+repository. If you need to set them up:
+
+```
+Settings → Branches → Add rule → Branch name pattern: main
+  ☑ Require a pull request before merging
+  ☑ Require approvals (1)
+  ☑ Require status checks to pass before merging
+    - lint
+    - typecheck
+    - test (3.10)
+    - test (3.11)
+    - test (3.12)
+    - security-corpus
+    - pip-audit
+    - bandit
+  ☑ Require conversation resolution before merging
+```
+
 ## License
 
 By contributing, you agree that your contributions will be licensed

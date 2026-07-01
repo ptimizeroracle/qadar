@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  # ── Gate: run full CI before publishing ────────────────────────────────
+  gate:
+    name: Pre-release gates
+    uses: ./.github/workflows/ci.yml
+
+  # ── Publish to PyPI via trusted publishing (OIDC) ──────────────────────
+  pypi:
+    name: Publish to PyPI
+    needs: gate
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/toolguard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel and sdist
+        run: |
+          pip install build
+          python -m build
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        # No password/token — uses OIDC trusted publishing.
+
+  # ── GitHub Release with CHANGELOG notes ────────────────────────────────
+  github-release:
+    name: Create GitHub Release
+    needs: pypi
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Extract changelog entry for this version
+        id: changelog
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v ver="$VERSION" '
+            /^## \[/ {
+              if (found) exit
+              if ($0 ~ "\\[?" ver "\\]") { found=1; next }
+            }
+            found { print }
+          ' CHANGELOG.md | tee /tmp/release_notes.md
+          # If changelog extraction produced nothing, use tag message
+          if [ ! -s /tmp/release_notes.md ]; then
+            echo "ToolGuard $GITHUB_REF_NAME" > /tmp/release_notes.md
+          fi
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ToolGuard ${{ github.ref_name }}
+          body_path: /tmp/release_notes.md
+          generate_release_notes: false
+          files: |
+            dist/*.whl
+            dist/*.tar.gz

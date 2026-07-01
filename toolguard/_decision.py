@@ -7,12 +7,15 @@ and (optionally) emitted as an OpenTelemetry span.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
-import hashlib
-import time
-import json
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from toolguard._models import RiskClass
 
 
 class DecisionAction(Enum):
@@ -31,11 +34,11 @@ class Decision:
     """
 
     action: DecisionAction
-    risk_class: "RiskClass"          # forward ref; resolved at import
-    reason: str                      # human-readable policy explanation
+    risk_class: RiskClass  # forward ref; resolved at import
+    reason: str  # human-readable policy explanation
     tool_name: str
     normalized_args: dict[str, Any]  # canonical form after normalization
-    decision_id: str = field(default="")       # set by ledger on write
+    decision_id: str = field(default="")  # set by ledger on write
     prev_decision_id: str = field(default="")  # hash-chain link
 
     def compute_id(self) -> str:

@@ -5,6 +5,28 @@ All notable changes to ToolGuard are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] — 2024-07-01
+
+### Added
+- **CI/CD pipeline** — GitHub Actions with lint (ruff), type-check (mypy),
+  test matrix (Python 3.10/3.11/3.12), coverage hard-gate (≥90%),
+  security-corpus regression gate (zero-ALLOW), dependency audit
+  (pip-audit), SAST (bandit), CodeQL static analysis, and SBOM generation
+  (CycloneDX).
+- **Security-corpus gate** — dedicated CI job that iterates the unified
+  adversarial + schema-variants + redteam corpus and fails the build if
+  ANY tool_call is ALLOWed (the fail-open regression detector).
+- **Release automation** — on SemVer `vX.Y.Z` tags: pre-release CI gate,
+  PyPI trusted publishing (OIDC, no stored token), GitHub Release with
+  CHANGELOG extraction.
+- **Pre-commit configuration** — ruff (lint + format), trailing whitespace,
+  end-of-file fixer, conventional commit check.
+- **SemVer policy** and branch protection guidelines in CONTRIBUTING.md.
+
+### Changed
+- **Stable release** — development status promoted to Production/Stable (5).
+- Python 3.10 added to supported version matrix.
+
 ## [0.2.0] — 2024-07-01
 
 ### Added
@@ -57,5 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PocketOS demo reproducing the "agent tries DROP TABLE / rm -rf" incident.
 - Docker support.
 
+[0.2.0]: https://github.com/toolguard/toolguard/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/toolguard/toolguard/releases/tag/v0.1.0
+
+[1.0.0]: https://github.com/toolguard/toolguard/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/toolguard/toolguard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/toolguard/toolguard/releases/tag/v0.1.0

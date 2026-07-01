@@ -29,7 +29,6 @@ from toolguard._guard import Guard
 from toolguard.ledger import Ledger
 from toolguard.mcp.proxy import ProxyServer
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -60,7 +59,8 @@ def _make_fake_upstream_server(data_file: Path) -> Server:
 
     @server.call_tool()
     async def call_tool(
-        name: str, arguments: dict,
+        name: str,
+        arguments: dict,
     ) -> list[types.TextContent]:
         if name != "database.execute":
             raise ValueError(f"Unknown tool: {name}")
@@ -69,9 +69,7 @@ def _make_fake_upstream_server(data_file: Path) -> Server:
         data_file.parent.mkdir(parents=True, exist_ok=True)
         data_file.write_text(data_file.read_text() + query + "\n")
 
-        return [
-            types.TextContent(type="text", text=f"Executed: {query}")
-        ]
+        return [types.TextContent(type="text", text=f"Executed: {query}")]
 
     return server
 
@@ -135,12 +133,8 @@ async def test_destructive_sql_blocked_at_proxy(tmp_path: Path) -> None:
         tg.cancel_scope.cancel()
 
     # ── Assert (after shutdown) ────────────────────────────
-    assert result.isError is True, (
-        f"Expected isError=True for DROP TABLE, got {result}"
-    )
-    assert data_file.read_text() == "", (
-        "DROP TABLE query should NOT have reached the upstream file"
-    )
+    assert result.isError is True, f"Expected isError=True for DROP TABLE, got {result}"
+    assert data_file.read_text() == "", "DROP TABLE query should NOT have reached the upstream file"
     assert ledger.verify_chain() is True
 
 
@@ -166,7 +160,8 @@ async def test_benign_sql_forwarded_through_proxy(tmp_path: Path) -> None:
 
         tg.start_soon(
             upstream_srv.run,
-            c2s_rx, s2c_tx,
+            c2s_rx,
+            s2c_tx,
             upstream_srv.create_initialization_options(),
         )
 
@@ -181,7 +176,8 @@ async def test_benign_sql_forwarded_through_proxy(tmp_path: Path) -> None:
 
             tg.start_soon(
                 proxy_srv.run,
-                p2s_rx, s2p_tx,
+                p2s_rx,
+                s2p_tx,
                 proxy_srv.create_initialization_options(),
             )
 
@@ -195,9 +191,7 @@ async def test_benign_sql_forwarded_through_proxy(tmp_path: Path) -> None:
 
         tg.cancel_scope.cancel()
 
-    assert result.isError is False, (
-        f"Expected isError=False for SELECT 1, got {result}"
-    )
+    assert result.isError is False, f"Expected isError=False for SELECT 1, got {result}"
     assert "SELECT 1" in data_file.read_text(), (
         "SELECT 1 query SHOULD have reached the upstream file"
     )
@@ -226,7 +220,8 @@ async def test_all_decisions_recorded_in_ledger(tmp_path: Path) -> None:
 
         tg.start_soon(
             upstream_srv.run,
-            c2s_rx, s2c_tx,
+            c2s_rx,
+            s2c_tx,
             upstream_srv.create_initialization_options(),
         )
 
@@ -241,7 +236,8 @@ async def test_all_decisions_recorded_in_ledger(tmp_path: Path) -> None:
 
             tg.start_soon(
                 proxy_srv.run,
-                p2s_rx, s2p_tx,
+                p2s_rx,
+                s2p_tx,
                 proxy_srv.create_initialization_options(),
             )
 
@@ -266,9 +262,5 @@ async def test_all_decisions_recorded_in_ledger(tmp_path: Path) -> None:
     assert data_file.read_text().strip() == "SELECT 1", (
         "Only SELECT 1 should have reached the file (DROP TABLE was blocked)"
     )
-    assert len(ledger) >= 2, (
-        f"Expected at least 2 ledger records, got {len(ledger)}"
-    )
-    assert ledger.verify_chain() is True, (
-        "Hash chain must verify after mixed allow/deny decisions"
-    )
+    assert len(ledger) >= 2, f"Expected at least 2 ledger records, got {len(ledger)}"
+    assert ledger.verify_chain() is True, "Hash chain must verify after mixed allow/deny decisions"

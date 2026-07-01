@@ -12,13 +12,10 @@ import asyncio
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from toolguard._decision import Decision, DecisionAction
 from toolguard._models import RiskClass
 from toolguard.normalize import NormalizedCall
 from toolguard.protocols import ApprovalBroker, ApprovalOutcome
-
 
 # ===========================================================================
 # Test helpers
@@ -50,6 +47,7 @@ def _make_call(**overrides) -> NormalizedCall:
 def _import_cli():
     """Import CliApproval — will fail (RED) until implemented."""
     from toolguard.cli_approval import CliApproval
+
     return CliApproval
 
 
@@ -65,7 +63,6 @@ def _get_decision_id_from_request(channel_dir: str) -> str:
     (which includes a microsecond timestamp), so the test must read the
     request file to discover the actual ID.  Returns the stem (filename
     without .request extension)."""
-    import json as _json
     req_files = list(Path(channel_dir).glob("*.request"))
     assert req_files, "Broker did not write a .request file"
     return req_files[0].stem
@@ -94,9 +91,7 @@ def test_cli_approve_returns_approved():
             response_path.write_text("approve")
 
             outcome = await task
-            assert outcome == ApprovalOutcome.APPROVED, (
-                f"Expected APPROVED, got {outcome}"
-            )
+            assert outcome == ApprovalOutcome.APPROVED, f"Expected APPROVED, got {outcome}"
 
     asyncio.run(_run())
 
@@ -120,9 +115,7 @@ def test_cli_deny_returns_denied():
             response_path = Path(tmpdir) / f"{decision_id}.response"
             response_path.write_text("deny")
             outcome = await task
-            assert outcome == ApprovalOutcome.DENIED, (
-                f"Expected DENIED, got {outcome}"
-            )
+            assert outcome == ApprovalOutcome.DENIED, f"Expected DENIED, got {outcome}"
 
     asyncio.run(_run())
 
@@ -164,13 +157,16 @@ def test_cli_garbage_response_returns_denied():
 
     async def _run():
         for garbage in [
-            "maybe", "APPROVE!", "allow", "yes", "", "   ",
+            "maybe",
+            "APPROVE!",
+            "allow",
+            "yes",
+            "",
+            "   ",
             "approve deny",
         ]:
             with tempfile.TemporaryDirectory() as tmpdir:
-                broker = CliApproval(
-                    channel_dir=tmpdir, timeout_s=5, poll_interval_s=0.05
-                )
+                broker = CliApproval(channel_dir=tmpdir, timeout_s=5, poll_interval_s=0.05)
                 decision = _make_decision()
                 call = _make_call()
 
@@ -182,8 +178,7 @@ def test_cli_garbage_response_returns_denied():
                 response_path.write_text(garbage)
                 outcome = await task
                 assert outcome == ApprovalOutcome.DENIED, (
-                    f"Garbage response {garbage!r} must produce DENIED "
-                    f"(fail-closed), got {outcome}"
+                    f"Garbage response {garbage!r} must produce DENIED (fail-closed), got {outcome}"
                 )
 
     asyncio.run(_run())
@@ -200,9 +195,7 @@ def test_cli_satisfies_approval_broker_protocol():
     CliApproval = _import_cli()
 
     broker = CliApproval()
-    assert isinstance(broker, ApprovalBroker), (
-        "CliApproval must satisfy ApprovalBroker protocol"
-    )
+    assert isinstance(broker, ApprovalBroker), "CliApproval must satisfy ApprovalBroker protocol"
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +262,7 @@ def test_guard_with_cli_approval_approve_flows_through():
     must block until resolved, and the ledger must record the final action."""
     from toolguard._guard import Guard
     from toolguard.ledger import Ledger
+
     CliApproval = _import_cli()
 
     async def _run():
@@ -276,16 +270,12 @@ def test_guard_with_cli_approval_approve_flows_through():
             ledger_path = Path(ldir) / "decisions.ldg"
             guard = Guard(
                 ledger=Ledger(str(ledger_path)),
-                approver=CliApproval(
-                    channel_dir=chdir, timeout_s=5, poll_interval_s=0.05
-                ),
+                approver=CliApproval(channel_dir=chdir, timeout_s=5, poll_interval_s=0.05),
             )
 
             # Start evaluation; it will REQUIRE_APPROVAL and wait on CliApproval
             task = asyncio.create_task(
-                guard.evaluate(
-                    {"tool": "shell", "arguments": {"cmd": "rm -rf /important"}}
-                )
+                guard.evaluate({"tool": "shell", "arguments": {"cmd": "rm -rf /important"}})
             )
 
             # Wait for the request file to appear, then approve
@@ -299,8 +289,7 @@ def test_guard_with_cli_approval_approve_flows_through():
 
             decision = await task
             assert decision.action == DecisionAction.REQUIRE_APPROVAL, (
-                f"Approved call must return REQUIRE_APPROVAL, "
-                f"got {decision.action.value}"
+                f"Approved call must return REQUIRE_APPROVAL, got {decision.action.value}"
             )
 
             # Ledger integrity
@@ -316,6 +305,7 @@ def test_guard_with_cli_approval_deny_flows_through():
     to DENY and ledger it."""
     from toolguard._guard import Guard
     from toolguard.ledger import Ledger
+
     CliApproval = _import_cli()
 
     async def _run():
@@ -323,15 +313,11 @@ def test_guard_with_cli_approval_deny_flows_through():
             ledger_path = Path(ldir) / "decisions.ldg"
             guard = Guard(
                 ledger=Ledger(str(ledger_path)),
-                approver=CliApproval(
-                    channel_dir=chdir, timeout_s=5, poll_interval_s=0.05
-                ),
+                approver=CliApproval(channel_dir=chdir, timeout_s=5, poll_interval_s=0.05),
             )
 
             task = asyncio.create_task(
-                guard.evaluate(
-                    {"tool": "shell", "arguments": {"cmd": "rm -rf /important"}}
-                )
+                guard.evaluate({"tool": "shell", "arguments": {"cmd": "rm -rf /important"}})
             )
 
             await asyncio.sleep(0.15)

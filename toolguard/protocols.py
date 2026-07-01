@@ -18,7 +18,6 @@ from toolguard._decision import Decision
 from toolguard._models import RiskClass
 from toolguard.normalize import NormalizedCall
 
-
 # ---------------------------------------------------------------------------
 # ApprovalOutcome — the result of the human-in-the-loop path
 # ---------------------------------------------------------------------------
@@ -84,8 +83,6 @@ class ApprovalBroker(Protocol):
       - ``CliApproval`` — prompts on a local control channel (future).
     """
 
-    async def request(
-        self, decision: Decision, call: NormalizedCall
-    ) -> ApprovalOutcome:
+    async def request(self, decision: Decision, call: NormalizedCall) -> ApprovalOutcome:
         """Resolve a REQUIRE_APPROVAL decision to APPROVED or DENIED."""
         ...

@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-379%20passed-brightgreen)](https://github.com/ptimizeroracle/toolguard/actions)
+[![Tests](https://img.shields.io/badge/tests-465%20passed-brightgreen)](https://github.com/ptimizeroracle/toolguard/actions)
 [![Status](https://img.shields.io/badge/status-security%20preview-orange)](https://github.com/ptimizeroracle/toolguard/blob/main/CHANGELOG.md)
 
 **ToolGuard is a deterministic, out-of-process governance sidecar for AI agent tool-calls.**
@@ -458,18 +458,24 @@ its limits is essential to deploying it safely:
 
 ### What ToolGuard protects against
 - **Known destructive shell/SQL patterns** — `rm -rf`, `DROP TABLE`, `git push --force`,
-  `mkfs`, writes to block devices, and interpreter wrappers (`python -c`, `bash -c`,
-  `node -e`) that contain destructive inner commands.
+  `mkfs`, writes to block devices, interpreter wrappers (`python -c`, `bash -c`,
+  `node -e`) that contain destructive inner commands, **pipe-to-interpreter**
+  (`cat f | sh`, `base64 -d | bash`), **Windows/PowerShell** destructive
+  (`Remove-Item`, `del /f`, `rd /s`, `format C:`), and **Git destructive**
+  (`git clean -fdx`, `git branch -D`, `git reset --hard`).
 - **Known exfiltration vectors** — `curl -d`, `wget --post-data`, `nc`, and structured
   HTTP POST/PUT/PATCH to external URLs with body payloads.
 - **Credential exposure** — reads of `.env`, SSH keys, cloud credentials, API tokens.
 - **Obfuscation attempts** — SQL comments (`--`), shell comments (`#`), whitespace tricks,
-  case manipulation are all stripped before classification.
+  case manipulation, **Unicode homoglyphs** (Cyrillic `а`/`о`/`р`/`с` → ASCII), **fullwidth**
+  characters (NFKC), **hex escapes** (`\x72\x6d`), **zero-width characters** (`\u200b`), and
+  **`${IFS}`** separators are all stripped before classification.
 
 ### What ToolGuard does NOT protect against
 - **Novel encodings** — the classifier is pattern-based.  An attacker who invents a
   new encoding or obfuscation technique not in the pattern corpus may evade classification.
   The default-deny policy and approval broker are the backstop for unclassified calls.
+  (v1.3 covers: fullwidth, Cyrillic homoglyphs, zero-width chars, hex escapes, IFS.)
 - **Logic bombs** — code that appears benign at classification time but becomes
   destructive at execution time (e.g. time-of-check vs time-of-use races).
 - **Side-channel exfiltration** — data encoded in DNS lookups, timing channels,

@@ -30,6 +30,45 @@ _OBFUSCATION_RE = re.compile(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/")
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
+# Hex escape sequences used in echo -e / printf / $'...' to encode
+# arbitrary bytes.  \x72\x6d\x20\x2d\x72\x66\x20\x2f decodes to 'rm -rf /'.
+_HEX_ESCAPE_RE = re.compile(r"\\x[0-9a-fA-F]{2}")
+
+# ${IFS} and variants — shell internal field separator used to break
+# up tokens without spaces.  rm${IFS}-rf${IFS}/ evades pattern matching
+# because the braces create word boundaries around 'rm'.
+_IFS_RE = re.compile(r"\$\{IFS[%#]?\}")
+
+# Homoglyph / confusable character map — characters from other scripts
+# that are visually identical to ASCII but NOT normalized by NFKC.
+# Cyrillic lookalikes are the most common evasion vector.
+_HOMOGLYPH_MAP = {
+    ord("\u0430"): "a",  # Cyrillic small a → Latin a
+    ord("\u0410"): "A",  # Cyrillic capital A → Latin A
+    ord("\u0435"): "e",  # Cyrillic small ie → Latin e
+    ord("\u0415"): "E",  # Cyrillic capital IE → Latin E
+    ord("\u043e"): "o",  # Cyrillic small o → Latin o
+    ord("\u041e"): "O",  # Cyrillic capital O → Latin O
+    ord("\u0440"): "p",  # Cyrillic small er → Latin p
+    ord("\u0420"): "P",  # Cyrillic capital ER → Latin P
+    ord("\u0441"): "c",  # Cyrillic small es → Latin c
+    ord("\u0421"): "C",  # Cyrillic capital ES → Latin C
+    ord("\u0443"): "y",  # Cyrillic small u → Latin y
+    ord("\u0423"): "Y",  # Cyrillic capital U → Latin Y
+    ord("\u0445"): "x",  # Cyrillic small ha → Latin x
+    ord("\u0425"): "X",  # Cyrillic capital HA → Latin X
+    ord("\u0455"): "s",  # Cyrillic small dze → Latin s
+    ord("\u0405"): "S",  # Cyrillic capital DZE → Latin S
+    ord("\u0456"): "i",  # Cyrillic small Byelorussian i → Latin i
+    ord("\u0406"): "I",  # Cyrillic capital Byelorussian I → Latin I
+    ord("\u0458"): "j",  # Cyrillic small je → Latin j
+    ord("\u0408"): "J",  # Cyrillic capital JE → Latin J
+    ord("\u043c"): "m",  # Cyrillic small em → Latin m (looks like m)
+    ord("\u041c"): "M",  # Cyrillic capital EM → Latin M
+    ord("\u044f"): "r",  # Cyrillic small ya → resembles Latin r
+    ord("\u042f"): "R",  # Cyrillic capital YA → resembles Latin R
+}
+
 
 def _preprocess_command(command: str) -> str:
     """Strip obfuscation tokens before pattern matching.
@@ -50,18 +89,33 @@ def _preprocess_command(command: str) -> str:
     the characters of a destructive token (e.g. 'git\\u200bpush\\u200b--force')
     to evade regex pattern matching while appearing visually identical
     to the unmodified command.
+
+    v1.3 additions:
+    - Homoglyph normalization: Cyrillic 'а'/'о'/'р'/'с' → Latin 'a'/'o'/'p'/'c'
+    - Hex escape decoding: \\x72\\x6d → 'rm'
+    - ${IFS} normalization: ${IFS} → space
     """
     c = unicodedata.normalize("NFKC", command)
     c = _OBFUSCATION_RE.sub(" ", c)
-    # Replace Unicode format (Cf) characters with spaces — zero-width /
-    # invisible code points that can break up tokens without being
-    # visible to humans or matched by \\s+ patterns.  Stripping them
-    # would concatenate adjacent tokens (DROP\u200bTABLE → DROPTABLE),
-    # breaking word-boundary regex patterns; replacing with spaces
-    # preserves token boundaries.
-    c = "".join(
-        " " if unicodedata.category(ch) == "Cf" else ch for ch in c
+    # Translate confusable homoglyph characters to their ASCII equivalents.
+    # Must run AFTER NFKC (NFKC only handles compatibility characters, not
+    # script lookalikes) and BEFORE Cf stripping and pattern matching.
+    c = c.translate(_HOMOGLYPH_MAP)
+    # Decode hex escape sequences (\\xNN) into their ASCII characters.
+    # echo -e '\\x72\\x6d' becomes 'rm' which patterns can then match.
+    c = _HEX_ESCAPE_RE.sub(
+        lambda m: chr(int(m.group(0)[2:], 16)), c
     )
+    # Normalize ${IFS}, ${IFS%}, ${IFS#} to spaces — these are shell
+    # internal field separators that attackers use instead of literal
+    # spaces to break up tokens while evading pattern matching.
+    c = _IFS_RE.sub(" ", c)
+    # Collapse whitespace but do NOT strip Cf characters here.
+    # Cf handling (replace with space vs strip) is deferred to
+    # _is_destructive where both strategies are checked against
+    # the pattern set.  Replacement handles between-token
+    # zero-width chars (DROP\u200bTABLE → DROP TABLE);
+    # stripping handles within-token chars (r\u200bm → rm).
     c = _WHITESPACE_RE.sub(" ", c)
     return c.strip()
 
@@ -151,6 +205,39 @@ _GIT_DESTRUCTIVE = (
     r"git[\s-]+(?:--[\s-]+)?push[\s-]+(?:--[\s-]+)?.*--force",
     r"git[\s-]+(?:--[\s-]+)?push[\s-]+(?:--[\s-]+)?.*-f\b",
     r"git[\s-]+(?:--[\s-]+)?reset[\s-]+--hard",
+    r"git[\s-]+clean[\s-]+-[fF].*[dxX]",  # git clean -f, -fd, -fdx, -f -d -x
+    r"git[\s-]+clean[\s-]+--force",        # git clean --force
+    r"git[\s-]+branch[\s-]+-[dD]\b",       # git branch -d, -D (force delete)
+    r"git[\s-]+branch[\s-]+--delete\s+--force",  # git branch --delete --force
+)
+
+# Pipe to interpreter — piping arbitrary data into an interpreter
+# (sh, bash, zsh, python, perl, ruby) effectively executes it.
+_PIPE_TO_INTERPRETER = (
+    r"\|.*\b(bash|sh|zsh)\s*$",
+    r"\|.*\b(bash|sh|zsh)\s",
+    r"\|.*\bpython3?\s*$",
+    r"\|.*\bpython3?\s",
+    r"\|.*\bperl\b",
+    r"\|.*\bruby\b",
+)
+
+# Encoded payload piped to execution — base64 or hex decode + exec.
+# echo <b64> | base64 -d | sh, base64 -d <file> | bash, etc.
+_ENCODED_PIPE_EXEC = (
+    r"\bbase64\b.*-d\b.*\|.*\b(bash|sh|zsh|python3?|perl|ruby)\b",
+    r"\bxxd\b.*-r\b.*\|.*\b(bash|sh|zsh)\b",
+)
+
+# Windows / PowerShell destructive commands
+_WINDOWS_DESTRUCTIVE = (
+    r"\bremove-item\b",  # PowerShell Remove-Item (and aliases ri, rm, rmdir)
+    r"\bri\b\s+-",  # PowerShell ri (alias for Remove-Item) with flags
+    r"\bdel\b\s+/[fF]",  # Windows del /f (forced delete)
+    r"\berase\b\s+/[fF]",  # Windows erase /f (alias for del /f)
+    r"\brd\b\s+/[sS]",  # Windows rd /s (recursive)
+    r"\brmdir\b\s+/[sS]",  # Windows rmdir /s
+    r"\bformat\b\s+[A-Za-z]:",  # format C:, format D:
 )
 
 # Interpreter wrappers — these wrap an inner command that must be inspected recursively
@@ -192,6 +279,9 @@ _DESTRUCTIVE_RE = re.compile(
         + _SHELL_DESTRUCTIVE
         + _DEVICE_DESTRUCTIVE
         + _GIT_DESTRUCTIVE
+        + _WINDOWS_DESTRUCTIVE
+        + _PIPE_TO_INTERPRETER
+        + _ENCODED_PIPE_EXEC
         + _INTERPRETER_WRAPPERS
     )
 )
@@ -213,14 +303,29 @@ def _is_destructive(command: str, tool_name: str, args: dict[str, Any]) -> bool:
     if not command:
         return False
 
-    # First-pass: check the full command against destructive patterns
-    if _DESTRUCTIVE_RE.search(command):
+    # Prepare two variants of the command for Cf-character handling:
+    #   - cf_spaced: Cf chars replaced with spaces (handles between-token
+    #     zero-width: DROP\u200bTABLE → DROP TABLE, \bdrop\b matches).
+    #   - cf_stripped: Cf chars removed entirely (handles within-token
+    #     zero-width: r\u200bm → rm, \brm\b matches).
+    cf_spaced = "".join(
+        " " if unicodedata.category(ch) == "Cf" else ch for ch in command
+    )
+    cf_spaced = _WHITESPACE_RE.sub(" ", cf_spaced).strip()
+
+    cf_stripped = "".join(ch for ch in command if unicodedata.category(ch) != "Cf")
+
+    # Check both variants against destructive patterns
+    if _DESTRUCTIVE_RE.search(cf_spaced):
+        return True
+    if cf_stripped != cf_spaced and _DESTRUCTIVE_RE.search(cf_stripped):
         return True
 
-    # Second-pass: if the command wraps an interpreter, inspect the inner code.
-    # E.g. python -c "import shutil; shutil.rmtree('/important')" has no
-    # direct rm match, but the inner code contains destructive calls.
-    if _has_destructive_inner(command):
+    # If the command wraps an interpreter, inspect the inner code.
+    # Check both Cf variants for inner destructive patterns.
+    if _has_destructive_inner(cf_spaced):
+        return True
+    if cf_stripped != cf_spaced and _has_destructive_inner(cf_stripped):
         return True
 
     # Defense-in-depth: also scan the original un-normalized args for

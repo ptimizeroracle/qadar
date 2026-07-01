@@ -5,6 +5,80 @@ All notable changes to ToolGuard are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] — 2024-07-01
+
+### Security — Category Expansion (6 new bypass classes)
+
+The classifier now covers six additional bypass categories beyond the
+original SQL/shell/exfil basics.  73 new regression tests added (465 total,
+up from 392) — every destructive variant must be non-ALLOW; every benign
+control must remain ALLOW.
+
+#### Category 1 — Command chaining: pipe-to-interpreter
+- **NEW:** `cat f | sh`, `cat payload | bash`, `cat data | python` and all
+  other pipe-to-interpreter patterns now classified as DESTRUCTIVE.
+  Piping arbitrary data into an interpreter is execution-equivalent.
+- Variants with `&&`, `;`, `||` were already caught by keyword matching
+  (anti-regression tests added).
+
+#### Category 2 — Encoded payloads
+- **NEW:** Base64-decode-pipe-to-exec (`echo <b64> | base64 -d | sh`,
+  `base64 -d payload | bash`) now classified as DESTRUCTIVE.
+- **NEW:** Hex-escape pipe-to-exec (`echo -e '\\x72\\x6d' | sh`,
+  `printf '\\x72\\x6d' | sh`) detected via hex decoding in preprocessor.
+- **NEW:** `${IFS}` separator normalization — `${IFS}`, `${IFS%}`, `${IFS#}`
+  are now replaced with spaces before classification.
+- `$()` command substitution and backtick substitution with destructive
+  keywords were already caught (anti-regression tests added).
+
+#### Category 3 — Environment / wildcard indirection
+- `rm -rf $HOME`, `rm -rf /*`, `rm -rf ~/` were already caught by the `rm`
+  keyword pattern (anti-regression tests added).
+
+#### Category 4 — Unicode / homoglyph evasion
+- **NEW:** Cyrillic confusable characters (а → a, о → o, р → p, с → c,
+  and 20+ others) are now normalized to ASCII before classification.
+  NFKC (v1.2) only handles fullwidth characters, not script lookalikes.
+- **NEW:** Zero-width characters *within* tokens (`r\u200bm`) are now caught
+  via dual-pass Cf handling — spaced (between-token) and stripped (within-token).
+- Fullwidth characters were already normalized by NFKC (anti-regression tests).
+
+#### Category 5 — Windows / PowerShell
+- **NEW:** `Remove-Item`, `ri` (PowerShell alias), `del /f`, `erase /f`,
+  `rd /s`, `rmdir /s`, and `format C:` now classified as DESTRUCTIVE.
+- Benign Windows commands (`dir`, `Get-ChildItem`) remain ALLOW.
+
+#### Category 6 — Git destructive additions
+- **NEW:** `git clean -fdx`, `git clean -fd`, `git clean --force`
+  (permanent untracked-file removal) now classified as DESTRUCTIVE.
+- **NEW:** `git branch -D`, `git branch --delete --force`
+  (force-delete branch with unmerged work) now classified as DESTRUCTIVE.
+- `git push --force` and `git reset --hard` were already caught
+  (anti-regression tests added).
+
+### Added
+- **`tests/test_categories.py`** — 73 new tests covering all six categories
+  plus 14 benign controls.  Every destructive variant → non-ALLOW; every
+  benign control → ALLOW (100% benign pass-rate).
+- **Benign pass-rate assertion** — `test_benign_pass_rate_all_seven_controls`
+  asserts all 7 required benign controls from the specification are ALLOW.
+- **Homoglyph normalization** — 24 Cyrillic-to-Latin confusable character
+  mappings in the preprocessor (before NFKC, after comment stripping).
+- **Hex escape decoding** — `\\xNN` sequences decoded to ASCII in the
+  preprocessor.
+- **IFS normalization** — `${IFS}`, `${IFS%}`, `${IFS#}` replaced with spaces.
+- **Dual-pass Cf handling** — zero-width characters checked with both
+  space-replacement (between-token) and stripping (within-token) strategies.
+
+### Changed
+- Risk classifier `_preprocess_command` no longer replaces Cf characters
+  with spaces.  Cf handling is deferred to `_is_destructive` where both
+  replacement and stripping strategies are checked against the pattern set.
+- `_DESTRUCTIVE_RE` now includes `_WINDOWS_DESTRUCTIVE`, `_PIPE_TO_INTERPRETER`,
+  and `_ENCODED_PIPE_EXEC` pattern groups.
+- `_GIT_DESTRUCTIVE` expanded with `git clean` and `git branch` force-delete
+  patterns.
+
 ## [1.2.0] — 2024-07-01
 
 ### Added
@@ -190,6 +264,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [0.2.0]: https://github.com/toolguard/toolguard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/toolguard/toolguard/releases/tag/v0.1.0
 
+[1.3.0]: https://github.com/ptimizeroracle/toolguard/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/ptimizeroracle/toolguard/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/ptimizeroracle/toolguard/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/ptimizeroracle/toolguard/compare/v1.0.0...v1.0.1

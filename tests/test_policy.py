@@ -157,15 +157,20 @@ def test_rules_evaluated_in_order_first_match_wins():
     assert decision.rule == "allow-first"
 
 
-def test_default_allow_when_no_rule_matches():
-    """Regression: if evaluate() crashes or returns a nonsensical result
-    when no custom rule matches (e.g. an empty rule list), the agent
-    runtime gets no usable decision and may fall back to unsafe defaults."""
+def test_default_deny_when_no_rule_matches():
+    """Regression: if evaluate() returns ALLOW when no custom rule matches
+    (e.g. an empty rule list), the system fails OPEN — any tool-call
+    slips through ungoverned.  The fail-closed contract requires DENY
+    when no rule matches.
+
+    This test was renamed from 'test_default_allow_when_no_rule_matches'
+    in v1.1 when the default posture changed from ALLOW to DENY.
+    """
     from toolguard.policy import evaluate
 
     decision = evaluate(_nc("shell", "ls"), RiskClass.READ_ONLY, rules=[])
-    assert decision.action == DecisionAction.ALLOW
-    assert decision.rule == "default-allow"
+    assert decision.action == DecisionAction.DENY
+    assert decision.rule == "default-deny"
 
 
 # ---------------------------------------------------------------------------

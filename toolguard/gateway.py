@@ -71,9 +71,10 @@ async def evaluate(
     """Evaluate one tool-call through the full governance pipeline.
 
     Thin wrapper over ``Guard().evaluate()`` — creates a default Guard
-    with ``BuiltinPolicy`` and a pass-through approval broker (REQUIRE_APPROVAL
-    is returned unchanged, matching the v0.2 no-op stub).  Callers that
-    want the fail-closed AutoDeny should construct a ``Guard`` directly.
+    with ``BuiltinPolicy`` and ``AutoDeny`` (fail-closed: REQUIRE_APPROVAL
+    becomes DENY).  Callers that want a pass-through (REQUIRE_APPROVAL
+    returned unchanged) should construct a ``Guard`` directly with
+    ``AllowAll()`` as the approver.
 
     Pipeline: normalize → classify → policy.decide →
               (if REQUIRE_APPROVAL) approver.request →
@@ -105,7 +106,7 @@ async def evaluate(
         and chain-bound ``decision_id`` / ``prev_decision_id``.
         Always returns a Decision; never raises.
     """
-    guard = Guard(ledger=Ledger(ledger_path), approver=_PassThroughBroker())
+    guard = Guard(ledger=Ledger(ledger_path))
     return await guard.evaluate(tool_call)
 
 

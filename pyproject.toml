@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "toolguard"
-version = "1.0.1"
+version = "1.1.0"
 description = "Deterministic tool-call / MCP governance sidecar — out-of-process enforcement on tool-call arguments, not text guardrails."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -30,10 +30,14 @@ mcp = [
 webhook = [
     "aiohttp>=3.8",
 ]
+rego = [
+    "opa>=0.60",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
     "hypothesis>=6.100",
+    "mcp>=1.0",
 ]
 
 [tool.setuptools.packages.find]

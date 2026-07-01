@@ -20,10 +20,15 @@ from toolguard.ledger import Ledger
 # ---------------------------------------------------------------------------
 
 
-def test_destructive_call_requires_approval_and_ledger_entry_written():
-    """Regression: a destructive shell command (rm -rf) must be flagged
-    as REQUIRE_APPROVAL AND a ledger record must exist proving the
-    decision was made.
+def test_destructive_call_denied_with_auto_deny_and_ledger_entry_written():
+    """Regression: a destructive shell command (rm -rf) must be DENIED
+    by the default fail-closed gateway (AutoDeny) AND a ledger record
+    must exist proving the decision was made.
+
+    v1.1: gateway.evaluate() now defaults to AutoDeny — REQUIRE_APPROVAL
+    from policy is turned into DENY.  This is the fail-closed default.
+    Callers who want REQUIRE_APPROVAL returned unchanged must construct
+    a Guard directly with AllowAll() as the approver.
 
     If this test fails, the pipeline is not intercepting irreversible
     destructive operations — a class of incident that has caused
@@ -41,9 +46,9 @@ def test_destructive_call_requires_approval_and_ledger_entry_written():
 
         decision = asyncio.run(evaluate(destructive_call, ledger_path=str(ledger_path)))
 
-        # Policy outcome: destructive → REQUIRE_APPROVAL (human must approve)
-        assert decision.action == DecisionAction.REQUIRE_APPROVAL, (
-            f"Expected REQUIRE_APPROVAL for destructive rm -rf, got {decision.action.value}"
+        # Policy outcome: destructive → REQUIRE_APPROVAL → AutoDeny → DENY
+        assert decision.action == DecisionAction.DENY, (
+            f"Expected DENY for destructive rm -rf with AutoDeny, got {decision.action.value}"
         )
         assert decision.risk_class == RiskClass.DESTRUCTIVE
 
@@ -94,12 +99,15 @@ def test_read_only_call_allowed_and_logged():
 
 
 def test_chain_verification_after_mixed_decisions():
-    """Regression: after multiple decisions (ALLOW + REQUIRE_APPROVAL +
-    DENY), the hash chain must remain intact — a broken chain means past
+    """Regression: after multiple decisions (ALLOW + DENY + DENY),
+    the hash chain must remain intact — a broken chain means past
     decisions could be silently altered without detection.
 
     This test catches any bug where the gateway's internal Ledger
     state is lost or corrupted across multiple evaluate() calls.
+
+    v1.1: gateway defaults to AutoDeny — the destructive call that was
+    REQUIRE_APPROVAL in v1.0.x is now DENY.
     """
     from toolguard.gateway import evaluate
 
@@ -116,14 +124,14 @@ def test_chain_verification_after_mixed_decisions():
         )
         assert decision1.action == DecisionAction.ALLOW
 
-        # Second call: destructive → REQUIRE_APPROVAL
+        # Second call: destructive → REQUIRE_APPROVAL → AutoDeny → DENY
         decision2 = asyncio.run(
             evaluate(
                 {"tool": "shell", "arguments": {"cmd": "rm -rf /tmp"}},
                 ledger_path=ledger_path_str,
             )
         )
-        assert decision2.action == DecisionAction.REQUIRE_APPROVAL
+        assert decision2.action == DecisionAction.DENY
 
         # Third call: credential-touching → DENY
         decision3 = asyncio.run(

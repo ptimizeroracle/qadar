@@ -5,6 +5,46 @@ All notable changes to ToolGuard are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] — 2024-07-01
+
+### Security — Critical Fixes
+
+- **Policy default-deny** — the built-in fallback when no rule matches now returns
+  DENY instead of ALLOW (a critical fail-open in v1.0.x).  A custom ruleset that
+  matches nothing for a destructive call no longer silently allows it through.
+- **Semantic classifier broadening** — five confirmed bypasses from independent
+  code review are now blocked:
+  - Interpreter wrappers (`python -c`, `node -e`, `bash -c`, `sh -c`, `perl -e`)
+    are now inspected for destructive inner commands (`rmtree`, `os.remove`,
+    `subprocess.run`).
+  - Raw device writes (`tar -cf /dev/sda`, `echo x > /dev/sda`, `dd of=/dev/...`,
+    `cp/mv ... /dev/sda`, `mkfs`, `chmod -R 000 /`) are now classified as destructive.
+  - Destructive moves to `/dev/null` (`mv /data /dev/null`) are now classified as destructive.
+  - Structured HTTP exfiltration (POST/PUT/PATCH to external URL with body/data/json)
+    is now classified as exfiltration regardless of tool name — covers `http`, `api`,
+    `fetch`, `request`, `axios` tools.
+- **Unified fail-closed defaults** — `gateway.evaluate()` now uses AutoDeny by default
+  (instead of the legacy pass-through broker).  `Guard()`, `gateway.evaluate()`, and
+  `toolguard.evaluate` all default to the same fail-closed posture.
+- **Regression test gate** — `tests/test_semantic_bypass.py` with all five confirmed
+  bypasses + benign controls + default-deny gate + unified defaults assertion.
+
+### Changed
+
+- `gateway.evaluate()` now defaults to AutoDeny (fail-closed).  Callers who want the
+  legacy pass-through behavior must construct a `Guard` directly with an explicit
+  pass-through approver.
+- README reframed as **Security Preview / Public Beta** with honest positioning.
+- Added **Threat model & known limitations** section documenting the denylist ceiling,
+  what ToolGuard does and does not protect against, and an invitation to submit
+  bypass reports.
+
+### Added
+
+- `[project.optional-dependencies].rego` extra for the OPA-based Rego path.
+- `mcp` added to the `dev` extra so `pip install -e ".[dev]"` gives a clean test run.
+- 37 new tests (379 total, up from 342).
+
 ## [1.0.1] — 2024-07-01
 
 ### Fixed
@@ -111,7 +151,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [0.2.0]: https://github.com/toolguard/toolguard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/toolguard/toolguard/releases/tag/v0.1.0
 
-[1.0.1]: https://github.com/toolguard/toolguard/compare/v1.0.0...v1.0.1
-[1.0.0]: https://github.com/toolguard/toolguard/compare/v0.2.0...v1.0.0
-[0.2.0]: https://github.com/toolguard/toolguard/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/toolguard/toolguard/releases/tag/v0.1.0
+[1.1.0]: https://github.com/ptimizeroracle/toolguard/compare/v1.0.1...v1.1.0
+[1.0.1]: https://github.com/ptimizeroracle/toolguard/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/ptimizeroracle/toolguard/compare/v0.2.0...v1.0.0
+[0.2.0]: https://github.com/ptimizeroracle/toolguard/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/ptimizeroracle/toolguard/releases/tag/v0.1.0

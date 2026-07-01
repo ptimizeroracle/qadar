@@ -221,9 +221,14 @@ def evaluate(
 
     # Only reachable with an empty or incomplete custom rule set.
     # The built-in defaults include a catch-all for every RiskClass,
-    # so the default path never reaches here.
+    # so the default path never reaches here when using BuiltinPolicy.
+    #
+    # DEFAULT-DENY (v1.1): a guardrail that fails open is worse than
+    # useless.  If no rule matches, the only safe posture is DENY.
+    # Operators who explicitly want a pass-through MUST opt in with
+    # a catch-all ALLOW rule in their custom rule set.
     return Decision(
-        action=DecisionAction.ALLOW,
-        reason="no policy rule matched — default allow",
-        rule="default-allow",
+        action=DecisionAction.DENY,
+        reason="no policy rule matched — default deny (fail-closed)",
+        rule="default-deny",
     )

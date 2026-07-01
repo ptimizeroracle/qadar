@@ -4,18 +4,25 @@
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-342%20passed-brightgreen)](https://github.com/toolguard/toolguard/actions)
+[![Tests](https://img.shields.io/badge/tests-379%20passed-brightgreen)](https://github.com/ptimizeroracle/toolguard/actions)
+[![Status](https://img.shields.io/badge/status-security%20preview-orange)](https://github.com/ptimizeroracle/toolguard/blob/main/CHANGELOG.md)
 
-**ToolGuard is a deterministic, framework-agnostic tool-call governance sidecar.**
-It sits between any AI agent runtime and its tool/MCP servers, intercepts each
+**ToolGuard is a deterministic, out-of-process governance sidecar for AI agent tool-calls.**
+It sits between any agent runtime and its tool/MCP servers, intercepts each
 tool-call before execution, classifies the action on a compact risk taxonomy,
 evaluates policy, and returns **allow / require-approval / deny** — enforced on
 structured arguments, not natural-language prompts.
 
+> **⚠️ Security Preview / Public Beta.**  ToolGuard is under active red-team
+> review.  Classification is best-effort defense-in-depth — the real guarantee
+> is **fail-closed + default-deny**.  Unknown encodings may evade the classifier;
+> they are handled by the approval policy, not silently allowed.  [Send us a
+> bypass](#threat-model--known-limitations) and we turn it into a regression test.
+
 NeMo Guardrails and Llama Guard look at *text*. ToolGuard looks at what the
 tool will actually *do*. It normalizes arguments, strips obfuscation attempts,
 and makes a deterministic policy decision **before the tool server ever receives
-the call**. Enforcement is out-of-process, fail-closed by default, and every
+the call**. Enforcement is out-of-process, **fail-closed by default**, and every
 decision is written to a hash-chained, tamper-evident append-only ledger.
 
 ---
@@ -434,13 +441,56 @@ verified at the end.
 ## Development
 
 ```bash
-pip install -e ".[dev,mcp]"
-python3 -m pytest -q          # 342 tests, all green
+pip install -e ".[dev]"
+python3 -m pytest -q          # 379 tests, all green
 python3 -m pytest --cov=toolguard --cov-report=term-missing
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full development guide,
 test organization, and pull request process.
+
+---
+
+## Threat Model & Known Limitations
+
+ToolGuard is **defense-in-depth**, not a complete security boundary. Understanding
+its limits is essential to deploying it safely:
+
+### What ToolGuard protects against
+- **Known destructive shell/SQL patterns** — `rm -rf`, `DROP TABLE`, `git push --force`,
+  `mkfs`, writes to block devices, and interpreter wrappers (`python -c`, `bash -c`,
+  `node -e`) that contain destructive inner commands.
+- **Known exfiltration vectors** — `curl -d`, `wget --post-data`, `nc`, and structured
+  HTTP POST/PUT/PATCH to external URLs with body payloads.
+- **Credential exposure** — reads of `.env`, SSH keys, cloud credentials, API tokens.
+- **Obfuscation attempts** — SQL comments (`--`), shell comments (`#`), whitespace tricks,
+  case manipulation are all stripped before classification.
+
+### What ToolGuard does NOT protect against
+- **Novel encodings** — the classifier is pattern-based.  An attacker who invents a
+  new encoding or obfuscation technique not in the pattern corpus may evade classification.
+  The default-deny policy and approval broker are the backstop for unclassified calls.
+- **Logic bombs** — code that appears benign at classification time but becomes
+  destructive at execution time (e.g. time-of-check vs time-of-use races).
+- **Side-channel exfiltration** — data encoded in DNS lookups, timing channels,
+  or steganographic outputs that don't match known exfiltration signatures.
+- **Compromised upstream tools** — if the tool server itself is malicious, ToolGuard
+  can only inspect the arguments passed to it.
+
+### The real guarantee
+ToolGuard's strongest guarantee is not its classifier — it's the combination of:
+
+1. **Fail-closed by default** — if ToolGuard cannot confidently classify a call,
+   it denies it.
+2. **Default-deny policy** — a custom policy that matches nothing returns DENY, not ALLOW.
+3. **Approval broker backstop** — REQUIRE_APPROVAL decisions become DENY until a human
+   is explicitly wired in (AutoDeny default).
+
+### Send us a bypass
+We treat bypass reports as the most valuable input.  If you find a destructive or
+exfiltration tool-call that ToolGuard classifies as ALLOW, please report it.
+We turn every confirmed bypass into a regression test in `tests/test_semantic_bypass.py`
+so it's never missed again.  See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report.
 
 ---
 

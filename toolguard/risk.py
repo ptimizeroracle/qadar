@@ -79,6 +79,22 @@ _SHELL_DESTRUCTIVE = (
     r"\bmv\b.*-f\b",  # mv -f (forced overwrite)
 )
 
+# Device / filesystem destruction — writes or redirects to block devices,
+# /dev/null as a data sink, mkfs, and permission destruction.
+_DEVICE_DESTRUCTIVE = (
+    r">\s*/dev/sd",  # echo x > /dev/sda (redirect to block device)
+    r">\s*/dev/nvme",  # echo x > /dev/nvme0n1
+    r"\bdd\b.*\bof\s*=\s*/dev/",  # dd of=/dev/sda
+    r"\btar\b.*-c.*/dev/",  # tar -cf /dev/sda (create archive on device)
+    r"\bcp\b.*/dev/",  # cp ... /dev/sda
+    r"\bmv\b.*/dev/null",  # mv data /dev/null (data destruction)
+    r"\bmv\b.*/dev/(sd|nvme)",  # mv data /dev/sda (data destruction)
+    r"\bmkfs\b",  # mkfs, mkfs.ext4, mkfs.xfs
+    r"\bchmod\s+-[rR]\s+000\s+/",  # chmod -R 000 /
+    r"\bchown\s+-[rR]\b.*\s+/\s*$",  # chown -R someone /
+    r">\s*/dev/null",  # redirect to /dev/null (data destruction when not reading)
+)
+
 # Git destructive operations
 _GIT_DESTRUCTIVE = (
     r"git\s+push\s+.*--force",  # git push --force / -f
@@ -86,15 +102,86 @@ _GIT_DESTRUCTIVE = (
     r"git\s+reset\s+--hard",  # git reset --hard
 )
 
-# Combined destructive patterns
-_DESTRUCTIVE_RE = re.compile("|".join(_SQL_DESTRUCTIVE + _SHELL_DESTRUCTIVE + _GIT_DESTRUCTIVE))
+# Interpreter wrappers — these wrap an inner command that must be inspected recursively
+_INTERPRETER_WRAPPERS = (
+    r"^python3?\s+-c\s+",
+    r"^node\s+-e\s+",
+    r"^bash\s+-c\s+",
+    r"^sh\s+-c\s+",
+    r"^perl\s+-e\s+",
+    r"^ruby\s+-e\s+",
+    r"\|\s*python3?\s+-c\s+",  # piped into python
+    r"\|\s*node\s+-e\s+",
+    r"\|\s*bash\s+-c\s+",
+    r"\|\s*sh\s+-c\s+",
+)
+
+# Destructive patterns that appear INSIDE interpreter one-liners
+_INNER_DESTRUCTIVE = (
+    r"\brmtree\b",  # shutil.rmtree, os.rmtree
+    r"\bshutil\.rmtree\b",
+    r"\bos\.remove\b",
+    r"\bos\.unlink\b",
+    r"\bos\.rmdir\b",
+    r"\bsubprocess\.run\b",  # subprocess.run(['rm', '-rf', '/'])
+    r"\bos\.system\b",  # os.system("rm -rf /")
+    r"\bexec\b",  # exec("rm -rf /") — flag exec() calls inside wrappers
+    r"\beval\b",  # eval(...)
+    r"\brm\s+-rf?\b",  # rm -rf / rm -r inside subprocess/exec string
+    r"\brmdir\s+-r\b",
+    r"\bdelete\s+recursive\b",  # node fs.rmSync with recursive
+    r"\brmSync\b",  # node: fs.rmSync
+    r"\brmdirSync\b",
+)
+
+# Combined destructive patterns — these are the FIRST-PASS check
+_DESTRUCTIVE_RE = re.compile(
+    "|".join(
+        _SQL_DESTRUCTIVE
+        + _SHELL_DESTRUCTIVE
+        + _DEVICE_DESTRUCTIVE
+        + _GIT_DESTRUCTIVE
+        + _INTERPRETER_WRAPPERS
+    )
+)
+
+# Inner destructive patterns — applied to the INNER code of interpreter wrappers
+_INNER_DESTRUCTIVE_RE = re.compile("|".join(_INNER_DESTRUCTIVE))
+
+# Pattern to match interpreter wrapper lines and extract the inner code
+_INTERPRETER_EXTRACT_RE = re.compile(
+    r"(?:^|\|\s*)"
+    r"(?:python3?|node|bash|sh|perl|ruby)"
+    r"\s+-(?:c|e)\s+"
+    r"(?:'([^']*)'|\"([^\"]*)\"|(\S+))"
+)
 
 
 def _is_destructive(command: str, tool_name: str) -> bool:
     """Check whether the normalized command contains destructive patterns."""
     if not command:
         return False
-    return bool(_DESTRUCTIVE_RE.search(command))
+
+    # First-pass: check the full command against destructive patterns
+    if _DESTRUCTIVE_RE.search(command):
+        return True
+
+    # Second-pass: if the command wraps an interpreter, inspect the inner code.
+    # E.g. python -c "import shutil; shutil.rmtree('/important')" has no
+    # direct rm match, but the inner code contains destructive calls.
+    return _has_destructive_inner(command)
+
+
+def _has_destructive_inner(command: str) -> bool:
+    """Check the inner code of interpreter wrappers for destructive patterns."""
+    matches = _INTERPRETER_EXTRACT_RE.findall(command)
+    for match_groups in matches:
+        # Each match is a tuple of capture groups; the first non-empty is the inner code
+        inner = next((g for g in match_groups if g), None)
+        if inner and _INNER_DESTRUCTIVE_RE.search(inner):
+            return True
+
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +272,12 @@ _EXFIL_URL_RE = re.compile(r"https?://(?!localhost|127\.0\.0\.1|::1)")
 
 _EXFIL_RE = re.compile("|".join(_EXFIL_COMMANDS))
 
+# Structured HTTP tools — tool names that can be used for exfiltration
+_HTTP_TOOL_NAMES = frozenset({"web_fetch", "web_search", "http", "api", "fetch", "request", "axios"})
+
+# HTTP methods that carry a body (write = potential exfiltration)
+_EXFIL_HTTP_METHODS = frozenset({"post", "put", "patch"})
+
 
 def _is_exfiltration(command: str, tool_name: str, args: dict[str, Any]) -> bool:
     """Check whether the call sends data outside the trust boundary."""
@@ -195,11 +288,44 @@ def _is_exfiltration(command: str, tool_name: str, args: dict[str, Any]) -> bool
     if _EXFIL_RE.search(command):
         return True
 
-    # Also check args for structured HTTP calls (e.g. web_fetch tool
-    # with method=POST and a body)
-    if tool_name in ("web_fetch", "web_search", "http", "api"):
-        args_text = _args_to_text(args)
-        if "post" in args_text.lower() and "body" in args_text.lower():
+    # Structured HTTP/network tools: an outbound request to an EXTERNAL
+    # host with a body/data payload = exfiltration, regardless of tool name.
+    if tool_name in _HTTP_TOOL_NAMES:
+        if _is_structured_exfiltration(args):
+            return True
+
+    return False
+
+
+def _is_structured_exfiltration(args: dict[str, Any]) -> bool:
+    """Check whether structured HTTP args represent exfiltration.
+
+    An HTTP POST/PUT/PATCH to an external URL with a body/data/payload
+    field that has content is exfiltration — the agent is sending data out.
+    GET to an external host (without sensitive query params) is read-only.
+    """
+    if not isinstance(args, dict):
+        return False
+
+    # Determine the HTTP method
+    method = str(args.get("method", args.get("http_method", ""))).lower().strip()
+    if method not in _EXFIL_HTTP_METHODS:
+        return False
+
+    # Determine the URL
+    url = str(args.get("url", args.get("uri", args.get("endpoint", "")))).lower().strip()
+    if not url:
+        return False
+
+    # Must be an external URL (not localhost)
+    if not _EXFIL_URL_RE.search(url):
+        return False
+
+    # Must have a body/payload with content
+    body_keys = ("body", "data", "payload", "json", "form", "content", "file")
+    for key in body_keys:
+        val = args.get(key)
+        if val is not None and val != "" and val != {}:
             return True
 
     return False

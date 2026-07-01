@@ -16,6 +16,8 @@ def test_package_version_is_a_string():
 def test_public_api_exports():
     """Every type the caller needs is importable from the top-level package."""
     assert toolguard.ToolGuard is not None
+    assert toolguard.Guard is not None
     assert toolguard.Decision is not None
     assert toolguard.DecisionAction is not None
     assert toolguard.RiskClass is not None
+    assert toolguard.RegoPolicy is not None

@@ -93,7 +93,16 @@ the highest-severity class wins.
 
 ## Default Policy
 
-The built-in policy engine evaluates rules in priority order, first match wins:
+ToolGuard ships with **two equivalent policy engines** that produce identical
+decisions (verified by the differential test gate):
+
+| Engine         | Description                                         |
+|----------------|-----------------------------------------------------|
+| **Builtin**    | Pure-Python rule list (zero dependencies). Default. |
+| **Rego**       | Policy-as-code via a ``.rego`` file. Evaluated with |
+|                | ``opa eval`` if available, or a built-in parser.    |
+
+The built-in rules (either engine):
 
 | Rule                          | Risk Class          | Action              |
 |-------------------------------|---------------------|---------------------|
@@ -103,7 +112,37 @@ The built-in policy engine evaluates rules in priority order, first match wins:
 | `allow-reversible-write`      | REVERSIBLE_WRITE    | ALLOW               |
 | `allow-read-only`             | READ_ONLY           | ALLOW               |
 
-Custom rules are fully supported — pass your own `Rule` list to `policy.evaluate()`.
+### Switching to Rego Policy
+
+```python
+from toolguard import Guard, RegoPolicy
+
+guard = Guard(policy=RegoPolicy("policies/default.rego"))
+decision = await guard.evaluate(tool_call)
+```
+
+The Rego policy file (``policies/default.rego``) is the **canonical policy
+document** — it can be validated by any OPA toolchain.  ToolGuard evaluates it
+with ``opa eval`` if OPA is on ``$PATH``, otherwise a built-in parser handles
+the subset of Rego used by governance rules.  The ``builtin==rego`` differential
+test runs the full test corpus through both engines and asserts identical
+decisions for every case.
+
+Custom rules are fully supported with either engine — pass your own ``Rule`` list
+to ``policy.evaluate()`` or author your own ``.rego`` file.
+
+### CLI
+
+```bash
+# Built-in policy (default)
+toolguard check '{"tool":"shell","arguments":{"cmd":"ls"}}'
+
+# Rego policy
+toolguard check --policy rego:policies/default.rego '{"tool":"shell","arguments":{"cmd":"rm -rf /"}}'
+
+# JSON output with exit codes (0=ALLOW, 1=REQUIRE_APPROVAL, 2=DENY)
+toolguard check --json --exit-code '{"tool":"database","arguments":{"query":"SELECT 1"}}'
+```
 
 ---
 
@@ -222,7 +261,7 @@ DENIED before execution.  The hash-chained ledger is verified.
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 202 tests, all green
+pytest -q          # 305 tests, all green
 ```
 
 ---

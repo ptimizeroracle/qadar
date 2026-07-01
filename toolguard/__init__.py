@@ -28,6 +28,7 @@ from toolguard.protocols import (
 )
 from toolguard.builtin_policy import BuiltinPolicy
 from toolguard.auto_deny import AutoDeny
+from toolguard.rego_policy import RegoPolicy
 
 __all__ = [
     # Core
@@ -44,4 +45,5 @@ __all__ = [
     # Default implementations
     "BuiltinPolicy",
     "AutoDeny",
+    "RegoPolicy",
 ]

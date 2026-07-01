@@ -48,43 +48,108 @@ like `query`, `cmd`, or `sql`.  A destructive payload in an unexpected key
 
 ## Deep Module Interface
 
-ToolGuard exposes exactly **one public class** with **one public method**:
+ToolGuard exposes exactly **one public class** with **one public method**,
+plus two **plugin protocols** that are hidden behind it:
 
 ```
-ToolGuard.evaluate(tool_call: dict) -> Decision
+Guard.evaluate(tool_call: any) -> Decision
 ```
 
 | Layer       | What the caller sees            | What's hidden                          |
 |------------|---------------------------------|----------------------------------------|
 | Public     | `guard.evaluate(tool_call)`     | —                                      |
-| Internal   | —                               | normalize, classify, evaluate, ledger  |
-| Sub-surface| —                               | OPA Rego engine, hash chain, spans     |
+| Protocol   | `PolicyEngine`, `ApprovalBroker`| —                                      |
+| Internal   | —                               | normalize, classify, BuiltinPolicy,    |
+|            |                                 | AutoDeny, ledger                       |
+| Sub-surface| —                               | Rego engine, WebhookApproval, spans    |
 
 **Principle: deep module.**  The interface is one method.  The implementation
-is five modules, a policy engine, a ledger, and telemetry.  The caller never
-touches any of them.
+is five modules, two plugin protocols, a policy engine, an approval broker,
+a ledger, and telemetry.  The caller never touches any of them.
+
+### Dependency Isolation
+
+`Guard` depends ONLY on the `PolicyEngine` and `ApprovalBroker` protocols
+(``toolguard.protocols``).  It never imports concrete policy implementations
+(``BuiltinPolicy``, ``RegoPolicy``) or approval brokers (``AutoDeny``,
+``WebhookApproval``) directly — those are wired at construction time.
+
+This is the information-hiding boundary: the volatile decisions (which
+policy rules, which approval mechanism) live behind stable interfaces.
+Swapping policy engines or approval backends requires zero changes to Guard.
+
+```
+┌──────────────────────────────────────────────────────────┐
+│                        Guard                              │
+│  ┌──────────────┐    ┌──────────────┐    ┌────────────┐ │
+│  │ PolicyEngine │    │ApprovalBroker│    │   Ledger   │ │
+│  │  (protocol)  │    │  (protocol)  │    │ (concrete) │ │
+│  └──────┬───────┘    └──────┬───────┘    └────────────┘ │
+│         │                   │                             │
+└─────────┼───────────────────┼─────────────────────────────┘
+          │                   │
+    ┌─────▼─────┐      ┌──────▼──────┐
+    │BuiltinPolicy│     │  AutoDeny   │
+    │ (default)  │     │  (default)  │
+    └────────────┘     └─────────────┘
+    │ RegoPolicy │     │ WebhookAppr │
+    │  (future)  │     │  (future)   │
+    └────────────┘     └─────────────┘
+```
+
+### Plugin Protocols
+
+**PolicyEngine** — pure, deterministic evaluation:
+```python
+class PolicyEngine(Protocol):
+    def decide(self, call: NormalizedCall, risk: RiskClass) -> Decision:
+        """Return a Decision.  No I/O, no side effects."""
+```
+
+**ApprovalBroker** — human-in-the-loop resolution:
+```python
+class ApprovalBroker(Protocol):
+    async def request(self, decision: Decision, call: NormalizedCall) -> ApprovalOutcome:
+        """Resolve REQUIRE_APPROVAL → APPROVED or DENIED.
+        MUST fail closed: errors/timeouts return DENIED."""
+```
+
+The approval path is OFF the common case: Guard invokes the broker ONLY when
+``policy.decide()`` returns ``REQUIRE_APPROVAL``.  ALLOW and DENY skip it
+entirely, keeping the fast path short (Ousterhout: "common case minimal").
 
 ---
 
-## Five Internal Modules
+## Six Modules + Two Plugins
 
 ```
-tool_call (dict)
+tool_call (any)
      │
      ▼
 ┌─────────────┐
 │  normalize  │   Canonicalize argument shapes.  Handles tool-specific
 └──────┬──────┘   quirks so downstream modules see a uniform schema.
-       │
+       │          Returns a NormalizedCall (or fail-closed flag).
        ▼
 ┌─────────────┐
 │    risk     │   Classify the action into exactly one RiskClass.
-└──────┬──────┘   Pure function: normalized dict → RiskClass.
+└──────┬──────┘   Pure function: NormalizedCall → RiskClass.
        │
        ▼
 ┌─────────────┐
-│   policy    │   Evaluate OPA/Rego rules.  Returns DecisionAction +
-└──────┬──────┘   a human-readable reason string.
+│  ┌───────┐  │
+│  │Policy  │  │   Plugin (PolicyEngine protocol).  BuiltinPolicy is
+│  │Engine  │  │   the default.  Swappable for RegoPolicy, Cedar, etc.
+│  └───┬───┘  │   Returns a Decision.  Pure, no I/O.
+└──────┼──────┘
+       │
+       ▼  (if REQUIRE_APPROVAL)
+┌─────────────┐
+│  ┌───────┐  │
+│  │Approval│  │   Plugin (ApprovalBroker protocol).  AutoDeny is the
+│  │Broker  │  │   default — fails closed.  Human-in-the-loop path.
+│  └───┬───┘  │   OFF the common case: ALLOW / DENY skip this entirely.
+└──────┼──────┘
        │
        ▼
 ┌─────────────┐
@@ -94,26 +159,23 @@ tool_call (dict)
        ▼
 ┌─────────────┐
 │  gateway    │   (v2) MCP proxy.  Sits in front of tool servers,
-└─────────────┘   intercepts streams, and calls ToolGuard.evaluate()
+└─────────────┘   intercepts streams, and calls Guard.evaluate()
                   before forwarding.
 ```
 
 1. **normalize** — absorbs tool-specific argument schemas.  The upstream
-   risk/policy modules work on canonical keys, not raw agent output.
+   risk/policy modules work on canonical NormalizedCall objects.
 2. **risk** — deterministic classification function.  No ML, no heuristics
    that can drift: a set of explicit rules (regex patterns, keyword lists,
    structural checks) that map a normalized call to one RiskClass.
-3. **policy** — in-process OPA/Rego engine.  Reads `.rego` files from a
-   configured policy directory.  Every call is evaluated against the
-   currently loaded rules; policy changes take effect immediately (no
-   restart).  Returns `(DecisionAction, reason)`.
-4. **ledger** — append-only JSON-lines file.  Each line is a Decision
-   serialized with a SHA-256 `decision_id` that includes the previous
-   decision's id → a hash chain.  Tampering with any record invalidates
-   every record after it.  Also emits OpenTelemetry spans.
-5. **gateway** — the MCP sidecar (v2).  In v1 the guard is callable
-   in-process; the gateway module will add a standalone HTTP/stdio proxy
-   that terminates MCP connections and enforces ToolGuard out-of-process.
+3. **policy** — *plugin*.  Guard wires a `PolicyEngine` protocol.  Default:
+   `BuiltinPolicy` (the v0.2 rule set).  Future: `RegoPolicy` for OPA/Rego.
+4. **approval** — *plugin*.  Guard wires an `ApprovalBroker` protocol.  Default:
+   `AutoDeny` (fail-closed).  Invoked ONLY for `REQUIRE_APPROVAL` — the
+   common path (ALLOW/DENY) skips it entirely, keeping the fast path short.
+5. **ledger** — append-only JSON-lines file.  Hash-chained.  Tamper-evident.
+6. **gateway** — MCP proxy (v2).  In v0.3, the guard is callable in-process
+   via `Guard.evaluate()`; the gateway module adds HTTP/stdio transport later.
 
 ---
 
@@ -154,17 +216,36 @@ Frozen by design: once written to the ledger, a Decision must never change.
 
 ## Policy Engine
 
-v1 ships with ~10 default Rego rules encoded as Python stubs inside the
-`policy` module.  v2 (task 3) brings in the real OPA engine (in-process
-`opa-go` via PyOpa or a CFFI binding) for full Rego evaluation against
-`.rego` files in the policy directory.
+v0.3 ships with a pluggable `PolicyEngine` protocol.  The default implementation
+is `BuiltinPolicy`, which wraps the existing `policy` module's rule set.
+Future implementations drop in without changing Guard:
 
-Default rules (v1):
+| Implementation    | Description                                    | Status   |
+|-------------------|------------------------------------------------|----------|
+| `BuiltinPolicy`   | Wraps the v0.2 Python rule set.  Zero-dep.     | **done** |
+| `RegoPolicy`      | OPA/Rego via `regorus` (pure-Rust, embeddable).| planned  |
+| `CedarPolicy`     | AWS Cedar policy language support.             | planned  |
+
+Default rules (BuiltinPolicy):
 - `read-only` → ALLOW
-- `reversible-write` → ALLOW (logged)
+- `reversible-write` → ALLOW
 - `destructive` → REQUIRE_APPROVAL
-- `credential-touching` → REQUIRE_APPROVAL
+- `credential-touching` → DENY
 - `exfiltration` → DENY
+
+## Approval Broker
+
+v0.3 introduces the `ApprovalBroker` protocol.  The default `AutoDeny` turns
+every `REQUIRE_APPROVAL` into `DENY` — the system is fail-closed until a human
+is wired in.
+
+Broker implementations:
+
+| Implementation     | Description                                     | Status   |
+|--------------------|-------------------------------------------------|----------|
+| `AutoDeny`         | Default.  REQUIRE_APPROVAL → DENIED.  Safe.     | **done** |
+| `WebhookApproval`  | POSTs pending decisions to an external endpoint. | planned  |
+| `CliApproval`      | Prompts on a local control channel.             | planned  |
 
 ---
 
@@ -210,12 +291,15 @@ thing that replaces them.
 
 | Principle                        | Application                                              |
 |----------------------------------|----------------------------------------------------------|
-| Deep module                      | One method (`evaluate`) hides five modules + engine      |
+| Deep module                      | One method (`evaluate`) hides six modules + two plugins  |
 | Information hiding               | normalize absorbs tool quirks; risk owns taxonomy;       |
-|                                  | policy owns rules; ledger owns chain integrity           |
-| Common case minimal              | `guard.evaluate(call)` is the entire API surface         |
+|                                  | policy/approval are hidden behind protocols;             |
+|                                  | ledger owns chain integrity                              |
+| Common case minimal              | `guard.evaluate(call)` — ALLOW/DENY skip approval        |
 | Pull complexity downward         | Callers never see Rego, hash chains, or normalization    |
 | Define errors out of existence   | Decision is always returned (no exceptions on malformed  |
-|                                  | input — classify as DESTRUCTIVE and DENY)               |
+|                                  | input — classify as DESTRUCTIVE and DENY)                |
 | Strategic, not tactical          | Each module is designed for its v2 workload, not just v1 |
-| Different layers, different abs. | normalize sees raw dicts; policy sees RiskClass + dict   |
+| Different layers, different abs. | normalize sees raw dicts; policy sees NormalizedCall     |
+| Dependency inversion             | Guard depends on protocols, never on concrete policy     |
+|                                  | or approval implementations — swappable without change   |

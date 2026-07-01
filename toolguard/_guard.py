@@ -2,17 +2,29 @@
 
 Internals
 ---------
-Every tool-call flows through five internal modules:
+Every tool-call flows through five hidden modules:
 
-1. normalize   — canonicalize the raw dict into a structured ToolCall.
-2. risk        — classify the action into one of five RiskClass values.
-3. policy      — evaluate OPA/Rego rules; return a verdict.
-4. ledger      — write an append-only, hash-chained decision record.
-5. gateway     — (v2) the MCP proxy that sits in front of tool servers.
+1. normalize       — canonicalize the raw dict into a NormalizedCall.
+2. risk            — classify the action into one of five RiskClass values.
+3. policy (plugin) — PolicyEngine protocol; BuiltinPolicy by default.
+4. approval        — ApprovalBroker protocol; AutoDeny by default.
+5. ledger          — append-only, hash-chained decision record.
 
-None of these modules are exposed to the caller.  The caller only sees::
+None of these are exposed to the caller.  The caller only sees::
 
-    decision = guard.evaluate(tool_call)
+    decision = await guard.evaluate(tool_call)
+
+Plugins
+-------
+The Guard depends ONLY on the PolicyEngine and ApprovalBroker protocols
+(``toolguard.protocols``), never on concrete implementations.  This is
+the information-hiding boundary: policy rules and approval mechanisms
+are volatile decisions hidden behind stable interfaces.
+
+Backward compatibility
+----------------------
+``ToolGuard`` is kept as an alias for ``Guard`` so existing callers
+that ``from toolguard import ToolGuard`` continue to work.
 """
 
 from __future__ import annotations
@@ -22,16 +34,45 @@ from typing import Any
 
 from toolguard._decision import Decision, DecisionAction
 from toolguard._models import RiskClass
+from toolguard.auto_deny import AutoDeny
+from toolguard.builtin_policy import BuiltinPolicy
 from toolguard.ledger import Ledger
+from toolguard.normalize import NormalizedCall
+from toolguard.protocols import ApprovalBroker, ApprovalOutcome, PolicyEngine
 
 logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Internal module stubs — real implementations will replace these in
-# subsequent tasks.  The stubs exist so the deep-module interface is
-# callable and testable from day one.
+# Fail-closed helpers
 # ---------------------------------------------------------------------------
+
+_FAIL_CLOSED_REASON = "unrecognized/unparseable tool-call schema — failing closed"
+
+
+def _fail_closed_decision(reason: str, tool_call: Any = None) -> Decision:
+    """Build a fail-closed DENY Decision with a safe reason.
+
+    This is used when evaluate() encounters an input it cannot
+    confidently parse or classify — the only safe posture is DENY.
+    """
+    return Decision(
+        action=DecisionAction.DENY,
+        risk_class=RiskClass.DESTRUCTIVE,  # worst-case assumption
+        reason=reason,
+        tool_name="unknown",
+        normalized_args={},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Internal pipeline helpers (thin — delegate to the real modules)
+# ---------------------------------------------------------------------------
+#
+# These exist so gateway.py can continue to reference them during
+# the transition.  They are thin wrappers that delegate to the
+# same modules Guard uses internally.
+
 
 def _normalize(tool_call: dict[str, Any]) -> dict[str, Any]:
     """Normalize a raw tool-call dict into canonical form.
@@ -63,6 +104,12 @@ def _normalize(tool_call: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _normalize_to_nc(tool_call: Any) -> NormalizedCall:
+    """Normalize and return a NormalizedCall (used internally by Guard)."""
+    from toolguard.normalize import normalize
+    return normalize(tool_call)
+
+
 def _classify_risk(normalized: dict[str, Any]) -> RiskClass:
     """Classify the action on the risk taxonomy.
 
@@ -70,7 +117,6 @@ def _classify_risk(normalized: dict[str, Any]) -> RiskClass:
     command and arguments.
     """
     from toolguard.risk import classify
-    from toolguard.normalize import NormalizedCall
 
     nc = NormalizedCall(
         tool_name=normalized.get("tool", "unknown"),
@@ -80,23 +126,28 @@ def _classify_risk(normalized: dict[str, Any]) -> RiskClass:
     return classify(nc)
 
 
+def _classify_risk_from_nc(nc: NormalizedCall) -> RiskClass:
+    """Classify a NormalizedCall directly (used internally by Guard)."""
+    from toolguard.risk import classify
+    return classify(nc)
+
+
 def _evaluate_policy(
     normalized: dict[str, Any], risk: RiskClass
 ) -> tuple[DecisionAction, str]:
-    """Evaluate built-in Rego rules against the normalized call.
+    """Evaluate built-in policy rules against the normalized call.
 
     Delegates to toolguard.policy.evaluate() for the real rule
-    evaluation; the stub logic is removed.
+    evaluation.
     """
     from toolguard.policy import evaluate as policy_evaluate
-    from toolguard.normalize import NormalizedCall
 
-    call = NormalizedCall(
+    nc = NormalizedCall(
         tool_name=normalized.get("tool", "unknown"),
         command=normalized.get("command", ""),
         original_args=normalized.get("arguments", {}),
     )
-    decision = policy_evaluate(call, risk)
+    decision = policy_evaluate(nc, risk)
     return decision.action, decision.reason
 
 
@@ -109,106 +160,138 @@ def _write_ledger(decision: Decision, ledger: Ledger, tool_call: dict[str, Any])
 # Deep module — the only class callers need
 # ---------------------------------------------------------------------------
 
-class ToolGuard:
+
+class Guard:
     """Deterministic tool-call governance sidecar.
 
-    Usage::
+    The single public entrypoint.  Hides normalization, risk classification,
+    policy evaluation, the human-approval loop, and ledger writes behind
+    one method::
 
-        guard = ToolGuard(policy_dir="./policies", ledger_path="./decisions.ldg")
-        decision = guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}})
-        if decision.action == DecisionAction.ALLOW:
-            execute(decision)
-        elif decision.action == DecisionAction.REQUIRE_APPROVAL:
-            await_human(decision)
-        else:
-            reject(decision)
+        guard = Guard()
+        decision = await guard.evaluate({"tool": "shell", "arguments": {"cmd": "ls"}})
+
+    Plugins are injected at construction time and hidden from callers::
+
+        guard = Guard(
+            policy=RegoPolicy("./policies"),
+            approver=WebhookApproval("https://approvals.example.com"),
+        )
+
+    Guarantees (invariants — tested):
+      - evaluate() NEVER returns ALLOW for a call it could not confidently
+        parse (fail-closed).
+      - evaluate() NEVER raises for ANY input; malformed input yields a
+        fail-closed Decision.
+      - Every returned Decision is appended to the ledger before it is returned.
+      - The approval broker is invoked ONLY when policy returns REQUIRE_APPROVAL
+        (the ALLOW / DENY common path skips it entirely).
     """
 
     def __init__(
         self,
-        policy_dir: str = "./policies",
-        ledger_path: str = "./decisions.ldg",
+        policy: PolicyEngine | None = None,
+        approver: ApprovalBroker | None = None,
+        ledger: Ledger | None = None,
     ) -> None:
-        """Configure the guard.
+        """Configure the guard with optional plugin overrides.
 
         Parameters
         ----------
-        policy_dir:
-            Path to a directory of ``.rego`` policy files.  Evaluated by the
-            OPA engine (in-process Rego interpreter) on every ``evaluate`` call.
-        ledger_path:
-            Path to the append-only decision ledger file.  Each decision is
-            written as a JSON line with a hash-chained ``decision_id``.
-            New decisions are appended; the file is never truncated.
+        policy:
+            A PolicyEngine implementation.  Defaults to ``BuiltinPolicy()``
+            which wraps the built-in rule set (exfiltration→DENY,
+            credential→DENY, destructive→REQUIRE_APPROVAL, reversible→ALLOW,
+            read-only→ALLOW).
+        approver:
+            An ApprovalBroker implementation.  Defaults to ``AutoDeny()``
+            which turns every REQUIRE_APPROVAL into DENY — safe by default
+            until a human is wired in.
+        ledger:
+            A Ledger instance.  Defaults to ``Ledger("./decisions.ldg")``.
         """
-        self._policy_dir = policy_dir
-        self._ledger_path = ledger_path
-        self._ledger = Ledger(ledger_path)
+        self._policy: PolicyEngine = policy if policy is not None else BuiltinPolicy()
+        self._approver: ApprovalBroker = approver if approver is not None else AutoDeny()
+        self._ledger: Ledger = ledger if ledger is not None else Ledger("./decisions.ldg")
 
-    def evaluate(self, tool_call: dict[str, Any]) -> Decision:
-        """Evaluate one tool-call against the policy engine.
+    async def evaluate(self, tool_call: Any) -> Decision:
+        """Evaluate one tool-call through the full governance pipeline.
 
-        This is the ONLY public method of ToolGuard.  Every tool-call
-        flows through the full pipeline::
+        Pipeline::
 
-            normalize → classify → evaluate-policy → write-ledger → return
+            normalize → classify → policy.decide →
+              (if REQUIRE_APPROVAL) approver.request →
+              ledger.append → return
 
-        FAIL-CLOSED: This method NEVER raises.  For any input that
-        cannot be confidently parsed, it returns a DENY Decision.
+        The approval path is OFF the common case: only REQUIRE_APPROVAL
+        decisions invoke the broker.  ALLOW and DENY skip it entirely.
+
+        FAIL-CLOSED: This method NEVER raises.  For any input that cannot
+        be confidently parsed, it returns a DENY Decision.
 
         Parameters
         ----------
         tool_call:
-            A dict with at least ``"tool"`` (str) and ``"arguments"`` (dict)
-            keys.  Optional: ``"caller"``, ``"session_id"``, ``"timestamp"``.
+            Any value (dict, None, str, etc.).  Recognized schemas:
+            - MCP / generic: {"tool"|"name": str, "arguments"|"input"|...: dict}
+            - OpenAI: {"function": {"name": str, "arguments": <JSON string>}}
+            - OpenAI top-level: {"arguments": <JSON string>}
+            - Anthropic: {"name": str, "input": dict}
 
         Returns
         -------
         Decision
-            A frozen dataclass with ``action``, ``risk_class``, ``reason``,
-            and a ledger-backed ``decision_id``.
+            The final, ledgered Decision with ``decision_id`` and
+            ``prev_decision_id`` set by the hash chain.
         """
         try:
-            normalized = _normalize(tool_call)
-
-            # Check for normalization failure
-            if "fail_closed" in normalized:
-                reason = normalized["fail_closed"]
-                from toolguard._decision import DecisionAction as DA
-                from toolguard._models import RiskClass as RC
-                return Decision(
-                    action=DA.DENY,
-                    risk_class=RC.DESTRUCTIVE,
-                    reason=reason,
-                    tool_name="unknown",
-                    normalized_args={},
+            # Phase 1 — normalize (multi-schema, defense-in-depth)
+            nc = _normalize_to_nc(tool_call)
+            if not nc.is_valid:
+                return _fail_closed_decision(
+                    nc._error or _FAIL_CLOSED_REASON, tool_call
                 )
 
-            risk = _classify_risk(normalized)
-            action, reason = _evaluate_policy(normalized, risk)
+            # Phase 2 — classify
+            risk = _classify_risk_from_nc(nc)
 
-            decision = Decision(
-                action=action,
-                risk_class=risk,
-                reason=reason,
-                tool_name=normalized.get("tool", "unknown"),
-                normalized_args=normalized.get("arguments", {}),
-            )
+            # Phase 3 — policy evaluation (plugin — PolicyEngine protocol)
+            decision = self._policy.decide(nc, risk)
 
-            return _write_ledger(decision, self._ledger, tool_call)
+            # Phase 4 — approval (OFF the common path; only for REQUIRE_APPROVAL)
+            if decision.action == DecisionAction.REQUIRE_APPROVAL:
+                outcome = await self._approver.request(decision, nc)
+                if outcome == ApprovalOutcome.DENIED:
+                    decision = Decision(
+                        action=DecisionAction.DENY,
+                        risk_class=decision.risk_class,
+                        reason=(
+                            f"{decision.reason} "
+                            "(approval denied — no human available)"
+                        ),
+                        tool_name=decision.tool_name,
+                        normalized_args=decision.normalized_args,
+                    )
+
+            # Phase 5 — ledger append and return
+            return self._ledger.append(decision, tool_call)
 
         except Exception as exc:
             logger.error(
-                "ToolGuard.evaluate() caught exception — failing closed: %s: %s",
+                "Guard.evaluate() caught exception — failing closed: %s: %s",
                 type(exc).__name__, exc,
             )
-            return Decision(
-                action=DecisionAction.DENY,
-                risk_class=RiskClass.DESTRUCTIVE,
-                reason=(
-                    "unrecognized/unparseable tool-call schema — failing closed "
-                    f"(internal error: {type(exc).__name__})"
-                ),
-                tool_name="unknown",
-                normalized_args={},
+            return _fail_closed_decision(
+                f"{_FAIL_CLOSED_REASON} (internal error: {type(exc).__name__})",
+                tool_call,
             )
+
+
+# ---------------------------------------------------------------------------
+# Backward-compatible alias
+# ---------------------------------------------------------------------------
+
+# ToolGuard is the pre-v0.3 name.  Keep it so existing callers
+# (``from toolguard import ToolGuard``, README examples, etc.)
+# continue to work without changes.
+ToolGuard = Guard

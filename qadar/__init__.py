@@ -27,6 +27,7 @@ from qadar.monitor import (
     Violation,
 )
 from qadar.proof import ProofEmitter
+from qadar.session import FindingLedger, QadarSession
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import SourceDetector, SourceDetectorConfig
 
@@ -36,6 +37,7 @@ __all__ = [
     "DeclassPolicy",
     "Finding",
     "FindingBuilder",
+    "FindingLedger",
     "Label",
     "LogBeforeDestructiveMonitor",
     "MonitorSet",
@@ -43,6 +45,7 @@ __all__ = [
     "ProofEmitter",
     "ProofRecord",
     "ProvenanceGraph",
+    "QadarSession",
     "SinkClassifier",
     "SinkClassifierConfig",
     "SinkInfo",

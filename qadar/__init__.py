@@ -15,6 +15,7 @@ from qadar.domain import (
     Tier,
     ToolCallEvent,
 )
+from qadar.engine import TaintEngine
 from qadar.graph import ProvenanceGraph
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import SourceDetector, SourceDetectorConfig
@@ -31,6 +32,7 @@ __all__ = [
     "SourceDetector",
     "SourceDetectorConfig",
     "Taint",
+    "TaintEngine",
     "Tier",
     "ToolCallEvent",
 ]

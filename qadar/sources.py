@@ -313,8 +313,10 @@ class SourceDetector:
 
             # Entropy-based detectors (Shannon entropy threshold)
             # Lower thresholds increase over-taint but reduce miss rate.
+            # Hex threshold of 3.5 avoids matching filesystem paths
+            # (~3.1–3.4 bits/char) while still catching high-entropy secrets.
             plugins.append(("base64_high_entropy", Base64HighEntropyString(limit=4.0)))
-            plugins.append(("hex_high_entropy", HexHighEntropyString(limit=3.0)))
+            plugins.append(("hex_high_entropy", HexHighEntropyString(limit=3.5)))
 
         except ImportError:
             # detect-secrets not installed — value-pattern layer is inactive

@@ -4,69 +4,112 @@ These are the vocabulary from §1 of the Qadar MVP spec.  Every type is
 a frozen (immutable) dataclass so they are hashable and safe to use as
 dictionary keys / set members in the provenance graph.
 
-The Label lattice is a total order (chain) over sensitivity classes:
-    PUBLIC < INTERNAL < CREDENTIAL < PAYMENT_KEY
+The Label lattice is a Denning product lattice over three dimensions:
+    confidentiality (int):  public < internal < sensitive < secret
+    integrity       (int):  untrusted < user < system < authority
+    compartments (frozenset[str]):  data-class sets joined by union
 
-dominance(other)  →  self is less-than-or-equal-to other in the order.
-join(other)       →  least upper bound (max sensitivity).
+Two labels are INCOMPARABLE unless one dominates the other on ALL three
+dimensions.  This is essential: a payment-key ((3,0,{payment_key})) and
+PII ((2,0,{pii})) MUST be incomparable — neither may safely flow into
+the other's context until the compartments are explicitly reconciled.
+
+dominance(other) → self ⊑ other (component-wise ≤ / ⊆).
+join(other)      → least upper bound (component-wise max + set union).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum, IntEnum
+from enum import Enum
 from typing import Any
 
 # ---------------------------------------------------------------------------
-# Label lattice — total order over sensitivity data classes
+# Label lattice — Denning product lattice
 # ---------------------------------------------------------------------------
-#
-# The integer values encode the chain order explicitly:
-#   PUBLIC(0) < INTERNAL(1) < CREDENTIAL(2) < PAYMENT_KEY(3)
-#
-# dominance(self, other) returns True IFF self.level <= other.level.
-# join(self, other) returns the label with max(self.level, other.level).
-#
-# Design justification (Ousterhout deep module):
-#   The caller only sees dominance(other) → bool and join(other) → Label.
-#   The integer ordering is a hidden implementation detail — the lattice
-#   laws are guaranteed regardless of how levels are encoded internally.
 
 
-class Label(IntEnum):
+@dataclass(frozen=True)
+class Label:
     """Lattice element encoding sensitivity of data.
 
-    Total order (chain):
-        PUBLIC < INTERNAL < CREDENTIAL < PAYMENT_KEY
+    Product lattice (Denning):
+        confidentiality: int  (0=public, 1=internal, 2=sensitive, 3=secret)
+        integrity:       int  (0=untrusted, 1=user, 2=system, 3=authority)
+        compartments: frozenset[str]  (data-class sets, e.g. {pii}, {credential})
 
     dominance(other) returns True when this label is *dominated by*
-    (i.e. less-than-or-equal-to) the other label in the sensitivity
-    order.  In IFC terms: self ⊑ other means self's data may safely
-    flow into contexts labelled other.
+    (i.e. less-than-or-equal-to) the other label in ALL three dimensions:
+        self.conf ≤ other.conf  ∧  self.integ ≤ other.integ  ∧
+        self.compartments ⊆ other.compartments
 
-    join(other) returns the least upper bound — the label that dominates
-    both inputs and is dominated by every other common upper bound.
+    In IFC terms: self ⊑ other means self's data may safely flow
+    into contexts labelled other.
+
+    join(other) returns the least upper bound: component-wise max on
+    confidentiality and integrity, and set-union on compartments.
+
+    Two labels with different compartments are INCOMPARABLE unless
+    one's compartments are a proper subset of the other's — a
+    payment-key ({payment_key}) does NOT dominate PII ({pii}) and
+    vice versa.
     """
 
-    PUBLIC = 0
-    INTERNAL = 1
-    CREDENTIAL = 2
-    PAYMENT_KEY = 3
+    confidentiality: int
+    integrity: int
+    compartments: frozenset[str]
+
+    # --- lattice operations ---
+
+    def dominated_by(self, other: Label) -> bool:
+        """Return True IFF self ⊑ other (component-wise)."""
+        return (
+            self.confidentiality <= other.confidentiality
+            and self.integrity <= other.integrity
+            and self.compartments <= other.compartments
+        )
 
     def dominance(self, other: Label) -> bool:
-        """Return True IFF self ⊑ other (less-or-equal in the chain)."""
-        return self.value <= other.value
+        """Backward-compat alias for dominated_by(other)."""
+        return self.dominated_by(other)
 
     def join(self, other: Label) -> Label:
-        """Least upper bound: the label that dominates both inputs.
+        """Least upper bound: component-wise max + set union.
 
-        In a chain this is simply max(self, other) by level.
+        For confidentiality and integrity the upper bound is the
+        maximum of the two inputs.  For compartments it is the
+        set-union — so joining {pii} and {payment_key} produces
+        {pii, payment_key}, which dominates both inputs.
         """
-        return self if self.value >= other.value else other
+        return Label(
+            confidentiality=max(self.confidentiality, other.confidentiality),
+            integrity=max(self.integrity, other.integrity),
+            compartments=self.compartments | other.compartments,
+        )
+
+    # --- hash / eq (frozen dataclass auto-generates, but be explicit) ---
+
+    def __hash__(self) -> int:
+        return hash((self.confidentiality, self.integrity, self.compartments))
 
     def __repr__(self) -> str:
-        return f"Label.{self.name}"
+        comps = sorted(self.compartments)
+        return (
+            f"Label(conf={self.confidentiality}, integ={self.integrity},"
+            f" comp={{{','.join(comps)}}})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Named Label constants — the common data classes
+# ---------------------------------------------------------------------------
+
+setattr(Label, "PUBLIC", Label(confidentiality=0, integrity=0, compartments=frozenset()))
+setattr(Label, "INTERNAL", Label(confidentiality=1, integrity=0, compartments=frozenset()))
+setattr(Label, "CREDENTIAL", Label(confidentiality=2, integrity=0, compartments=frozenset({"credential"})))
+setattr(Label, "PAYMENT_KEY", Label(confidentiality=3, integrity=0, compartments=frozenset({"payment_key"})))
+setattr(Label, "PII", Label(confidentiality=2, integrity=0, compartments=frozenset({"pii"})))
 
 
 # ---------------------------------------------------------------------------

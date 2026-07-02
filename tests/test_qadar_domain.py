@@ -2,6 +2,10 @@
 
 §5 invariants encoded as hypothesis property tests.
 Articulated regressions precede every test.
+
+The Label is now a Denning product lattice over three dimensions:
+  confidentiality × integrity × compartments.
+Two labels are INCOMPARABLE unless one dominates on ALL dimensions.
 """
 
 from __future__ import annotations
@@ -18,13 +22,17 @@ from hypothesis import strategies as st
 # test_label_reflexive: catches non-reflexive dominance (e.g. a bug where
 #   a.dominance(a) returns False).
 # test_label_antisymmetric: catches broken comparison where two labels with
-#   different levels both claim to dominate each other.
-# test_label_transitive: catches ordering bugs from wrong level comparisons.
+#   different configurations both claim to dominate each other.
+# test_label_transitive: catches ordering bugs from wrong component comparisons.
 # test_label_join_upper_bound: catches join returning a non-upper-bound
 #   (e.g. a label lower than one of the inputs).
 # test_label_join_least_upper_bound: catches join returning a non-minimal
 #   upper bound (e.g. always returning the top element).
 # test_label_join_consistent_with_dominance: catches dominance/join mismatch.
+# test_label_payment_key_vs_pii_incomparable: catches a total-order mindset —
+#   if payment_key and pii are comparable, the lattice is still flat and
+#   cannot express data-class distinctions needed by the DeclassPolicy.
+# test_label_pii_constant_exists: catches missing PII constant.
 # test_tool_call_event_fields_roundtrip: catches missing or mistyped fields
 #   on the core event type.
 # test_taint_commitment_none_allowed: catches Taint rejecting commitment=None
@@ -37,17 +45,25 @@ from hypothesis import strategies as st
 # Label lattice property tests (hypothesis)
 # ---------------------------------------------------------------------------
 
-# Strategy: pick any two (or three) labels from the known set
-_label_strategy = st.sampled_from(
-    ["PUBLIC", "INTERNAL", "CREDENTIAL", "PAYMENT_KEY"]
-)
+# Map of named-label keys to their (conf, integ, compartments) tuples
+_NAMED: dict[str, tuple[int, int, frozenset[str]]] = {
+    "PUBLIC":       (0, 0, frozenset()),
+    "INTERNAL":     (1, 0, frozenset()),
+    "CREDENTIAL":   (2, 0, frozenset({"credential"})),
+    "PAYMENT_KEY":  (3, 0, frozenset({"payment_key"})),
+    "PII":          (2, 0, frozenset({"pii"})),
+}
+
+# Strategy: pick any label from the known named set
+_label_strategy = st.sampled_from(sorted(_NAMED))
 
 
 def _label_from_str(s: str):
-    """Helper: import and construct a Label from a string key."""
+    """Helper: construct a Label from a named key."""
     from qadar.domain import Label
 
-    return Label[s]
+    conf, integ, comp = _NAMED[s]
+    return Label(confidentiality=conf, integrity=integ, compartments=comp)
 
 
 @given(a=_label_strategy)
@@ -105,8 +121,72 @@ def test_label_join_consistent_with_dominance(a: str, b: str):
 
 
 # ---------------------------------------------------------------------------
+# Incomparability — the new capability the product lattice enables
+# ---------------------------------------------------------------------------
+
+
+def test_label_payment_key_vs_pii_incomparable():
+    """Regression: payment_key and pii MUST be incomparable.
+
+    PAYMENT_KEY = (conf=3, integ=0, comp={payment_key})
+    PII         = (conf=2, integ=0, comp={pii})
+
+    Neither dominates the other: payment_key has higher confidentiality
+    but PII has a different compartment, so payment_key's compartments
+    do NOT include {pii} and PII's compartments do NOT include {payment_key}.
+
+    This is WHY the flat IntEnum chain was replaced — it could not express
+    that these are different DATA CLASSES that require explicit declassification
+    to cross between.
+    """
+    from qadar.domain import Label
+
+    pk = Label.PAYMENT_KEY
+    pi = Label.PII
+
+    assert not pk.dominance(pi), (
+        f"PAYMENT_KEY ({pk}) must NOT dominate PII ({pi}) — different compartments"
+    )
+    assert not pi.dominance(pk), (
+        f"PII ({pi}) must NOT dominate PAYMENT_KEY ({pk}) — different compartments"
+    )
+
+    # Their join must dominate both (it merges the compartments)
+    joined = pk.join(pi)
+    assert pk.dominance(joined), "join must dominate payment_key"
+    assert pi.dominance(joined), "join must dominate pii"
+    assert sorted(joined.compartments) == ["payment_key", "pii"], (
+        f"join compartments should merge both: {joined.compartments}"
+    )
+
+
+def test_label_pii_constant_exists():
+    """PII label constant must be defined and have correct structure."""
+    from qadar.domain import Label
+
+    assert hasattr(Label, "PII"), "Label.PII must exist"
+    assert Label.PII.confidentiality == 2
+    assert Label.PII.compartments == frozenset({"pii"})
+
+
+def test_label_dominated_by_semantics():
+    """Regression: dominated_by must match dominance (backward compat)."""
+    from qadar.domain import Label
+
+    pk = Label.PAYMENT_KEY
+    pub = Label.PUBLIC
+
+    # PUBLIC is dominated by everything
+    assert pub.dominated_by(pk) is True
+    assert pub.dominance(pk) is True
+    # The two methods are identical
+    assert pub.dominated_by(Label.INTERNAL) == pub.dominance(Label.INTERNAL)
+
+
+# ---------------------------------------------------------------------------
 # Domain type unit tests
 # ---------------------------------------------------------------------------
+
 
 def test_tool_call_event_fields_roundtrip():
     """ToolCallEvent must hold exactly the contracted fields."""

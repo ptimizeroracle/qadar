@@ -14,11 +14,13 @@ from qadar.domain import (
     Tier,
     ToolCallEvent,
 )
+from qadar.graph import ProvenanceGraph
 
 __all__ = [
     "Finding",
     "Label",
     "ProofRecord",
+    "ProvenanceGraph",
     "SinkInfo",
     "Taint",
     "Tier",

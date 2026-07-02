@@ -17,13 +17,26 @@ from qadar.domain import (
 )
 from qadar.engine import TaintEngine
 from qadar.graph import ProvenanceGraph
+from qadar.monitor import (
+    AuthBeforeActionMonitor,
+    ContractMonitor,
+    LogBeforeDestructiveMonitor,
+    MonitorSet,
+    NoActAfterFailureMonitor,
+    Violation,
+)
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import SourceDetector, SourceDetectorConfig
 
 __all__ = [
+    "AuthBeforeActionMonitor",
+    "ContractMonitor",
     "DeclassPolicy",
     "Finding",
     "Label",
+    "LogBeforeDestructiveMonitor",
+    "MonitorSet",
+    "NoActAfterFailureMonitor",
     "ProofRecord",
     "ProvenanceGraph",
     "SinkClassifier",
@@ -35,4 +48,5 @@ __all__ = [
     "TaintEngine",
     "Tier",
     "ToolCallEvent",
+    "Violation",
 ]

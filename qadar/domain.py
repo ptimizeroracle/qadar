@@ -155,11 +155,14 @@ class Taint:
 
     commitment=None → 🟡 label-only taint (no concrete value matched).
     commitment=str   → 🔴 value-committed taint (concrete secret observed).
+    birth_method records which detection layer produced this taint
+        ("declared:path", "tool_class:vault.get", "pattern:github_token", etc.).
     """
 
     commitment: str | None
     label: Label
     origin_event_id: str
+    birth_method: str = ""
 
 
 @dataclass(frozen=True, slots=True)

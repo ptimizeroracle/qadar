@@ -15,6 +15,7 @@ from qadar.domain import (
     ToolCallEvent,
 )
 from qadar.graph import ProvenanceGraph
+from qadar.sources import SourceDetector, SourceDetectorConfig
 
 __all__ = [
     "Finding",
@@ -22,6 +23,8 @@ __all__ = [
     "ProofRecord",
     "ProvenanceGraph",
     "SinkInfo",
+    "SourceDetector",
+    "SourceDetectorConfig",
     "Taint",
     "Tier",
     "ToolCallEvent",

@@ -38,6 +38,11 @@ dev = [
     "pytest-cov>=5.0",
     "hypothesis>=6.100",
     "mcp>=1.0",
+    "detect-secrets>=1.5.0",
+]
+qadar = [
+    "detect-secrets>=1.5.0",
+    "networkx>=3.0",
 ]
 
 [tool.setuptools.packages.find]

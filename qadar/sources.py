@@ -106,7 +106,14 @@ class SourceDetector:
 
         Returns an empty list when nothing was born — the caller is
         responsible for checking.
+
+        INV6 (fail-closed): args=None is a valid input (dataclass
+        field can bypass default_factory).  Return empty list rather
+        than crashing on .get() or _extract_strings(None).
         """
+        if event.args is None:
+            return []
+
         taints: list[Taint] = []
 
         # Layer (a): declared resources

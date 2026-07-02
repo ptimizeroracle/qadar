@@ -241,6 +241,7 @@ def test_value_pattern_aws_key_detected():
     detector = SourceDetector(config=config, run_salt=_RUN_SALT)
 
     # A realistic AWS key format (but fake key ID — format detection only)
+    # AWSKeyDetector expects AKIA + 16 uppercase alphanumeric chars
     ev = _ev(tool="http.post", args={"body": "AKIAIOSFODNN7EXAMPLE"})
     taints = detector.detect(ev)
 
@@ -267,7 +268,14 @@ def test_value_pattern_github_token_detected():
     detector = SourceDetector(config=config, run_salt=_RUN_SALT)
 
     # GitHub token format: (ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36}
-    ev = _ev(tool="http.get", args={"headers": {"Authorization": "Bearer ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab"}})
+    ev = _ev(
+        tool="http.get",
+        args={
+            "headers": {
+                "Authorization": "Bearer ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab"
+            }
+        },
+    )
     taints = detector.detect(ev)
 
     assert len(taints) >= 1
@@ -303,7 +311,6 @@ def test_value_pattern_high_entropy_base64_detected():
     detector = SourceDetector(config=config, run_salt=_RUN_SALT)
 
     # Base64-encoded random 32 bytes = high entropy
-    # "dGVzdC1zZWNyZXQta2V5LXh4eA==" = "test-secret-key-xxx" — low entropy
     # Use a higher-entropy base64: random 32 bytes
     ev = _ev(tool="http.post", args={"api_key": "kLmN8pQr2sTv4wXy6zAbCdEfGhIjKlMnOpQrStUvWxYz1234567890=="})
     taints = detector.detect(ev)
@@ -433,6 +440,40 @@ def test_detect_empty_args_no_crash():
     ev = _ev(args={})
     taints = detector.detect(ev)
     assert isinstance(taints, list), "must return a list even for empty args"
+
+
+def test_detect_args_none_no_crash():
+    """Regression (INV6): detect() must not crash when event.args is None.
+
+    The dataclass default_factory only applies when args is OMITTED from
+    the constructor call.  When args=None is passed explicitly it bypasses
+    the factory and the field IS None — which means .get() and
+    _extract_strings(None) both crash if unguarded.
+
+    This IS the INV6 violation the reviewer found:
+        ToolCallEvent(..., args=None) → AttributeError on args.get()
+    """
+    from qadar.sources import SourceDetector, SourceDetectorConfig
+
+    config = SourceDetectorConfig(
+        sensitive_paths={"/secrets/key": Label.PAYMENT_KEY},
+        sensitive_tool_classes={"vault.get": Label.CREDENTIAL},
+    )
+    detector = SourceDetector(config=config, run_salt=_RUN_SALT)
+
+    # Explicit None bypasses the default_factory — this IS args=None
+    # Do NOT use _ev() here — its args or {} normalisation defeats the test.
+    ev = ToolCallEvent(
+        event_id="ev-001",
+        run_id="run-001",
+        parent_event_id=None,
+        ts=datetime.now(timezone.utc),
+        tool="filesystem.read",
+        args=None,  # explicit None, bypasses default_factory
+    )
+    taints = detector.detect(ev)
+    assert isinstance(taints, list), "must return a list even for args=None"
+    assert len(taints) == 0, "args=None should mint no taint, not crash"
 
 
 def test_detect_none_value_in_args_no_crash():

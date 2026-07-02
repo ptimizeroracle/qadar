@@ -42,7 +42,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["toolguard*", "integrations*"]
+include = ["toolguard*", "integrations*", "qadar*"]
 
 [project.scripts]
 toolguard = "toolguard.cli:main"

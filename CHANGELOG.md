@@ -5,6 +5,66 @@ All notable changes to ToolGuard are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [qadar-v0.1.0] — 2025-07-02
+
+### Added — Qadar Forensic Engine (Security Preview)
+
+Qadar is a deterministic, fail-closed forensic engine that reasons over
+an agent's tool-call trajectory.  "ToolGuard blocks; Qadar proves."  It
+surfaces where sensitive data could have leaked (dataflow, Pillar 1) AND
+where ordering contracts were violated (temporal, Pillar 2) — with
+cryptographic proof, on a tamper-evident ledger.
+
+- **TaintEngine** (Pillar 1) — event-level IFC taint tracking with a
+  Denning product lattice (confidentiality × integrity × compartments).
+  SourceDetector births taint via three deterministic layers: declared
+  resources, tool-class sensitivity, and detect-secrets value-pattern
+  scanning.  SinkClassifier detects egress operations.  DeclassPolicy
+  authorizes (label, sink) pairs via OPA/Rego.  ProvenanceGraph
+  (networkx MultiDiGraph) with two edge families — causal (sequencing)
+  and data-dep (taint propagation).  INV2 enforced: pure causality
+  never propagates taint.
+- **MonitorSet** (Pillar 2) — three hard-frozen past-time LTL ordering
+  contracts: C1 (auth-before-action), C2 (no-act-after-failure), C3
+  (log-before-destructive).  Bounded-state monitors, hand-rolled, with
+  witness traces per violation.
+- **QadarSession** — single deep module composing both pillars +
+  FindingLedger (hash-chained, append-only) + ProofEmitter (value-free
+  boundary crossing).  One method, `observe(event) → list[Finding]`.
+- **Two-tier findings** — CONFIRMED (🔴, commitment match at egress),
+  POSSIBLE (🟡, label-only at egress), CONTRACT_VIOLATION (🟣, ordering
+  breach with witness).
+- **Value-free proofs (INV8)** — ProofRecord carries only structural
+  event IDs, commitment HMAC digests, and ledger roots — never raw
+  argument values.  This is the ONLY record that crosses the trust
+  boundary.
+- **Honest content-partial ceiling** — Qadar observes only tool-call
+  argument values.  It is blind to memory-only transforms (the S4 MISS
+  is documented, not hidden).  Determinism is the guarantee (same
+  events + same salt → identical findings, INV4), not omniscience.
+- **7 BDD scenarios** (executable spec from §6 of QADAR-MVP-SPEC.md):
+  S1 naive exfil → CONFIRMED, S2 authorized egress → silent, S3
+  causal-no-dataflow → silent (INV2), S4 memory-transform → MISS
+  (ceiling), S5 multi-step chain → CONFIRMED+path (hero demo), S6
+  ordering violation → CONTRACT_VIOLATION (C1), S7 benign order →
+  silent.
+- **180 tests** across 9 dedicated Qadar test files: `test_qadar_domain`,
+  `test_qadar_graph`, `test_qadar_sources`, `test_qadar_sinks`,
+  `test_qadar_builder`, `test_qadar_proof`, `test_qadar_monitors`,
+  `test_qadar_session`, `test_qadar_bdd`.  Plus 2 invariant test files:
+  `test_taint_invariants` (INV1–8 property tests with hypothesis) and
+  `test_fuzz_findings` (fail-closed fuzzing).
+- **Bypass Bounty extended** — Qadar Forensic Bounty accepts leak-finding
+  and ordering-contract-violation submissions (8 categories: missed/spurious
+  CONFIRMED/POSSIBLE/CONTRACT_VIOLATION + INV4/INV8 violations).
+- **Demo** — `examples/qadar_exfil_demo.py` runs S5 + S6 + S1 offline,
+  deterministic, prints 🔴 CONFIRMED with full N-hop provenance path.
+
+### Changed
+
+- **deps expanded** — `[qadar]` extra: `networkx>=3.0`, `detect-secrets>=1.5.0`.
+  664 total tests (465 ToolGuard + 19 BDD/invariant/fuzz + 180 Qadar).
+
 ## [1.3.0] — 2024-07-01
 
 ### Security — Category Expansion (6 new bypass classes)

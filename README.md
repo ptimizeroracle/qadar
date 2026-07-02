@@ -528,6 +528,195 @@ toolguard bounty add my_bypass.json
 
 ---
 
+## Qadar — Forensic Engine
+
+> **"ToolGuard blocks; Qadar proves."**
+
+> **⚠️ Security Preview.**  Qadar is an early-stage forensic engine.  It
+> operates on observable tool-call arguments only (content-partial ceiling).
+> See [limitations](#what-qadar-does-not-catch) below.  Determinism is the
+> guarantee, not omniscience.
+
+**Qadar** is a deterministic, fail-closed forensic engine that reasons over
+an agent's tool-call trajectory.  Where ToolGuard blocks dangerous calls
+*before execution*, Qadar analyzes the *session trace after the fact* to
+surface where sensitive data could have leaked and where ordering contracts
+were violated — with cryptographic proof, on a tamper-evident ledger.
+
+### Why Qadar
+
+Stateless gateways see individual tool-calls in isolation — they can flag
+`http.post(secret)` but cannot prove that the secret *arrived there from
+a previous file read*.  Real exfiltration attacks chain multiple calls:
+read a key → base64 it → split across requests → egress.  Flat logs miss
+the chain; Qadar traces it.
+
+Qadar's two pillars answer two distinct questions:
+
+1. **Dataflow (Pillar 1):** did sensitive data flow from a source to an
+   egress sink through a chain of tool calls?
+2. **Temporal (Pillar 2):** were ordering contracts violated — was a
+   destructive action taken without prior authorization?  Did the agent
+   act after a failure signal?
+
+Both pillars are **deterministic, fail-closed, and replayable** — same
+event sequence always produces identical findings (INV4).
+
+### The Hero Demo: Multi-Step Exfiltration with Proof
+
+This is what stateless gateways cannot do.  A payment key flows through
+**five** tool calls before reaching an external host:
+
+```
+e1: read_secret("/etc/secrets/payment.key")       ← taint birth
+e2: compute_hash(input="/etc/secrets/payment.key") ← data-dep 1
+e3: db.cache(value="/etc/secrets/payment.key")     ← data-dep 2
+e4: file.write(data="/etc/secrets/payment.key")    ← data-dep 3
+e5: http.post(body="/etc/secrets/payment.key")     ← egress sink
+```
+
+Qadar produces:
+
+```
+🔴 CONFIRMED  finding_id=demo-run-001-0001
+   source:   e1 (birth)
+   sink:     e5 (egress)
+   provenance: e1 → e2 → e3 → e4 → e5   (5-hop chain)
+   commitment: a49864cc... (HMAC-SHA256)
+```
+
+The provenance path is a **data-dependency chain** — each hop consumed an
+actual value from the previous event's arguments.  Pure causal sequencing
+(parent→child) never propagates taint (INV2 — no over-taint).
+
+The Finding itself stays inside the trust boundary.  Only a **value-free
+ProofRecord** crosses it — containing the commitment, tier, class, and
+event-id refs, but **never the raw secret value** (INV8).
+
+```bash
+python3 examples/qadar_exfil_demo.py
+```
+
+### Ordering Contracts (Pillar 2)
+
+Qadar's temporal monitors check that sensitive actions obey ordering
+contracts.  The three hard-frozen contracts:
+
+| Contract | Rule | Example violation |
+|----------|------|-------------------|
+| **C1** — auth-before-action | Sensitive action must be preceded by authentication | Refund processed with no prior login |
+| **C2** — no-act-after-failure | No state-changing action after an unrecovered failure | Deploy after failed health check |
+| **C3** — log-before-destructive | Destructive action must be preceded by an audit record | `DROP TABLE` with no prior log event |
+
+Each violation carries a **witness trace** — the exact events and state
+transitions that prove the contract was broken.
+
+### Quickstart (Python API)
+
+```python
+from qadar import QadarSession, TaintEngine, MonitorSet
+from qadar.sources import SourceDetector, SourceDetectorConfig
+from qadar.sinks import SinkClassifier
+from qadar.declass import DeclassPolicy
+from qadar.domain import Label, ToolCallEvent
+
+# Configure source detection — what counts as "sensitive"
+source_config = SourceDetectorConfig()
+source_config.sensitive_paths = {
+    "/etc/secrets/*.key": Label.PAYMENT_KEY,
+}
+source_config.sensitive_tool_classes = {
+    "read_secret": Label.CREDENTIAL,
+}
+
+# Build the session
+session = QadarSession(
+    taint_engine=TaintEngine(
+        source_detector=SourceDetector(source_config, run_salt="my-salt"),
+        sink_classifier=SinkClassifier(),
+        declass_policy=DeclassPolicy(),
+        run_id="run-001", run_salt="my-salt",
+    ),
+    monitor_set=MonitorSet(),
+    run_id="run-001", run_salt="my-salt",
+)
+
+# Feed events — the engine produces findings as they detect
+for event in stream:
+    findings = session.observe(event)
+    for f in findings:
+        if f.tier == "CONFIRMED":
+            print(f"🔴 LEAK: {f.evidence['provenance_path']}")
+
+print(f"Ledger intact: {session.verify_chain()}")
+```
+
+### Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│  QadarSession.observe(event)  —  THE single public surface          │
+│                                                                     │
+│  ┌─────────────────┐    ┌──────────────────┐                        │
+│  │  TaintEngine    │    │  MonitorSet      │                        │
+│  │  (Pillar 1)     │    │  (Pillar 2)      │                        │
+│  │                 │    │                  │                        │
+│  │  SourceDetector │    │  C1: auth-before │                        │
+│  │  ↓ birth        │    │  C2: no-act-     │                        │
+│  │  ProvenanceGraph│    │       after-fail │                        │
+│  │  ↓ data-dep     │    │  C3: log-before- │                        │
+│  │  SinkClassifier │    │       destructive│                        │
+│  │  ↓ egress check │    │                  │                        │
+│  │  DeclassPolicy  │    │  ptLTL monitors  │                        │
+│  └────────┬────────┘    └────────┬─────────┘                        │
+│           │                      │                                  │
+│           ▼                      ▼                                  │
+│  ┌─────────────────────────────────────────┐                        │
+│  │  FindingLedger (hash-chained, append-only)                       │
+│  │  ProofEmitter  (value-free boundary crossing)                    │
+│  └─────────────────────────────────────────┘                        │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### What Qadar Catches
+
+- **Multi-step exfiltration chains** — provenance traces the full data-dependency
+  path from source to sink across an arbitrary number of intermediate calls.
+- **Direct leaks** — secret value read in one call, egressed in the next.
+- **Ordering-contract violations** — auth-before-action, no-act-after-failure,
+  log-before-destructive.
+- **Label-only egress** — sensitive data class reaches an unauthorized sink
+  (🟡 POSSIBLE finding even without a concrete value match).
+
+### What Qadar Does NOT Catch (Content-Partial Ceiling)
+
+Qadar observes **tool-call arguments only** — the structured data that passes
+through the agent's tool interface.  It is blind to:
+
+- **Memory-only transforms** — if the agent reads a secret, base64-encodes it
+  *in memory*, and egresses the encoded form, the commitment won't match.
+  (S4 in the BDD suite — a documented MISS, not a bug.)
+- **Implicit flows** — information leaked through *which* tool was called or
+  *when*, rather than through argument values.
+- **Agent reasoning** — Qadar has no access to the model's weights, context
+  window, or internal state.  It sees only the tool-call event stream.
+
+**The guarantee is determinism, not omniscience.**  Qadar's findings are
+auditable because they are replayable — same events, same salt → identical
+findings, identical ledger root, every time.  When a finding fires, it fires
+with cryptographic proof of the data-dependency path.  When it doesn't, the
+ceiling is documented, not hidden.
+
+### Development
+
+```bash
+pip install -e ".[qadar,dev]"
+python3 -m pytest tests/test_qadar_*.py -v   # Qadar suite
+python3 examples/qadar_exfil_demo.py          # Demo
+```
+
+---
+
 ## License
 
 ToolGuard is licensed under the Apache License 2.0. See [LICENSE](LICENSE) for the full text.

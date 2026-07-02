@@ -179,23 +179,19 @@ def test_inv1_multi_hop_confirmed():
     assert f.tier == Tier.CONFIRMED
     path = f.evidence.get("provenance_path")
     assert path is not None
-    # The provenance path is a data-dep path from source to sink.
-    # The shortest path may skip intermediate hops (ev-a -> ev-c directly)
-    # because propagation creates edges from the commitment's birth origin.
-    # Both [ev-a, ev-c] and [ev-a, ev-b, ev-c] are valid — the key invariant
-    # is that a data-dep path EXISTS, and the finding is CONFIRMED.
-    assert path[0] == "ev-a" and path[-1] == "ev-c", (
-        f"expected path from ev-a to ev-c, got {path}"
+    # The provenance path is a data-dep chain from source to sink.
+    # With chain-tracking, propagation creates ev-a→ev-b→ev-c
+    # (each hop draws from the LAST event that saw the commitment).
+    assert path == ["ev-a", "ev-b", "ev-c"], (
+        f"expected full 3-hop chain path, got {path}"
     )
-    # Verify that data-dep edges exist for the multi-hop chain
+    # Verify that each data-dep edge exists in the chain
     assert engine.graph.has_datadep_edge("ev-a", "ev-b"), (
         "expected data-dep edge ev-a -> ev-b"
     )
-    # Either ev-b->ev-c or ev-a->ev-c must exist for path to work
-    assert (
-        engine.graph.has_datadep_edge("ev-b", "ev-c")
-        or engine.graph.has_datadep_edge("ev-a", "ev-c")
-    ), "expected a data-dep edge to ev-c"
+    assert engine.graph.has_datadep_edge("ev-b", "ev-c"), (
+        "expected data-dep edge ev-b -> ev-c"
+    )
 
 
 # ===========================================================================

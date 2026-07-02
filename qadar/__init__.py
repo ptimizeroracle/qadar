@@ -5,6 +5,7 @@
 Re-exports the domain vocabulary from §1 of the Qadar MVP spec.
 """
 
+from qadar.eventsource import EventSource
 from qadar.builder import FindingBuilder
 from qadar.declass import DeclassPolicy
 from qadar.domain import (
@@ -35,6 +36,7 @@ __all__ = [
     "AuthBeforeActionMonitor",
     "ContractMonitor",
     "DeclassPolicy",
+    "EventSource",
     "Finding",
     "FindingBuilder",
     "FindingLedger",

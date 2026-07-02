@@ -152,6 +152,14 @@ class TaintEngine:
         # match a value in the current event's args?
         self._commitment_births: dict[str, set[str]] = {}
 
+        # Chain tracking: commitment -> most recent event_id that consumed it.
+        # When a new event matches a commitment, the data-dep edge is drawn
+        # from the LAST event that saw the value (not the birth origin).
+        # This creates a proper n-hop chain (ev-1→ev-2→ev-3→ev-4) instead
+        # of a star topology (ev-1→ev-2, ev-1→ev-3, ev-1→ev-4) and is
+        # required for S5's full N-hop provenance paths.
+        self._commitment_last_seen: dict[str, str] = {}
+
         # Sequential finding counter (deterministic finding_id generation)
         self._finding_seq: int = 0
 
@@ -207,6 +215,8 @@ class TaintEngine:
 
         Each taint is added to the live-taint list for this node, and
         commitments are indexed for fast propagation matching.
+        The chain tracking dict is seeded so the first consumer draws
+        its edge from the birth event.
         """
         if not taints:
             return
@@ -218,6 +228,8 @@ class TaintEngine:
                 self._commitment_births.setdefault(t.commitment, set()).add(
                     event_id
                 )
+                # Seed the chain: birth event is the first "last seen" node
+                self._commitment_last_seen.setdefault(t.commitment, event_id)
 
     # ------------------------------------------------------------------
     # Propagation (INV2: data-dependency ONLY)
@@ -227,10 +239,10 @@ class TaintEngine:
         """Check if *event* consumes values matching any live commitment.
 
         For each leaf string value in event.args, compute its commitment
-        and check if it matches any live commitment in the graph (from a
-        different node).  If so:
-          - Add a data-dep edge from every origin node of that commitment
-            to this event.
+        and check if it matches any live commitment in the graph.  If so:
+          - Add a data-dep edge from the LAST event that saw this commitment
+            (chain tracking) to this event.
+          - Update the chain so the next hop draws from this event.
           - The corresponding taint(s) become live at this event.
 
         Pure causality (parent_event_id) does NOT trigger propagation here —
@@ -240,6 +252,11 @@ class TaintEngine:
         This is the INV2 enforcement point: a downstream event MUST contain
         an actual VALUE present in args from the tainted origin for taint
         to propagate.
+
+        The chain tracking (via _commitment_last_seen) ensures multi-hop
+        provenance paths trace through every intermediate event rather
+        than jumping directly from birth origin to final sink.  This is
+        required for S5's full N-hop provenance path.
         """
         if event.args is None or not self._commitment_births:
             return
@@ -254,7 +271,6 @@ class TaintEngine:
 
         # For each unique commitment that lives in the graph, check if any
         # string value in this event's args produces the same commitment.
-        # Collect taints to propagate (dedup by commitment).
         seen_commitments: set[str] = set()
         taints_to_propagate: list[Taint] = []
 
@@ -264,10 +280,12 @@ class TaintEngine:
             c = _make_commitment(self._run_salt, val)
             if c in self._commitment_births and c not in seen_commitments:
                 seen_commitments.add(c)
-                # Add data-dep edges from every origin
-                for origin_id in self._commitment_births[c]:
-                    if origin_id != eid:
-                        self._graph.add_datadep_edge(origin_id, eid)
+                # Chain: draw edge from the LAST event that saw this commitment
+                last_eid = self._commitment_last_seen.get(c)
+                if last_eid is not None and last_eid != eid:
+                    self._graph.add_datadep_edge(last_eid, eid)
+                # Update the chain — this event is now the last-to-see
+                self._commitment_last_seen[c] = eid
                 # Find the original taint(s) for this commitment
                 for origin_id in self._commitment_births[c]:
                     for t in self._live_taints.get(origin_id, []):

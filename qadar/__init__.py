@@ -5,6 +5,7 @@
 Re-exports the domain vocabulary from §1 of the Qadar MVP spec.
 """
 
+from qadar.builder import FindingBuilder
 from qadar.declass import DeclassPolicy
 from qadar.domain import (
     Finding,
@@ -25,6 +26,7 @@ from qadar.monitor import (
     NoActAfterFailureMonitor,
     Violation,
 )
+from qadar.proof import ProofEmitter
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import SourceDetector, SourceDetectorConfig
 
@@ -33,10 +35,12 @@ __all__ = [
     "ContractMonitor",
     "DeclassPolicy",
     "Finding",
+    "FindingBuilder",
     "Label",
     "LogBeforeDestructiveMonitor",
     "MonitorSet",
     "NoActAfterFailureMonitor",
+    "ProofEmitter",
     "ProofRecord",
     "ProvenanceGraph",
     "SinkClassifier",

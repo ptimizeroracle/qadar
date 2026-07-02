@@ -5,6 +5,7 @@
 Re-exports the domain vocabulary from §1 of the Qadar MVP spec.
 """
 
+from qadar.declass import DeclassPolicy
 from qadar.domain import (
     Finding,
     Label,
@@ -15,13 +16,17 @@ from qadar.domain import (
     ToolCallEvent,
 )
 from qadar.graph import ProvenanceGraph
+from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import SourceDetector, SourceDetectorConfig
 
 __all__ = [
+    "DeclassPolicy",
     "Finding",
     "Label",
     "ProofRecord",
     "ProvenanceGraph",
+    "SinkClassifier",
+    "SinkClassifierConfig",
     "SinkInfo",
     "SourceDetector",
     "SourceDetectorConfig",

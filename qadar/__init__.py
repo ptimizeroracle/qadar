@@ -30,7 +30,7 @@ from qadar.monitor import (
 from qadar.proof import ProofEmitter
 from qadar.session import FindingLedger, QadarSession
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
-from qadar.sources import SourceDetector, SourceDetectorConfig
+from qadar.sources import SourceDetector, SourceDetectorConfig, SourceDetectorError
 
 __all__ = [
     "AuthBeforeActionMonitor",
@@ -53,6 +53,7 @@ __all__ = [
     "SinkInfo",
     "SourceDetector",
     "SourceDetectorConfig",
+    "SourceDetectorError",
     "Taint",
     "TaintEngine",
     "Tier",

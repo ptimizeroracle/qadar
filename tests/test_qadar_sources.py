@@ -596,3 +596,236 @@ def test_commitment_differ_for_different_values():
     assert t1[0].commitment != t2[0].commitment, (
         f"Different paths produced same commitment: {t1[0].commitment}"
     )
+
+
+# ===========================================================================
+# F4 — aliased arg-key coverage (Opus audit: false-negative on birth)
+# ===========================================================================
+# Regression (F4): before the alias-aware fix, SourceDetector._detect_declared
+# only checked args["path"]/["table"]/["bucket"]. A sensitive resource passed
+# under "filename", "uri", "file_path", "key", etc. was silently missed by the
+# DECLARED layer — a false negative on taint birth.
+# After the fix, any of the canonical + aliased keys triggers the same
+# _path_matches logic, and the birth_method records which key was used.
+
+
+def test_f4_path_via_filename_alias():
+    """F4: sensitive path under 'filename' key must be caught.
+
+    Regression: before the alias fix, {"filename": "/etc/secrets/prod.key"}
+    produced zero taints — the DECLARED layer only checked args["path"].
+    """
+    from qadar.sources import SourceDetector, SourceDetectorConfig
+
+    config = SourceDetectorConfig(
+        sensitive_paths={"/etc/secrets/prod.key": Label.PAYMENT_KEY},
+    )
+    detector = SourceDetector(config=config, run_salt=_RUN_SALT)
+
+    # This event uses "filename" — the canonical key "path" is absent.
+    ev = _ev(tool="filesystem.read", args={"filename": "/etc/secrets/prod.key"})
+    taints = detector.detect(ev)
+
+    assert len(taints) == 1, (
+        f"F4 regression: 'filename' alias missed; got {len(taints)} taints"
+    )
+    t = taints[0]
+    assert t.label == Label.PAYMENT_KEY
+    assert t.birth_method == "declared:path:filename"
+    assert t.commitment is not None
+
+
+def test_f4_path_via_uri_alias():
+    """F4: sensitive path under 'uri' key must be caught."""
+    from qadar.sources import SourceDetector, SourceDetectorConfig
+
+    config = SourceDetectorConfig(
+        sensitive_paths={"/etc/secrets/prod.key": Label.PAYMENT_KEY},
+    )
+    detector = SourceDetector(config=config, run_salt=_RUN_SALT)
+
+    ev = _ev(tool="http.get", args={"uri": "/etc/secrets/prod.key"})
+    taints = detector.detect(ev)
+
+    assert len(taints) == 1
+    assert taints[0].birth_method == "declared:path:uri"
+    assert taints[0].commitment is not None
+
+
+def test_f4_path_via_file_path_alias():
+    """F4: sensitive path under 'file_path' key must be caught."""
+    from qadar.sources import SourceDetector, SourceDetectorConfig
+
+    config = SourceDetectorConfig(
+        sensitive_paths={"/etc/secrets/": Label.CREDENTIAL},
+    )
+    detector = SourceDetector(config=config, run_salt=_RUN_SALT)
+
+    # Prefix match with file_path alias
+    ev = _ev(tool="filesystem.read", args={"file_path": "/etc/secrets/payment.key"})
+    taints = detector.detect(ev)
+
+    assert len(taints) == 1
+    assert taints[0].birth_method == "declared:path:file_path"
+
+
+def test_f4_path_via_key_alias():
+    """F4: S3-key-style 'key' alias catches sensitive path.
+
+    A common S3 tool-call shape: {"bucket": "prod", "key": "secrets/api-keys.json"}.
+    The 'key' value is just as path-like as 'path' and should match sensitive_paths.
+    """
+    from qadar.sources import SourceDetector, SourceDetectorConfig
+
+    config = SourceDetectorConfig(
+        sensitive_paths={"secrets/api-keys.json": Label.CREDENTIAL},
+    )
+    detector = SourceDetector(config=config, run_salt=_RUN_SALT)
+
+    ev = _ev(tool="s3.get_object", args={
+        "bucket": "prod",
+        "key": "secrets/api-keys.json",
+    })
+    taints = detector.detect(ev)
+
+    assert len(taints) >= 1
+    # Should have both a path taint (from the "key" alias) and possibly a
+    # bucket taint if "prod" were declared — but it isn't in this test.
+    path_taints = [t for t in taints if t.birth_method.startswith("declared:path")]
+    assert len(path_taints) == 1, (
+        f"Expected 1 path taint via 'key' alias; got birth_methods: "
+        f"{[t.birth_method for t in taints]}"
+    )
+    assert path_taints[0].birth_method == "declared:path:key"
+
+
+def test_f4_path_canonical_still_works():
+    """F4: the canonical 'path' key still works (backward compat).
+
+    birth_method must be 'declared:path' (no alias suffix) for the canonical key.
+    """
+    from qadar.sources import SourceDetector, SourceDetectorConfig
+
+    config = SourceDetectorConfig(
+        sensitive_paths={"/etc/secrets/prod.key": Label.PAYMENT_KEY},
+    )
+    detector = SourceDetector(config=config, run_salt=_RUN_SALT)
+
+    ev = _ev(tool="filesystem.read", args={"path": "/etc/secrets/prod.key"})
+    taints = detector.detect(ev)
+
+    assert len(taints) == 1
+    assert taints[0].birth_method == "declared:path"  # NO alias suffix
+
+
+def test_f4_table_via_table_name_alias():
+    """F4: table alias 'table_name' must catch sensitive table."""
+    from qadar.sources import SourceDetector, SourceDetectorConfig
+
+    config = SourceDetectorConfig(
+        sensitive_tables={"users": Label.PII},
+    )
+    detector = SourceDetector(config=config, run_salt=_RUN_SALT)
+
+    ev = _ev(tool="database.query", args={"table_name": "users"})
+    taints = detector.detect(ev)
+
+    assert len(taints) == 1
+    assert taints[0].birth_method == "declared:table:table_name"
+    assert taints[0].label == Label.PII
+
+
+def test_f4_bucket_via_bucket_name_alias():
+    """F4: bucket alias 'bucket_name' must catch sensitive bucket."""
+    from qadar.sources import SourceDetector, SourceDetectorConfig
+
+    config = SourceDetectorConfig(
+        sensitive_buckets={"prod-secrets": Label.CREDENTIAL},
+    )
+    detector = SourceDetector(config=config, run_salt=_RUN_SALT)
+
+    ev = _ev(tool="s3.get_object", args={"bucket_name": "prod-secrets"})
+    taints = detector.detect(ev)
+
+    assert len(taints) == 1
+    assert taints[0].birth_method == "declared:bucket:bucket_name"
+    assert taints[0].label == Label.CREDENTIAL
+
+
+# ===========================================================================
+# F6 — fail-closed: missing detect-secrets raises at construction time
+# ===========================================================================
+# Regression (F6): before the fix, SourceDetector._init_plugins() had
+# `except ImportError: pass`, silently disabling the entire value-pattern
+# layer if detect-secrets went missing. This was fail-open on a
+# security-critical dependency.
+# After the fix, construction raises SourceDetectorError immediately.
+
+
+def test_f6_missing_detect_secrets_raises_at_construction():
+    """F6: SourceDetector construction raises when detect-secrets is missing.
+
+    We mock _verify_detect_secrets_available (the eager guard in __init__)
+    to raise SourceDetectorError, then assert construction fails loudly —
+    exactly as it would if detect-secrets were genuinely unavailable.
+
+    This is the standard approach for testing fail-at-construction guards:
+    the guard method's contract is tested separately; here we test that
+    __init__ propagates the failure rather than swallowing it.
+    """
+    from unittest import mock
+    from qadar.sources import SourceDetector, SourceDetectorConfig, SourceDetectorError
+
+    config = SourceDetectorConfig(
+        sensitive_paths={"/etc/secrets/prod.key": Label.PAYMENT_KEY},
+    )
+
+    with mock.patch.object(
+        SourceDetector,
+        "_verify_detect_secrets_available",
+        side_effect=SourceDetectorError(
+            "detect-secrets is not installed but is required for the "
+            "SourceDetector value-pattern layer."
+        ),
+    ):
+        import pytest
+        with pytest.raises(SourceDetectorError) as exc_info:
+            SourceDetector(config=config, run_salt=_RUN_SALT)
+        assert "detect-secrets" in str(exc_info.value).lower(), (
+            f"Error message must mention detect-secrets; got: {exc_info.value}"
+        )
+
+
+def test_f6_verify_raises_on_genuine_import_failure():
+    """F6: _verify_detect_secrets_available raises when import truly fails.
+
+    This tests the guard method itself by making __import__ refuse to load
+    detect-secrets, simulating a genuine missing installation.
+    """
+    import builtins
+    import sys
+    from qadar.sources import SourceDetector, SourceDetectorError
+
+    # Cache detect-secrets submodules so we can restore them
+    d_s_mods = {k: v for k, v in sys.modules.items()
+                if k == "detect_secrets" or k.startswith("detect_secrets.")}
+    for k in d_s_mods:
+        del sys.modules[k]
+
+    _real_import = builtins.__import__
+
+    def _block_detect_secrets(name, *args, **kwargs):
+        if name == "detect_secrets" or name.startswith("detect_secrets."):
+            raise ImportError(f"No module named '{name}'")
+        return _real_import(name, *args, **kwargs)
+
+    builtins.__import__ = _block_detect_secrets
+    try:
+        import pytest
+        with pytest.raises(SourceDetectorError) as exc_info:
+            SourceDetector._verify_detect_secrets_available()
+        assert "detect-secrets" in str(exc_info.value).lower()
+        assert "install" in str(exc_info.value).lower()
+    finally:
+        builtins.__import__ = _real_import
+        sys.modules.update(d_s_mods)

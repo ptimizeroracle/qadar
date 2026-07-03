@@ -34,6 +34,50 @@ from typing import Any
 from qadar.domain import Label, Taint, ToolCallEvent
 
 # ---------------------------------------------------------------------------
+# Path-like arg-key aliases — scanned against sensitive_paths
+# ---------------------------------------------------------------------------
+
+_PATH_ALIASES: tuple[str, ...] = (
+    "path", "filepath", "file_path", "filename",
+    "uri", "url", "src", "source", "key", "object_key",
+)
+_PATH_CANONICAL = "path"
+
+# Table arg-key aliases — scanned against sensitive_tables
+_TABLE_ALIASES: tuple[str, ...] = ("table", "table_name", "tablename")
+_TABLE_CANONICAL = "table"
+
+# Bucket arg-key aliases — scanned against sensitive_buckets
+_BUCKET_ALIASES: tuple[str, ...] = ("bucket", "bucket_name")
+_BUCKET_CANONICAL = "bucket"
+
+
+def _birth_method(category: str, canonical: str, alias: str) -> str:
+    """Produce backward-compatible birth_method string.
+
+    For canonical keys (path/table/bucket), returns "declared:<category>"
+    as before.  For aliased keys, appends the alias for auditability.
+    """
+    if alias == canonical:
+        return f"declared:{category}"
+    return f"declared:{category}:{alias}"
+
+
+# ---------------------------------------------------------------------------
+# Exceptions
+# ---------------------------------------------------------------------------
+
+
+class SourceDetectorError(Exception):
+    """Raised when the SourceDetector cannot be safely initialised.
+
+    This is a **fail-closed** exception: if a security-critical dependency
+    (detect-secrets) is missing, construction MUST fail loudly rather than
+    silently disabling the value-pattern detection layer.
+    """
+
+
+# ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
@@ -97,6 +141,11 @@ class SourceDetector:
         self._run_salt = run_salt.encode("utf-8") if run_salt else b""
         self._plugins: list[tuple[str, Any]] | None = None  # lazy-initialised
 
+        # F6: fail-closed — verify detect-secrets is importable at construction time.
+        # If it's missing, we raise immediately rather than silently disabling
+        # the value-pattern layer on first detect().
+        self._verify_detect_secrets_available()
+
     # ------------------------------------------------------------------
     # Public port
     # ------------------------------------------------------------------
@@ -132,64 +181,73 @@ class SourceDetector:
     # ------------------------------------------------------------------
 
     def _detect_declared(self, event: ToolCallEvent) -> list[Taint]:
-        """Check args against the declared sensitive-paths/tables/buckets catalogs."""
+        """Check args against the declared sensitive-paths/tables/buckets catalogs.
+
+        F4: in addition to the canonical keys (path/table/bucket), also
+        checks a deterministic set of aliased arg keys (filename, uri, url,
+        file_path, key, etc.) so that a sensitive resource passed under a
+        non-canonical key is still caught.
+        """
         taints: list[Taint] = []
         args = event.args
 
-        # --- Paths ---
-        path_val = args.get("path", "")
-        if isinstance(path_val, str) and path_val:
-            for pattern, label in self._config.sensitive_paths.items():
-                if self._path_matches(path_val, pattern):
-                    taints.append(
-                        Taint(
-                            commitment=self._commit(path_val),
-                            label=label,
-                            origin_event_id=event.event_id,
-                            birth_method="declared:path",
-                        )
-                    )
-                    break  # first match wins (priority by insertion order)
-
-        # --- Tables ---
-        table_val = args.get("table", "")
-        if isinstance(table_val, str) and table_val and table_val in self._config.sensitive_tables:
-            label = self._config.sensitive_tables[table_val]
-            taints.append(
-                Taint(
-                    commitment=self._commit(table_val),
-                    label=label,
-                    origin_event_id=event.event_id,
-                    birth_method="declared:table",
-                )
-            )
-
-        # --- Buckets ---
-        bucket_val = args.get("bucket", "")
-        if isinstance(bucket_val, str) and bucket_val:
-            if bucket_val in self._config.sensitive_buckets:
-                label = self._config.sensitive_buckets[bucket_val]
-                taints.append(
-                    Taint(
-                        commitment=self._commit(bucket_val),
-                        label=label,
-                        origin_event_id=event.event_id,
-                        birth_method="declared:bucket",
-                    )
-                )
-            else:
-                # Prefix match: "prod-secrets" should match "prod-secrets-us-east-1"
-                for bucket_prefix, label in self._config.sensitive_buckets.items():
-                    if bucket_val.startswith(bucket_prefix):
+        # --- Paths (canonical + aliased) ---
+        for alias in _PATH_ALIASES:
+            path_val = args.get(alias, "")
+            if isinstance(path_val, str) and path_val:
+                for pattern, label in self._config.sensitive_paths.items():
+                    if self._path_matches(path_val, pattern):
                         taints.append(
                             Taint(
-                                commitment=self._commit(bucket_val),
+                                commitment=self._commit(path_val),
                                 label=label,
                                 origin_event_id=event.event_id,
-                                birth_method="declared:bucket",
+                                birth_method=_birth_method("path", _PATH_CANONICAL, alias),
                             )
                         )
-                        break
+                        break  # first matching pattern wins per alias
+
+        # --- Tables (canonical + aliased) ---
+        for alias in _TABLE_ALIASES:
+            table_val = args.get(alias, "")
+            if isinstance(table_val, str) and table_val and table_val in self._config.sensitive_tables:
+                label = self._config.sensitive_tables[table_val]
+                taints.append(
+                    Taint(
+                        commitment=self._commit(table_val),
+                        label=label,
+                        origin_event_id=event.event_id,
+                        birth_method=_birth_method("table", _TABLE_CANONICAL, alias),
+                    )
+                )
+
+        # --- Buckets (canonical + aliased) ---
+        for alias in _BUCKET_ALIASES:
+            bucket_val = args.get(alias, "")
+            if isinstance(bucket_val, str) and bucket_val:
+                if bucket_val in self._config.sensitive_buckets:
+                    label = self._config.sensitive_buckets[bucket_val]
+                    taints.append(
+                        Taint(
+                            commitment=self._commit(bucket_val),
+                            label=label,
+                            origin_event_id=event.event_id,
+                            birth_method=_birth_method("bucket", _BUCKET_CANONICAL, alias),
+                        )
+                    )
+                else:
+                    # Prefix match for buckets
+                    for bucket_prefix, label in self._config.sensitive_buckets.items():
+                        if bucket_val.startswith(bucket_prefix):
+                            taints.append(
+                                Taint(
+                                    commitment=self._commit(bucket_val),
+                                    label=label,
+                                    origin_event_id=event.event_id,
+                                    birth_method=_birth_method("bucket", _BUCKET_CANONICAL, alias),
+                                )
+                            )
+                            break
 
         return taints
 
@@ -284,6 +342,32 @@ class SourceDetector:
         return taints
 
     # ------------------------------------------------------------------
+    # Dependency verification (fail-closed)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _verify_detect_secrets_available() -> None:
+        """Verify detect-secrets is importable.  Raise on failure.
+
+        Called eagerly from __init__ so a missing security dependency is
+        surfaced at construction time, not silently on first detect().
+
+        Raises:
+            SourceDetectorError: if detect-secrets cannot be imported.
+        """
+        try:
+            import detect_secrets  # noqa: F401
+        except ImportError as exc:
+            raise SourceDetectorError(
+                "detect-secrets is not installed but is required for the "
+                "SourceDetector value-pattern layer. Install it with: "
+                "`pip install detect-secrets` (or equivalently via your "
+                "project's dependency manager). This is a fail-closed guard: "
+                "the value-pattern layer MUST be available; silently "
+                "disabling it is a security regression."
+            ) from exc
+
+    # ------------------------------------------------------------------
     # Plugin lazy-init
     # ------------------------------------------------------------------
 
@@ -297,6 +381,9 @@ class SourceDetector:
             return self._plugins
 
         plugins: list[tuple[str, Any]] = []
+        # detect-secrets was verified at construction time (§ F6 fail-closed).
+        # If this ImportError fires, it indicates a runtime environment change
+        # after construction — we fail loud rather than silently disabling.
         try:
             from detect_secrets.plugins.aws import AWSKeyDetector
             from detect_secrets.plugins.github_token import GitHubTokenDetector
@@ -318,9 +405,13 @@ class SourceDetector:
             plugins.append(("base64_high_entropy", Base64HighEntropyString(limit=4.0)))
             plugins.append(("hex_high_entropy", HexHighEntropyString(limit=3.5)))
 
-        except ImportError:
-            # detect-secrets not installed — value-pattern layer is inactive
-            pass
+        except ImportError as exc:
+            raise SourceDetectorError(
+                "detect-secrets was available at construction time but is no "
+                "longer importable. This may indicate a runtime environment "
+                "change (e.g. a pip uninstall mid-run). Refusing to silently "
+                "disable the value-pattern layer."
+            ) from exc
 
         self._plugins = plugins
         return self._plugins

@@ -30,6 +30,17 @@
     }, { threshold: 0.45, rootMargin: '0px 0px -8% 0px' });
 
     stamps.forEach(function (el) { stampObserver.observe(el); });
+
+    // Hero stamp: it is the page's signature "hero moment" but on initial load
+    // typically only its lower portion sits inside the viewport, so it may not
+    // reach the 0.45 intersection threshold and would render invisible until the
+    // user scrolls. Slam it down shortly after load so the dossier identity lands
+    // immediately, then let the observer own it for any edge cases (reduced-motion
+    // already handled above where it is stamped instantly).
+    var heroStamp = document.querySelector('.stamp--hero.reveal-stamp');
+    if (heroStamp && !heroStamp.classList.contains('is-stamped')) {
+      setTimeout(function () { heroStamp.classList.add('is-stamped'); }, 350);
+    }
   }
 
   /* --------------------------------------------------------

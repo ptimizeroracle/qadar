@@ -63,6 +63,13 @@ html {
   scroll-behavior: smooth;
   scroll-padding-top: 130px;
   -webkit-text-size-adjust: 100%;
+  overflow-x: hidden;   /* horizontal containment on the root — keeps body a normal,
+                           unconstrained block so the viewport (documentElement) remains
+                           the vertical scroll container. Putting overflow-x:hidden on
+                           <body> instead computes body's overflow-y to 'auto' (CSS
+                           Overflow spec §3.4), turning body itself into a scroll
+                           container; since body grows to full content height it has no
+                           internal overflow and the viewport scroll silently breaks. */
 }
 
 body {
@@ -74,7 +81,6 @@ body {
   background: var(--paper);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
   position: relative;
 }
 

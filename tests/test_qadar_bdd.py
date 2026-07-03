@@ -462,9 +462,9 @@ def test_s7_benign_order_silent():
     """S7: auth → refund → no violation (benign ordering)."""
     session = _session()
 
-    # First: authenticate
+    # First: authenticate (scoped to the same order as the refund)
     session.observe(
-        _make_ev("s1", "auth.login", {"user": "ops-bot", "token": "session-abc"})
+        _make_ev("s1", "auth.login", {"user": "ops-bot", "token": "session-abc", "order_id": "ORD-9999"})
     )
     # Then: refund (sensitive action, but auth preceded it)
     findings = session.observe(

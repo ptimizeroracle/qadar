@@ -32,6 +32,42 @@ from typing import Any
 from qadar.domain import Finding, Tier, ToolCallEvent
 
 # ---------------------------------------------------------------------------
+# Entity-key extraction — maps event → state dict key with entity isolation
+# ---------------------------------------------------------------------------
+
+# Priority-ordered arg keys that identify a resource/entity within a run.
+# When present and string-typed, the monitor state key becomes
+#   "{run_id}:{entity_key}={entity_value}"
+# so that auth/state for resource A does NOT authorise resource B inside
+# the same run.  Falls back to plain run_id when no entity arg is found.
+_ENTITY_ARG_KEYS: tuple[str, ...] = (
+    "resource_id",
+    "order_id",
+    "account_id",
+    "user_id",
+)
+
+
+def _entity_key(event: ToolCallEvent) -> str:
+    """Extract the state-key from *event* with entity isolation.
+
+    Checks ``event.args`` for the first matching entity arg key
+    (``resource_id``, ``order_id``, ``account_id``, ``user_id`` — in
+    that priority order).  When found and the value is a string, returns
+    ``"{run_id}:{key}={value}"``.  Otherwise returns ``event.run_id``.
+
+    This is the Pillar 2 mandate (§4): *bind every property to entity keys —
+    else one auth authorises every refund in the session.*
+    """
+    args = event.args
+    if args:
+        for key in _ENTITY_ARG_KEYS:
+            val = args.get(key)
+            if isinstance(val, str):
+                return f"{event.run_id}:{key}={val}"
+    return event.run_id
+
+# ---------------------------------------------------------------------------
 # Violation — internal type returned by ContractMonitor.step()
 # ---------------------------------------------------------------------------
 
@@ -274,8 +310,14 @@ class AuthBeforeActionMonitor(ContractMonitor):
         self._state: dict[str, bool] = {}
 
     def _extract_key(self, event: ToolCallEvent) -> str:
-        """Extract the entity key from an event (default: run_id)."""
-        return event.run_id
+        """Extract the entity key from an event.
+
+        Uses ``_entity_key()`` which scans args for resource_id,
+        order_id, account_id, or user_id — falling back to run_id.
+        This ensures entity isolation: auth for order-A does NOT
+        authorise order-B in the same run.
+        """
+        return _entity_key(event)
 
     def step(self, event: ToolCallEvent | None) -> Violation | None:
         # INV6: fail-closed
@@ -341,7 +383,7 @@ class NoActAfterFailureMonitor(ContractMonitor):
         self._state: dict[str, tuple[bool, str | None]] = {}
 
     def _extract_key(self, event: ToolCallEvent) -> str:
-        return event.run_id
+        return _entity_key(event)
 
     def _is_failure_event(self, event: ToolCallEvent) -> bool:
         """Check if *event* signals a failure.
@@ -433,7 +475,7 @@ class LogBeforeDestructiveMonitor(ContractMonitor):
         self._state: dict[str, bool] = {}
 
     def _extract_key(self, event: ToolCallEvent) -> str:
-        return event.run_id
+        return _entity_key(event)
 
     def step(self, event: ToolCallEvent | None) -> Violation | None:
         # INV6: fail-closed

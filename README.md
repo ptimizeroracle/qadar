@@ -611,6 +611,14 @@ contracts.  The three hard-frozen contracts:
 Each violation carries a **witness trace** — the exact events and state
 transitions that prove the contract was broken.
 
+**Entity-key isolation.**  By default monitors key state by `run_id`, but
+when a tool-call event carries an entity-identifying argument
+(`resource_id`, `order_id`, `account_id`, or `user_id` — any string value),
+state is scoped to that entity.  Auth for order-A does NOT authorise
+order-B in the same run, and a failure on service-A does NOT block
+legitimate writes on service-B.  No configuration required — the convention
+is automatic.
+
 ### Quickstart (Python API)
 
 ```python
@@ -700,6 +708,13 @@ through the agent's tool interface.  It is blind to:
   *when*, rather than through argument values.
 - **Agent reasoning** — Qadar has no access to the model's weights, context
   window, or internal state.  It sees only the tool-call event stream.
+- **Value-pattern label granularity** — the detect-secrets layer (value-pattern
+  birth) detects only credential-format secrets (AWS keys, GitHub tokens,
+  private keys, high-entropy strings).  It cannot produce ``Label.PII`` or
+  ``Label.PAYMENT_KEY`` because detect-secrets has no PII or payment-key
+  detectors.  PII and payment-key classification must be configured via the
+  *declared-resources* or *tool-class* birth layers.  (Not a bug — an honest
+  reflection of the upstream detector's scope.)
 
 **The guarantee is determinism, not omniscience.**  Qadar's findings are
 auditable because they are replayable — same events, same salt → identical

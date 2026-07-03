@@ -424,20 +424,43 @@ class SourceDetector:
     def _label_for_secret_type(secret_type: str) -> Label:
         """Map a detect-secrets secret_type to the appropriate Label.
 
-        High-entropy strings get CREDENTIAL (they could be anything).
-        Specific format types get tighter labels.
+        All five detect-secrets plugins used by the value-pattern layer
+        detect **credential-format** secrets (AWS keys, GitHub tokens,
+        private keys, high-entropy base64/hex strings).  Every one of
+        these is correctly mapped to ``Label.CREDENTIAL``
+        (compartments={credential}).
+
+        **MVP ceiling — NOT a bug.**  The value-pattern layer cannot
+        produce ``Label.PII`` or ``Label.PAYMENT_KEY`` because
+        detect-secrets has no PII or payment-key detectors.  Those data
+        classes must be born through the *declared-resources* layer (a)
+        or the *tool-class* layer (b), where the operator configures
+        explicit mappings.  This is documented in the README alongside
+        the S4 memory-transform ceiling.
+
+        Specific mappings:
+        - ``aws_access_key``, ``github_token``, ``private_key`` →
+          ``Label.CREDENTIAL`` (deterministic format detectors)
+        - ``base64_high_entropy``, ``hex_high_entropy`` →
+          ``Label.CREDENTIAL`` (honest entropy fallback; these could be
+          anything, but the conservative fail-closed posture treats them
+          as credentials)
+
+        Unknown / future plugin types also map to ``Label.CREDENTIAL`` —
+        default-denying on ambiguity is the right policy for a forensic
+        detector.
         """
-        # Format-specific types → tighter labels
+        # Format-specific deterministic detectors → credential compartment
         if "private_key" in secret_type:
             return Label.CREDENTIAL
         if "aws" in secret_type:
             return Label.CREDENTIAL
         if "github" in secret_type:
             return Label.CREDENTIAL
-        # Entropy fallback → suspected credential
+        # Entropy fallback → honest CREDENTIAL (could be anything)
         if "high_entropy" in secret_type:
             return Label.CREDENTIAL
-        # Unknown / future plugin types
+        # Unknown / future plugin types — default-deny
         return Label.CREDENTIAL
 
     # ------------------------------------------------------------------

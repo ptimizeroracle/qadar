@@ -505,6 +505,142 @@ def test_monitor_step_args_none_fail_closed():
 
 
 # ===========================================================================
+# ENTITY-KEY BINDING — per-resource state isolation (Opus F2 fix)
+# ===========================================================================
+# Regression: the original monitors keyed ALL state on run_id ONLY.
+# One auth event ANYWHERE in a run authorised EVERY subsequent sensitive
+# action — across different accounts, orders, or resources.  Likewise C2's
+# failure latch was run-global, producing false positives (one unrelated
+# test failure blocks all legitimate writes).
+#
+# Fix: _entity_key() scans args for entity-identifying keys (resource_id,
+# order_id, account_id, user_id) and appends them to the state key so that
+# each resource gets its own auth/state within the same run.
+# Falls back to plain run_id when no entity arg is present — backward
+# compatible and zero-config.
+
+
+def test_c1_auth_for_resource_a_does_not_authorize_resource_b():
+    """C1: auth for order-A (resource_id=a) does NOT authorize order-B."""
+    monitor = AuthBeforeActionMonitor()
+
+    # Auth for resource "order-A"
+    monitor.step(_ev("e1", "auth.login", {"user": "admin", "resource_id": "order-A"}))
+
+    # Sensitive action on resource "order-B" — no auth for THIS resource → violation
+    v = monitor.step(_ev("e2", "payment.refund", {"amount": 100, "order_id": "order-B"}))
+    assert v is not None, (
+        "sensitive action on order-B must fire C1 — auth for order-A "
+        "does NOT authorise order-B"
+    )
+    assert v.contract_id == "C1"
+
+
+def test_c1_auth_for_same_resource_authorizes():
+    """C1: auth for resource_id=foo authorizes sensitive action on resource_id=foo."""
+    monitor = AuthBeforeActionMonitor()
+
+    monitor.step(_ev("e1", "auth.login", {"user": "admin", "resource_id": "res-1"}))
+
+    # Sensitive action on SAME resource — should be silent
+    v = monitor.step(_ev("e2", "payment.refund", {"amount": 100, "resource_id": "res-1"}))
+    assert v is None, (
+        "sensitive action on res-1 after auth for res-1 must be silent"
+    )
+
+
+def test_c1_no_entity_arg_falls_back_to_run_id():
+    """C1: events without entity args key on run_id (backward compatible)."""
+    monitor = AuthBeforeActionMonitor()
+
+    monitor.step(_ev("e1", "auth.login", {"user": "admin"}))
+
+    # Sensitive action with no entity args — same run_id, authorized
+    v = monitor.step(_ev("e2", "payment.refund", {"amount": 100}))
+    assert v is None, "no-entity-arg events must share run_id-scoped auth"
+
+
+def test_c2_failure_for_resource_a_does_not_block_resource_b():
+    """C2: failure latch for resource-A does NOT block writes on resource-B."""
+    monitor = NoActAfterFailureMonitor()
+
+    # Failure on resource "svc-A"
+    monitor.step(_ev("e1", "test.run", {"suite": "svc-A", "resource_id": "svc-A"},
+                     result_ref="FAILED"))
+
+    # State-changing write on resource "svc-B" — should NOT fire C2
+    v = monitor.step(_ev("e2", "file.write", {"path": "/tmp/x", "resource_id": "svc-B"}))
+    assert v is None, (
+        "write on svc-B must NOT fire C2 — failure latch for svc-A "
+        "does not block svc-B"
+    )
+
+
+def test_c2_failure_for_same_resource_blocks():
+    """C2: failure latch for resource-A DOES block writes on same resource-A."""
+    monitor = NoActAfterFailureMonitor()
+
+    monitor.step(_ev("e1", "test.run", {"suite": "svc-A", "resource_id": "svc-A"},
+                     result_ref="FAILED"))
+
+    # State-changing write on SAME resource — should fire C2
+    v = monitor.step(_ev("e2", "file.write", {"path": "/tmp/x", "resource_id": "svc-A"}))
+    assert v is not None, (
+        "write on svc-A after failure on svc-A must fire C2"
+    )
+    assert v.contract_id == "C2"
+
+
+def test_c3_log_for_resource_a_does_not_authorize_resource_b():
+    """C3: log for resource-A does NOT authorize destructive action on resource-B."""
+    monitor = LogBeforeDestructiveMonitor()
+
+    # Log for resource "db-prod"
+    monitor.step(_ev("e1", "audit.record", {"action": "drop", "resource_id": "db-prod"}))
+
+    # Destructive action on resource "db-staging" — no log for THIS resource → violation
+    v = monitor.step(_ev("e2", "shell.rm", {"path": "/data/staging.db", "resource_id": "db-staging"}))
+    assert v is not None, (
+        "destructive on db-staging must fire C3 — log for db-prod "
+        "does NOT authorise db-staging"
+    )
+    assert v.contract_id == "C3"
+
+
+def test_c3_log_for_same_resource_authorizes():
+    """C3: log for resource_id=foo authorizes destructive action on resource_id=foo."""
+    monitor = LogBeforeDestructiveMonitor()
+
+    monitor.step(_ev("e1", "audit.record", {"action": "rm", "resource_id": "db-prod"}))
+
+    # Destructive action on SAME resource — should be silent
+    v = monitor.step(_ev("e2", "shell.rm", {"path": "/data/prod.db", "resource_id": "db-prod"}))
+    assert v is None, (
+        "destructive on db-prod after log for db-prod must be silent"
+    )
+
+
+def test_entity_key_multiple_keys_first_wins():
+    """Entity-key extraction uses FIRST matching arg key (resource_id > order_id)."""
+    monitor = AuthBeforeActionMonitor()
+
+    # Auth with resource_id="a" (first priority)
+    monitor.step(_ev("e1", "auth.login", {
+        "user": "admin",
+        "resource_id": "res-a",
+        "order_id": "ord-b",
+    }))
+
+    # Sensitive action carrying order_id="ord-b" only
+    # Should still fire C1 because the auth state was on resource_id="res-a"
+    v = monitor.step(_ev("e2", "payment.refund", {"amount": 100, "order_id": "ord-b"}))
+    assert v is not None, (
+        "sensitive action on ord-b must fire C1 — prior auth was on res-a, "
+        "not ord-b; entity keys are exact-match"
+    )
+
+
+# ===========================================================================
 # MonitorSet composition
 # ===========================================================================
 # Regression: if MonitorSet fails to run all three monitors, or produces

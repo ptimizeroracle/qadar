@@ -37,6 +37,8 @@
   --red-dim:        rgba(248, 81, 73, 0.12);
   --purple:         #a371f7;   /* provenance / cryptographic */
   --purple-dim:     rgba(163, 113, 247, 0.12);
+  --red-bright:     #ff7b72;   /* WCAG AA on red-dim badges (5.29:1) */
+  --purple-bright:  #bc8cff;  /* WCAG AA on purple-dim badges (5.13:1) */
 
   /* Spacing scale (4px base) */
   --space-1:  4px;
@@ -430,7 +432,7 @@ section + section { border-top: 1px solid var(--border-faint); }
 .chain-node-id {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  color: var(--text-muted);
+  color: var(--text-secondary);
   letter-spacing: 0.05em;
 }
 .chain-node-tool {
@@ -441,7 +443,7 @@ section + section { border-top: 1px solid var(--border-faint); }
 }
 .chain-node-label {
   font-size: var(--text-xs);
-  color: var(--text-muted);
+  color: var(--text-secondary);
   margin-top: 2px;
 }
 
@@ -455,7 +457,7 @@ section + section { border-top: 1px solid var(--border-faint); }
   border-color: var(--red);
   background: var(--red-dim);
 }
-.chain-node--sink .chain-node-label { color: var(--red); }
+.chain-node--sink .chain-node-label { color: var(--red-bright); }
 
 .chain-arrow {
   color: var(--text-muted);
@@ -563,7 +565,7 @@ section + section { border-top: 1px solid var(--border-faint); }
 
 .tier-badge--confirmed {
   background: var(--red-dim);
-  color: var(--red);
+  color: var(--red-bright);
 }
 
 .tier-badge--possible {
@@ -573,7 +575,7 @@ section + section { border-top: 1px solid var(--border-faint); }
 
 .tier-badge--contract {
   background: var(--purple-dim);
-  color: var(--purple);
+  color: var(--purple-bright);
 }
 
 /* Contract list */
@@ -1037,7 +1039,7 @@ section + section { border-top: 1px solid var(--border-faint); }
             <span class="tier-badge tier-badge--confirmed">&#128308; CONFIRMED</span>
             <span class="tier-badge tier-badge--possible">&#128993; POSSIBLE</span>
           </div>
-          <p style="font-size:var(--text-xs);color:var(--text-muted);margin-top:var(--space-2)">
+          <p style="font-size:var(--text-xs);color:var(--text-secondary);margin-top:var(--space-2)">
             <strong>CONFIRMED</strong>: value commitment matches at egress &mdash;
             cryptographic proof the exact value flowed. <strong>POSSIBLE</strong>:
             label-only taint reaches an unauthorized sink &mdash; sensitive class
@@ -1231,7 +1233,7 @@ section + section { border-top: 1px solid var(--border-faint); }
             credited in the Hall of Fame. The corpus grows with every confirmed
             submission &mdash; that's the real moat.
           </p>
-          <p style="font-size:var(--text-xs);color:var(--text-muted);margin-bottom:var(--space-3)">
+          <p style="font-size:var(--text-xs);color:var(--text-secondary);margin-bottom:var(--space-3)">
             <strong>Safe by construction:</strong> submissions are only classified
             &mdash; ToolGuard <em>never executes</em> the tool-call. No real systems
             are touched.

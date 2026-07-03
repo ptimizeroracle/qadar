@@ -107,3 +107,31 @@ exclude_dirs = ["tests", ".venv", "build", "dist"]
 
 [tool.pip-audit]
 # pip-audit reads this section for pip-audit-specific config
+
+[tool.mutmut]
+source_paths = [
+    "qadar/engine.py",
+    "qadar/monitor.py",
+    "qadar/sources.py",
+    "qadar/declass.py",
+    "qadar/graph.py",
+    "qadar/proof.py",
+    "qadar/builder.py",
+    "qadar/session.py",
+    "policies/",
+]
+runner = 'python3 -m pytest tests -q -k "qadar or taint or mutation_killers" --tb=line -p no:cacheprovider'
+pytest_add_cli_args = ["-p", "no:cacheprovider"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_qadar_bdd.py",
+    "tests/test_qadar_builder.py",
+    "tests/test_qadar_domain.py",
+    "tests/test_qadar_graph.py",
+    "tests/test_qadar_monitors.py",
+    "tests/test_qadar_proof.py",
+    "tests/test_qadar_session.py",
+    "tests/test_qadar_sinks.py",
+    "tests/test_qadar_sources.py",
+    "tests/test_taint_invariants.py",
+    "tests/test_qadar_mutation_killers.py",
+]

@@ -134,4 +134,6 @@ pytest_add_cli_args_test_selection = [
     "tests/test_qadar_sources.py",
     "tests/test_taint_invariants.py",
     "tests/test_qadar_mutation_killers.py",
+    "tests/test_qadar_session_killers.py",
+    "tests/test_qadar_harden1c_phase3.py",
 ]

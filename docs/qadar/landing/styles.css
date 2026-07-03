@@ -183,7 +183,12 @@ pre code { background: none; border: none; padding: 0; }
   z-index: 2;
 }
 
-section { padding: var(--s-9) 0; position: relative; }
+section { padding: var(--s-9) 0; position: relative; overflow-x: clip; }
+/* overflow-x: clip trims rotated-stamp / 3D-transform bleed on narrow viewports
+   WITHOUT creating a scroll container (unlike overflow:hidden), so it cannot
+   trap the document scroll. The procedure section needs its internal transform
+   bleed, so it re-enables visible overflow below. */
+
 section + section::before {
   content: '';
   position: absolute;
@@ -385,6 +390,19 @@ section + section::before {
   margin-bottom: var(--s-6);
 }
 .cover-copy .lede strong { color: var(--ink); font-weight: 700; }
+.cover-tagline {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--ink-soft);
+  line-height: 1.7;
+  letter-spacing: 0.01em;
+  border-left: 3px solid var(--oxblood);
+  padding: var(--s-2) var(--s-4);
+  max-width: 54ch;
+  margin-top: calc(-1 * var(--s-3));   /* tuck it under the lede so the block reads as one unit */
+  margin-bottom: var(--s-6);
+  background: rgba(143,45,33,0.035);
+}
 .cover-actions {
   display: flex;
   gap: var(--s-3);
@@ -817,6 +835,8 @@ section + section::before {
   border: 1px solid var(--paper-edge);
   padding: var(--s-5);
   position: relative;
+  min-width: 0;            /* defeat grid min-width:auto so wide mono/redact content wraps, not blows the track out */
+  overflow-wrap: anywhere;
 }
 .honesty-card--ceiling { border-top: 4px solid var(--oxblood); }
 .card-corner {
@@ -947,6 +967,8 @@ section + section::before {
   background: var(--paper-2);
   border: 1px solid var(--paper-edge);
   padding: var(--s-5);
+  min-width: 0;            /* defeat grid min-width:auto so long mono strings wrap instead of forcing width */
+  overflow-wrap: anywhere;
 }
 .face-head {
   display: flex;
@@ -954,6 +976,7 @@ section + section::before {
   gap: var(--s-3);
   margin-bottom: var(--s-4);
   flex-wrap: wrap;
+  min-width: 0;
 }
 .face-tab {
   font-family: var(--font-mono);
@@ -977,12 +1000,16 @@ section + section::before {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   line-height: 1.7;
+  min-width: 0;
+  overflow-wrap: anywhere;   /* long unbreakable taxonomy strings must wrap on narrow viewports */
+  word-break: break-word;
 }
 .face-list li {
   padding: var(--s-1) 0 var(--s-1) var(--s-4);
   position: relative;
   color: var(--ink-soft);
   border-bottom: 1px dashed var(--paper-edge);
+  overflow-wrap: anywhere;
 }
 .face-list li:last-child { border-bottom: none; }
 .face-list li::before {
@@ -1602,6 +1629,77 @@ section + section::before {
   }
   /* gate arm in neutral */
   .pc-gate-arm { transform: translateZ(40px) rotate(-12deg); }
+}
+
+/* ------------------------------------------------------------
+   ON THE DOCKET  (roadmap — planned, NOT shipped)
+   Distinct "pending" treatment: dashed, desaturated, stamped PENDING.
+   Visually separated from the present-tense capability sections.
+   ------------------------------------------------------------ */
+.docket .section-head { text-align: left; max-width: none; }
+.docket .section-label {
+  border: 1px dashed var(--ink-soft);
+  color: var(--ink-soft);
+  background: transparent;
+  border-radius: 0;
+  padding: 2px var(--s-3);
+  font-style: normal;
+}
+.docket .h2 { color: var(--ink-soft); }
+.docket .section-sub { max-width: 62ch; }
+.docket-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--s-5);
+  margin-top: var(--s-6);
+}
+.docket-card {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--paper-2),
+    var(--paper-2) 14px,
+    rgba(133,126,111,0.06) 14px,
+    rgba(133,126,111,0.06) 16px
+  );
+  border: 2px dashed var(--paper-edge);
+  padding: var(--s-5);
+  position: relative;
+  min-width: 0;
+}
+.docket-card .card-title {
+  color: var(--ink-soft);
+  font-style: italic;
+  margin-top: var(--s-3);
+}
+.docket-card p {
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+.docket-tag {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--paper);
+  background: var(--ink-soft);
+  padding: 3px var(--s-3);
+  transform: rotate(-2deg);
+}
+.docket-foot {
+  margin-top: var(--s-6);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--ink-faint);
+  border-top: 1px dashed var(--paper-edge);
+  padding-top: var(--s-4);
+  max-width: 70ch;
+  line-height: 1.6;
+}
+@media (max-width: 760px) {
+  .docket-grid { grid-template-columns: 1fr; }
 }
 
 /* ============================================================

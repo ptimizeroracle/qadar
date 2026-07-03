@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="Qadar — a deterministic forensic engine for AI agents. Prove what your agents actually did: taint/IFC tracing + temporal ordering contracts, fail-closed, security-preview. Evidence dossier.">
+<meta name="description" content="Qadar — the forensic black box for AI agents. Guardrails block in real time and miss multi-step attacks; Qadar PROVES, deterministically, what your agents actually did. Taint/IFC tracing + temporal ordering contracts, value-free cryptographic proof, tamper-evident ledger. Security-preview.">
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#f4f1ea">
-<title>Qadar — Case File QDR-0447 · Deterministic Forensic Engine for AI Agents</title>
+<title>Qadar — Case File QDR-0447 · The Forensic Black Box for AI Agents</title>
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -43,6 +43,7 @@
       <a href="#proof">Proof exhibit</a>
       <a href="#honesty">Limits &amp; ceiling</a>
       <a href="#foundation">Foundation</a>
+      <a href="#docket">On the docket</a>
       <a href="#bounty">Open investigation</a>
       <a class="nav-cta" href="../../../README.md">Dossier&nbsp;<span aria-hidden="true">→</span></a>
     </nav>
@@ -70,15 +71,19 @@
       <div class="cover-copy">
         <p class="section-label">Case&nbsp;File &mdash; Forensic Findings</p>
         <h1 id="hero-heading" class="display">
-          Prove the chain,<br>
-          not just the endpoint.
+          The forensic black box<br>
+          for AI agents.
         </h1>
         <p class="lede">
-          Qadar is a deterministic forensic engine that traces sensitive data
-          through your agent&rsquo;s tool-call chain and enforces temporal
-          ordering contracts &mdash; with cryptographic proof on a
-          tamper-evident ledger. <strong>ToolGuard blocks the dangerous call.
-          Qadar proves the data path that led there.</strong>
+          Guardrails try to <strong>block</strong> in real time and miss the
+          multi-step attack. Qadar <strong>proves</strong>, deterministically,
+          what your agents actually did. Two different jobs &mdash; Qadar does
+          the one nobody else does.
+        </p>
+        <p class="cover-tagline">
+          Follows sensitive data across the entire multi-step tool-call chain
+          and enforces temporal ordering contracts &mdash; with cryptographic,
+          value-free proof on a tamper-evident ledger.
         </p>
 
         <div class="cover-actions">
@@ -260,10 +265,12 @@
         <span class="section-label">Exhibit&nbsp;A &mdash; Chain of Custody</span>
         <h2 id="chain-heading" class="h2">Five hops. One secret.<br>Caught at the egress.</h2>
         <p class="section-sub">
-          Stateless gateways see individual tool-calls. Qadar traces the full
-          data-dependency path across every intermediate hop &mdash; so when a
-          finding fires, you get cryptographic proof of <em>how</em> the data
-          moved, not just that it arrived.
+          This is the attack that stateless, real-time guardrails miss:
+          <em>read secret &rarr; transform &rarr; cache &rarr; egress</em>.
+          Each hop alone looks harmless. Qadar traces the full
+          data-dependency path across every intermediate hop and catches it
+          at the egress &mdash; with full provenance and value-free proof of
+          <em>how</em> the data moved, not just that it arrived.
         </p>
       </div>
 
@@ -355,9 +362,12 @@
         <h2 id="contracts-heading" class="h2">Some leaks are about <em>when</em>, not <em>what</em>.</h2>
         <p class="section-sub">
           Beyond dataflow, Qadar runs bounded-state past-time monitors
-          (ptLTL) over each session. When a sensitive action breaks an
-          ordering contract, the violation carries a <em>witness trace</em>
-          &mdash; the exact events that prove the contract was broken.
+          (ptLTL) over each session, enforcing three temporal ordering
+          contracts &mdash; <em>auth-before-action</em>,
+          <em>no-act-after-failure</em>, <em>log-before-destructive</em>.
+          When a sensitive action breaks an ordering contract, the violation
+          carries a <em>witness trace</em> &mdash; the exact events that prove
+          the contract was broken.
         </p>
       </div>
 
@@ -436,7 +446,10 @@
         <p class="section-sub">
           A finding&rsquo;s <code>ProofRecord</code> carries commitments,
           refs, and the ledger root &mdash; <strong>never the raw secret</strong>.
-          That is what makes it safe to uplink across a trust boundary.
+          The record carries no secrets and cannot be altered: a Merkle-Damgård
+          hash chain means mutating any entry invalidates every later hash.
+          That is what makes it court-grade, audit-grade &mdash; safe to uplink
+          across a trust boundary.
         </p>
       </div>
 
@@ -535,10 +548,11 @@
           <span class="card-corner card-corner--archival" aria-hidden="true"></span>
           <h3 class="card-title card-title--archival">Deterministic &amp; auditable</h3>
           <p>
-            Zero ML, zero fuzzy matching, zero randomness (INV4). Same event
-            sequence + same salt → identical findings, identical ledger root,
-            every time. That is precisely what makes findings auditable &mdash;
-            you can replay any session and get the same result.
+            Not an ML &ldquo;87% suspicious&rdquo; guess. Zero ML, zero fuzzy
+            matching, zero randomness (INV4). Same event sequence + same salt
+            → identical findings, identical ledger root, every time.
+            Reproducible and audit-grade &mdash; that determinism <em>is</em>
+            the guarantee. You can replay any session and get the same result.
           </p>
         </article>
 
@@ -578,10 +592,15 @@
 
       <div class="section-head">
         <span class="section-label">Provenance &mdash; Two Faces, One Repo</span>
-        <h2 id="foundation-heading" class="h2">Built on ToolGuard &mdash; the proven guardrail.</h2>
+        <h2 id="foundation-heading" class="h2">ToolGuard blocks. Qadar proves.<br>Two faces of one engine.</h2>
         <p class="section-sub">
-          Qadar is the forensic engine. ToolGuard is the guardrail. Same
-          repository, same ledger, same fail-closed philosophy.
+          <strong>ToolGuard</strong> is the proven guardrail &mdash; the
+          credible base that blocks dangerous calls before execution.
+          <strong>Qadar</strong> is the forensic layer on top: it proves the
+          data path that led there. Same repository, same ledger, same
+          fail-closed philosophy. And it runs in <em>your</em> perimeter &mdash;
+          an independent auditor, not the platform vendor grading its own
+          homework.
         </p>
       </div>
 
@@ -623,6 +642,62 @@
           </ul>
         </article>
       </div>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       SECTION — ON THE DOCKET  (roadmap / planned — NOT shipped)
+       Future tense only. These are NOT current capabilities.
+       ============================================================ -->
+  <section id="docket" aria-labelledby="docket-heading" class="docket">
+    <div class="container">
+
+      <div class="section-head">
+        <span class="section-label">On the Docket &mdash; Planned, Not Yet Shipped</span>
+        <h2 id="docket-heading" class="h2">Where this is going.</h2>
+        <p class="section-sub">
+          Honest about what exists today and what does not. Everything below is
+          <strong>planned work</strong>, not current capability. What ships
+          today is the deterministic tracing, the three temporal contracts, and
+          the value-free proof you saw above. What follows is on the roadmap.
+        </p>
+      </div>
+
+      <div class="docket-grid">
+        <article class="docket-card">
+          <span class="docket-tag" aria-hidden="true">PLANNED</span>
+          <h3 class="card-title">Quantified leakage, in bits</h3>
+          <p>
+            Today Qadar flags that tainted data reached an unauthorized sink
+            (a binary yes/no). We are building quantified information flow
+            (QIF) that will measure information movement as an <em>upper
+            bound in bits</em> &mdash; so a slow &ldquo;drip&rdquo;
+            exfiltration across many calls can be budgeted and bounded, not
+            merely detected. This will measure a bound; it will not assert a
+            quantity it cannot back.
+          </p>
+        </article>
+
+        <article class="docket-card">
+          <span class="docket-tag" aria-hidden="true">PLANNED</span>
+          <h3 class="card-title">A formally-verified core</h3>
+          <p>
+            We are formally verifying the engine&rsquo;s core &mdash; a
+            machine-checked soundness guarantee &mdash; so that
+            &ldquo;Qadar proves what your agents did&rdquo; becomes a
+            <em>theorem</em>, not a claim. Until that lands, the guarantee
+            is determinism and a tested reference implementation, not a
+            proof certificate.
+          </p>
+        </article>
+      </div>
+
+      <p class="docket-foot">
+        <span class="annot annot--inline" aria-hidden="true">[classified]</span>
+        Neither capability above is built. Both appear here, in future tense,
+        precisely because overclaiming on a security product destroys the one
+        asset that matters: trust.
+      </p>
     </div>
   </section>
 

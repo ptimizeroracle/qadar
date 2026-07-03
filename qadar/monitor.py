@@ -326,9 +326,9 @@ class NoActAfterFailureMonitor(ContractMonitor):
 
     State: per entity key, a tuple (is_failed: bool, failure_event_id: str|None).
 
-    A failure is detected when:
-      - The tool matches a known failure-signalling prefix (test., verify., etc.)
-        AND the result_ref contains a failure marker (FAILED, ERROR, etc.)
+    A failure is detected when ANY tool's result_ref contains a failure
+    marker (FAILED, ERROR, failure, ABORTED, FAIL) — not just
+    test/verify/check/scan tools.
 
     Violation: any state-changing action while is_failed=True.
     Read-only tools are explicitly exempted from being state-changing.
@@ -344,11 +344,13 @@ class NoActAfterFailureMonitor(ContractMonitor):
         return event.run_id
 
     def _is_failure_event(self, event: ToolCallEvent) -> bool:
-        """Check if *event* signals a failure."""
-        tool = event.tool
-        if not _tool_matches_prefix(tool, _FAILURE_TOOL_PREFIXES):
-            return False
-        # Check result_ref for failure markers
+        """Check if *event* signals a failure.
+
+        Any tool — not just test/verify/check/scan — whose result_ref
+        contains a failure marker is a failure signal.  A payment.charge
+        returning FAILED is a failure the same way test.run returning
+        FAILED is.
+        """
         result = event.result_ref
         if not result:
             return False

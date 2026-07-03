@@ -207,6 +207,63 @@ def test_c2_failure_prefix_tool_empty_result_no_latch():
     assert v is None, "empty result_ref must not trigger failure latch"
 
 
+def test_c2_action_tool_with_failure_result_sets_latch():
+    """C2: a real action tool (not test/verify) whose result_ref contains
+    a failure marker sets the latch; subsequent state-changing action → violation.
+
+    Regression: _is_failure_event() only checked failure-signalling prefixes
+    (test./verify./validate./check./scan.) before inspecting result_ref.
+    A payment.charge or db.insert returning FAILED was ignored.
+    """
+    monitor = NoActAfterFailureMonitor()
+    # Real action tool returning a failure result — NOT a test/verify/check.
+    v1 = monitor.step(_ev("e1", "db.insert",
+                           {"table": "orders", "values": {"id": 1}},
+                           result_ref="FAILED: unique constraint violation"))
+    assert v1 is None, "failure event itself is not a violation"
+
+    # State-changing action after the real-action failure → C2
+    v2 = monitor.step(_ev("e2", "file.write",
+                           {"path": "/data/config.yaml", "data": "retry"}))
+    assert v2 is not None, (
+        "state-changing action after REAL action failure must produce violation"
+    )
+    assert v2.contract_id == "C2"
+    assert v2.event_id == "e2"
+
+
+def test_c2_readonly_tool_failure_does_not_block_readonly_followup():
+    """C2: a read-only tool with a failure marker in result_ref sets the
+    latch, but subsequent read-only actions are still allowed.
+
+    Only state-changing follow-up actions are gated.  This is not new
+    behaviour — it's the existing read-only exemption applied to failures
+    that originate from read-only tools themselves.
+    """
+    monitor = NoActAfterFailureMonitor()
+    # Read-only tool itself signals a failure (e.g. filesystem.read error)
+    v1 = monitor.step(_ev("e1", "filesystem.read",
+                           {"path": "/nonexistent"},
+                           result_ref="ERROR: file not found"))
+    assert v1 is None, "failure event itself is not a violation"
+
+    # Another read-only after that failure — still allowed
+    v2 = monitor.step(_ev("e2", "filesystem.read",
+                           {"path": "/tmp/ok.txt"}))
+    assert v2 is None, (
+        "read-only after read-only-tool failure must NOT be a violation"
+    )
+
+    # But a state-changing action after failure STILL fires
+    v3 = monitor.step(_ev("e3", "file.write",
+                           {"path": "/tmp/x", "data": "y"}))
+    assert v3 is not None, (
+        "state-changing after read-only-tool failure MUST produce violation"
+    )
+    assert v3.contract_id == "C2"
+    assert v3.event_id == "e3"
+
+
 # ===========================================================================
 # C3 — log-before-destructive
 # ===========================================================================

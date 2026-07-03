@@ -113,58 +113,112 @@
   // redaction, not typewriter gimmicks. Kept here as a hook if desired.
 
   /* --------------------------------------------------------
-     5. "The Procedure" — CSS-3D evidence-table loop controller.
-        The choreography itself is 100% CSS keyframes (GPU transforms/opacity).
-        JS only governs play/pause to save battery + avoid offscreen work:
-          - IntersectionObserver: pause when the scene scrolls out of view.
+     5. "The Reconstruction" — 2D forensic-packet rebuild loop.
+        The choreography is 100% CSS keyframes (opacity + 2D transform
+        only — NO perspective / preserve-3d, which caused the v4/v5
+        scroll regressions). JS only governs play/pause to save battery
+        + avoid offscreen work AND drives the status-text cycle so the
+        header reads in sync with the loop:
+          reconstructing → CHAIN BROKEN → CHAIN INTACT → (loop)
+          - IntersectionObserver: pause when off screen.
           - visibilitychange: pause when the tab is hidden.
-        Reduced motion: the CSS renders a frozen composed still; we never add
-        the .is-running class, so no keyframes run.
-        The whole .pc-scene is aria-hidden; the sr-only #procedure-desc
+        Reduced motion: the CSS renders a frozen composed still (full
+        chain + VERIFIED + CHAIN INTACT); we never add .is-running and
+        set the status to the resolved text once.
+        The whole .recon-scene is aria-hidden; the sr-only #procedure-desc
         carries the meaning for non-visual users.
      -------------------------------------------------------- */
-  var procedureScene = document.querySelector('.pc-scene');
-  if (procedureScene) {
-    // Under reduced motion the frozen still is already correct (CSS handles it);
-    // do nothing — never start the loop.
+  var reconScene = document.querySelector('.recon-scene');
+  if (reconScene) {
+    var statusEl = document.getElementById('recon-status');
+
+    // Loop length MUST match the CSS keyframe duration (14s).
+    var LOOP_MS = 14000;
+    // Status beats, as fractions of the loop [0..1):
+    //   0.00–0.55  reconstructing…
+    //   0.55–0.78  CHAIN BROKEN (tamper stamp visible)
+    //   0.78–0.94  CHAIN INTACT · COMPLETE (banner visible)
+    //   0.94–1.00  (fade/reset)
+    function setStatus(frac) {
+      if (!statusEl) return;
+      statusEl.classList.remove('is-broken', 'is-done');
+      if (frac >= 0.94) {
+        statusEl.textContent = 'reconstructing\u2026';
+      } else if (frac >= 0.78) {
+        statusEl.textContent = 'CHAIN INTACT \u00b7 COMPLETE';
+        statusEl.classList.add('is-done');
+      } else if (frac >= 0.55) {
+        statusEl.textContent = 'CHAIN BROKEN \u2014 TAMPER DETECTED';
+        statusEl.classList.add('is-broken');
+      } else {
+        statusEl.textContent = 'reconstructing\u2026';
+      }
+    }
+
     var canRun = !prefersReduced
       && 'IntersectionObserver' in window
       && typeof document.visibilityState !== 'undefined';
 
     if (canRun) {
       var playing = false;
+      var statusTimer = null;
+
+      function clearStatusTimer() {
+        if (statusTimer !== null) {
+          cancelAnimationFrame(statusTimer);
+          statusTimer = null;
+        }
+      }
+
+      function startStatusCycle() {
+        clearStatusTimer();
+        var startTs = null;
+        function tick(ts) {
+          if (startTs === null) startTs = ts;
+          var elapsed = (ts - startTs) % LOOP_MS;
+          setStatus(elapsed / LOOP_MS);
+          statusTimer = requestAnimationFrame(tick);
+        }
+        statusTimer = requestAnimationFrame(tick);
+      }
 
       function setPlaying(on) {
         if (on && !playing) {
-          procedureScene.classList.add('is-running');
+          reconScene.classList.add('is-running');
           playing = true;
+          startStatusCycle();
         } else if (!on && playing) {
-          procedureScene.classList.remove('is-running');
+          reconScene.classList.remove('is-running');
           playing = false;
+          clearStatusTimer();
         }
       }
 
       // Only animate while the scene is actually on screen.
-      var procObserver = new IntersectionObserver(function (entries) {
+      var reconObserver = new IntersectionObserver(function (entries) {
         entries.forEach(function (entry) {
           setPlaying(entry.isIntersecting && !document.hidden);
         });
       }, { threshold: 0.12, rootMargin: '0px 0px -5% 0px' });
-      procObserver.observe(procedureScene);
+      reconObserver.observe(reconScene);
 
       // Pause on tab hide, resume on tab show (if still on screen).
       document.addEventListener('visibilitychange', function () {
         if (document.hidden) {
           setPlaying(false);
         } else {
-          // re-evaluate intersection; the observer also fires on return to tab
-          var rect = procedureScene.getBoundingClientRect();
+          var rect = reconScene.getBoundingClientRect();
           var inView = rect.top < window.innerHeight && rect.bottom > 0;
           setPlaying(inView);
         }
       });
+    } else {
+      // Reduced motion / no IO: set the resolved still status once.
+      if (statusEl) {
+        statusEl.textContent = 'CHAIN INTACT \u00b7 COMPLETE';
+        statusEl.classList.add('is-done');
+      }
+      // CSS reduced-motion block shows the composed still; no .is-running added.
     }
-    // If canRun is false (reduced motion / no IO), the CSS reduced-motion
-    // block already shows the composed still and no class is added.
   }
 })();

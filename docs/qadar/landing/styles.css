@@ -1099,13 +1099,66 @@ section + section::before {
 .footer-links a { text-transform: uppercase; letter-spacing: 0.04em; }
 
 /* ============================================================
-   THE PROCEDURE — CSS-3D evidence-table workflow animation
-   Pure CSS 3D transforms + DOM/SVG only. No WebGL/canvas/lib.
-   Motion = transform/opacity only. Pauses offscreen + tab-hidden.
-   prefers-reduced-motion: frozen composed still.
+   THE THREE PILLARS  (the spine: INDEPENDENT / RECONSTRUCTION / TAMPER-EVIDENT)
+   ============================================================ */
+.pillars { padding-top: var(--s-8); }
+.pillar-grid {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--s-5);
+  margin-top: var(--s-6);
+}
+.pillar {
+  position: relative;
+  background: var(--paper);
+  border: 1px solid var(--paper-edge);
+  border-top: 4px solid var(--oxblood);
+  padding: var(--s-5) var(--s-5) var(--s-6);
+  box-shadow: 0 1px 0 rgba(26,23,18,0.04), 0 10px 18px -14px rgba(26,23,18,0.30);
+}
+.pillar-no {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  color: var(--oxblood);
+  opacity: 0.55;
+  line-height: 1;
+  margin-bottom: var(--s-2);
+}
+.pillar-title {
+  font-family: var(--font-serif);
+  font-size: var(--fs-h3);
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: var(--s-3);
+  letter-spacing: -0.01em;
+}
+.pillar-body {
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+.pillar-tag {
+  display: inline-block;
+  margin-top: var(--s-4);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  border-top: 1px dashed var(--paper-edge);
+  padding-top: var(--s-3);
+}
+
+/* ============================================================
+   THE RECONSTRUCTION — 2D forensic-packet rebuild animation
+   Pure opacity + 2D transform + typing. NO perspective / preserve-3d
+   (those caused the v4/v5 scroll regressions). Pauses offscreen + tab-hidden.
+   prefers-reduced-motion: frozen composed still (full chain + VERIFIED + INTACT).
    ============================================================ */
 
-/* sr-only helper (the procedure desc lives outside the aria-hidden scene) */
 .sr-only {
   position: absolute !important;
   width: 1px; height: 1px;
@@ -1115,7 +1168,7 @@ section + section::before {
 }
 
 .procedure { padding-top: var(--s-8); }
-.pc-caption {
+.recon-caption {
   margin-top: var(--s-5);
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -1125,55 +1178,29 @@ section + section::before {
   max-width: 64ch;
   line-height: 1.6;
 }
-.pc-caption strong { color: var(--ink-soft); }
+.recon-caption strong { color: var(--ink-soft); }
 
-/* --- the 3D stage ------------------------------------------------ */
-/* .pc-scene is the 2D clip box (NO perspective — perspective makes it a 3D
-   containing block and overflow clipping of 3D children is unreliable across
-   engines). The perspective lives on .pc-stage instead. */
-.pc-scene {
+.recon-scene {
   position: relative;
-  overflow: hidden;   /* plain 2D clipper — reliably contains the desk + cards */
   margin-top: var(--s-6);
+  overflow: hidden;
 }
-.pc-stage {
+.recon-frame {
   position: relative;
-  perspective: 1200px;
-  perspective-origin: 50% 38%;
-  height: clamp(420px, 52vw, 560px);
-  transform-style: preserve-3d;
-}
-/* gentle camera drift — transform/opacity only, GPU-friendly */
-.pc-scene.is-running .pc-stage {
-  animation: pcDrift 16s linear infinite;
-}
-@keyframes pcDrift {
-  0%   { transform: translateY(0) rotateZ(0deg); }
-  50%  { transform: translateY(-4px) rotateZ(0.8deg); }
-  100% { transform: translateY(0) rotateZ(0deg); }
-}
-
-/* the desk — warm paper, tilted to look down on it */
-.pc-table {
-  position: absolute;
-  inset: 0;
-  transform-style: preserve-3d;
-  transform: rotateX(18deg);
   background:
     linear-gradient(180deg, rgba(26,23,18,0.02), rgba(26,23,18,0.05)),
     var(--paper-2);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
-    linear-gradient(180deg, var(--paper) 0%, var(--paper-2) 100%);
-  background-blend-mode: overlay, normal;
   border: 1px solid var(--paper-edge);
   box-shadow:
-    /* the desk edge + contact shadow */
-    0 30px 50px -20px rgba(26,23,18,0.28),
-    0 10px 16px -10px rgba(26,23,18,0.18);
-  overflow: hidden;
+    0 24px 44px -22px rgba(26,23,18,0.28),
+    0 8px 14px -10px rgba(26,23,18,0.18);
+  padding: var(--s-5) var(--s-5) var(--s-6);
+  max-width: 720px;
+  margin: 0 auto;
+  font-family: var(--font-mono);
+  min-height: clamp(340px, 64vw, 460px);
 }
-/* faint ruled lines on the desk, like a ledger sheet */
-.pc-table::before {
+.recon-frame::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -1186,451 +1213,266 @@ section + section::before {
   );
   pointer-events: none;
 }
-
-/* --- zone labels ------------------------------------------------- */
-.pc-zone {
-  position: absolute;
-  font-family: var(--font-mono);
+.recon-header {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  border-bottom: 2px solid var(--ink);
+  padding-bottom: var(--s-2);
+  margin-bottom: var(--s-4);
+}
+.recon-title {
   font-size: var(--fs-xs);
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
+  color: var(--ink);
+}
+.recon-status {
+  font-size: 0.7rem;
+  color: var(--archival);
+  letter-spacing: 0.06em;
+}
+.recon-status.is-broken { color: var(--oxblood); }
+.recon-status.is-done { color: var(--archival); font-weight: 700; }
+
+.recon-log {
+  list-style: none;
+  position: relative;
+}
+.recon-line {
+  display: grid;
+  grid-template-columns: 28px 1fr 92px 108px;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-2);
+  border-bottom: 1px dashed var(--paper-edge);
+  font-size: 0.8rem;
+  opacity: 0;
+  transform: translateY(6px);
+}
+.recon-no {
+  font-weight: 700;
   color: var(--ink-faint);
-  transform: translateZ(1px);
-  pointer-events: none;
+  font-size: 0.72rem;
 }
-.pc-zone--guard { top: 10px; left: 4%; }
-.pc-zone--ledger { top: 10px; left: 50%; transform: translateX(-50%) translateZ(1px); }
-
-/* --- the gate checkpoint ---------------------------------------- */
-.pc-gate-base {
-  position: absolute;
-  top: 12%;
-  left: 26%;
-  width: 3px;
-  height: 76%;
-  background: var(--ink-soft);
-  border-radius: 2px;
-  transform: translateZ(6px);
-  box-shadow: 0 8px 14px -6px rgba(26,23,18,0.4);
-}
-.pc-gate-arm {
-  position: absolute;
-  top: 12%;
-  left: 26%;
-  width: 22%;
-  height: 8px;
-  background: var(--ink);
-  border-radius: 4px 4px 2px 2px;
-  transform-origin: left center;
-  transform: translateZ(40px) rotate(-12deg);
-  box-shadow: 0 6px 10px -4px rgba(26,23,18,0.45);
-}
-/* gate arm swings down onto the card during Stage 2 */
-.pc-scene.is-running .pc-gate-arm {
-  animation: pcGateSwing 16s linear infinite;
-}
-@keyframes pcGateSwing {
-  0%, 16% { transform: translateZ(40px) rotate(-12deg); }
-  20%, 26% { transform: translateZ(40px) rotate(2deg); }   /* down onto card */
-  30%, 100% { transform: translateZ(40px) rotate(-12deg); } /* back up */
-}
-
-/* --- reject tray ------------------------------------------------- */
-.pc-tray {
-  position: absolute;
-  top: 74%;
-  left: 3%;
-  width: 20%;
-  height: 22%;
-  border: 1px dashed var(--oxblood);
-  background: rgba(143,45,33,0.04);
-  transform: translateZ(2px);
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding-bottom: 4px;
-}
-.pc-tray-label {
-  font-family: var(--font-mono);
-  font-size: 0.6rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--oxblood);
-  opacity: 0.8;
-}
-
-/* --- paper tool-call cards -------------------------------------- */
-.pc-card {
-  position: absolute;
-  width: 24%;
-  min-width: 150px;
-  background: var(--paper);
-  border: 1px solid var(--paper-edge);
-  padding: var(--s-3) var(--s-3) var(--s-2);
-  font-family: var(--font-mono);
-  box-shadow:
-    0 1px 0 rgba(26,23,18,0.05),
-    0 14px 22px -12px rgba(26,23,18,0.35);
-  transform: translateZ(14px);
-  top: 30%;
-  left: 4%;
-}
-.pc-card-no {
-  display: block;
-  font-size: 0.58rem;
-  letter-spacing: 0.1em;
-  color: var(--ink-faint);
-  margin-bottom: 2px;
-  text-transform: uppercase;
-}
-.pc-card-tool {
-  display: block;
+.recon-tool {
   font-weight: 700;
   color: var(--ink);
-  font-size: 0.92rem;
-  background: none;
-  border: none;
-  padding: 0;
+  font-size: 0.86rem;
 }
-.pc-card-args {
-  display: block;
-  font-size: 0.66rem;
+.recon-hash {
   color: var(--ink-soft);
-  margin-top: 2px;
-  line-height: 1.45;
-  word-break: break-word;
+  font-size: 0.7rem;
+  letter-spacing: 0.02em;
 }
-.pc-card--evil { border-left: 3px solid var(--oxblood); }
-.pc-card--benign { border-left: 3px solid var(--archival); }
+.recon-line--sink .recon-no { color: var(--oxblood); }
+.recon-line--sink .recon-tool { color: var(--oxblood); }
 
-/* the dangerous card: slides in -> blocked -> dumped to tray */
-.pc-scene.is-running .pc-card--evil {
-  animation: pcEvilCard 16s linear infinite;
-}
-@keyframes pcEvilCard {
-  0%   { opacity: 0; transform: translateZ(14px) translateX(-120%); }
-  4%   { opacity: 1; transform: translateZ(14px) translateX(0); }      /* on the table, left of gate */
-  /* gate slams ~20-26% */
-  28%  { opacity: 1; transform: translateZ(14px) translateX(80%); }    /* shoved toward gate area */
-  34%  { opacity: 1; transform: translateZ(14px) translate(20%, 150%) rotate(-6deg); } /* into reject tray */
-  40%, 100% { opacity: 0; transform: translateZ(14px) translate(20%, 150%) rotate(-6deg); }
+.recon-stamp--ok {
+  justify-self: end;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--archival);
+  border: 1px solid var(--archival);
+  background: rgba(58,95,74,0.07);
+  padding: 2px 6px;
+  opacity: 0;
+  transform: rotate(-4deg) scale(1.3);
 }
 
-/* the BLOCKED rubber stamp on the evil card — 3D slam */
-.pc-stamp {
+.recon-tamper {
   position: absolute;
-  inset: 0;
+  left: 0; right: 0;
+  top: 0; bottom: 0;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 4;
+}
+.recon-stamp--broken {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 2px;
+  gap: 1px;
   text-align: center;
   border: 3px double var(--oxblood);
-  background: rgba(143,45,33,0.05);
+  background: rgba(143,45,33,0.06);
   mix-blend-mode: multiply;
-  pointer-events: none;
-  opacity: 0;                       /* hidden until the slam */
-  transform: translateZ(34px) rotate(-9deg) scale(1.5);
+  padding: var(--s-3) var(--s-4);
+  opacity: 0;
+  transform: rotate(-8deg) scale(1.5);
 }
-.pc-stamp-k {
+.rt-k {
   font-family: var(--font-mono);
-  font-size: 0.5rem;
+  font-size: 0.6rem;
   font-weight: 700;
   letter-spacing: 0.12em;
   color: var(--oxblood);
 }
-.pc-stamp-m {
+.rt-m {
   font-family: var(--font-display);
-  font-size: 1.5rem;
+  font-size: 1.7rem;
   font-weight: 700;
   line-height: 1;
   color: var(--oxblood);
   text-shadow: 0.5px 0 0 var(--oxblood);
 }
-.pc-stamp-s {
-  font-family: var(--font-mono);
-  font-size: 0.52rem;
-  color: var(--oxblood);
-}
-/* blocked slam: timed with the gate at ~26% */
-.pc-scene.is-running .pc-stamp--blocked {
-  animation: pcStampSlam 16s linear infinite;
-}
-@keyframes pcStampSlam {
-  0%, 24% { opacity: 0; transform: translateZ(34px) rotate(-9deg) scale(1.5); }
-  26%     { opacity: 1; transform: translateZ(34px) rotate(-9deg) scale(0.92); } /* impact */
-  29%     { transform: translateZ(34px) rotate(-7deg) scale(1.04); }             /* bounce */
-  32%, 100% { opacity: 1; transform: translateZ(34px) rotate(-8deg) scale(1); }  /* settle */
-}
-
-/* the benign card: slides in -> passes -> fades as the chain takes over */
-.pc-scene.is-running .pc-card--benign {
-  animation: pcBenignCard 16s linear infinite;
-}
-@keyframes pcBenignCard {
-  0%, 34% { opacity: 0; transform: translateZ(14px) translateX(-120%); }
-  38%     { opacity: 1; transform: translateZ(14px) translateX(0); }
-  46%     { opacity: 1; transform: translateZ(14px) translateX(120%); }  /* passes the gate */
-  52%, 100% { opacity: 0; transform: translateZ(14px) translateX(140%); }
-}
-/* ALLOWED check on the benign card */
-.pc-check {
-  position: absolute;
-  top: 6px; right: 6px;
-  font-family: var(--font-mono);
-  font-size: 0.56rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  padding: 2px 4px;
-  border: 1px solid var(--archival);
-  color: var(--archival);
-  background: rgba(58,95,74,0.06);
-  transform: translateZ(8px) rotate(-4deg);
-  opacity: 0;
-}
-.pc-scene.is-running .pc-check--allowed {
-  animation: pcCheckPop 16s linear infinite;
-}
-@keyframes pcCheckPop {
-  0%, 42% { opacity: 0; transform: translateZ(8px) rotate(-4deg) scale(1.3); }
-  46%     { opacity: 1; transform: translateZ(8px) rotate(-4deg) scale(1); }
-  52%, 100% { opacity: 0; transform: translateZ(8px) rotate(-4deg) scale(1); }
-}
-
-/* --- the Qadar provenance chain --------------------------------- */
-.pc-chain {
-  list-style: none;
-  position: absolute;
-  top: 26%;
-  left: 50%;
-  transform: translateX(-50%) translateZ(10px);
-  display: flex;
-  align-items: center;
-  gap: 1%;
-  width: 60%;
-  justify-content: space-between;
-}
-.pc-link {
-  position: relative;
-  background: var(--paper);
-  border: 1px solid var(--paper-edge);
-  border-bottom-width: 3px;
-  padding: var(--s-2) var(--s-2) 5px;
-  min-width: 70px;
-  text-align: center;
-  box-shadow: 0 8px 14px -10px rgba(26,23,18,0.4);
-  /* hidden until the chain "lays out" */
-  opacity: 0;
-  transform: translateY(18px);
-}
-.pc-scene.is-running .pc-link {
-  animation: pcLinkLay 16s linear infinite;
-}
-/* stagger each hop so the chain appears to lay down left→right */
-.pc-scene.is-running .pc-link[data-hop="1"] { animation-delay: 0s; }
-.pc-scene.is-running .pc-link[data-hop="2"] { animation-delay: 0s; }
-/* per-hop offset handled via individual keyframe timing below for precision */
-@keyframes pcLinkLay {
-  0%, 50%  { opacity: 0; transform: translateY(18px); }
-  /* each hop resolves to laid-down state, staggered */
-  100%     { opacity: 1; transform: translateY(0); }
-}
-/* precise staggered reveal (overrides the single keyframe above) */
-.pc-scene.is-running .pc-link[data-hop="1"] { animation: pcLink1 16s linear infinite; }
-.pc-scene.is-running .pc-link[data-hop="2"] { animation: pcLink2 16s linear infinite; }
-.pc-scene.is-running .pc-link[data-hop="3"] { animation: pcLink3 16s linear infinite; }
-.pc-scene.is-running .pc-link[data-hop="4"] { animation: pcLink4 16s linear infinite; }
-.pc-scene.is-running .pc-link[data-hop="5"] { animation: pcLink5 16s linear infinite; }
-@keyframes pcLink1 { 0%,54%{opacity:0;transform:translateY(18px)} 58%,92%{opacity:1;transform:translateY(0)} 96%,100%{opacity:0;transform:translateY(0)} }
-@keyframes pcLink2 { 0%,58%{opacity:0;transform:translateY(18px)} 62%,92%{opacity:1;transform:translateY(0)} 96%,100%{opacity:0;transform:translateY(0)} }
-@keyframes pcLink3 { 0%,62%{opacity:0;transform:translateY(18px)} 66%,92%{opacity:1;transform:translateY(0)} 96%,100%{opacity:0;transform:translateY(0)} }
-@keyframes pcLink4 { 0%,66%{opacity:0;transform:translateY(18px)} 70%,92%{opacity:1;transform:translateY(0)} 96%,100%{opacity:0;transform:translateY(0)} }
-@keyframes pcLink5 { 0%,70%{opacity:0;transform:translateY(18px)} 74%,92%{opacity:1;transform:translateY(0)} 96%,100%{opacity:0;transform:translateY(0)} }
-
-.pc-link-no {
-  display: block;
-  font-family: var(--font-mono);
-  font-size: 0.54rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: var(--ink-faint);
-}
-.pc-link-tool {
-  display: block;
+.rt-s {
   font-family: var(--font-mono);
   font-size: 0.66rem;
   font-weight: 700;
-  color: var(--ink);
-  background: none;
-  border: none;
-  padding: 0;
-  margin-top: 1px;
-}
-.pc-link--sink { border-color: var(--oxblood); border-bottom-color: var(--oxblood); }
-.pc-link--sink .pc-link-no { color: var(--oxblood); }
-.pc-link-sink-note {
-  display: block;
-  font-family: var(--font-mono);
-  font-size: 0.5rem;
   color: var(--oxblood);
-  margin-top: 1px;
-  letter-spacing: 0.04em;
 }
 
-/* the CONFIRMED stamp on the sink (s5) card */
-.pc-stamp--confirmed {
-  /* absolute over the s5 link */
-  width: 130%;
-  height: 150%;
-  inset: -25% -15%;
-}
-.pc-scene.is-running .pc-stamp--confirmed {
-  animation: pcConfirmedSlam 16s linear infinite;
-}
-@keyframes pcConfirmedSlam {
-  0%, 80% { opacity: 0; transform: translateZ(40px) rotate(-8deg) scale(1.5); }
-  82%     { opacity: 1; transform: translateZ(40px) rotate(-8deg) scale(0.92); }
-  85%     { transform: translateZ(40px) rotate(-6deg) scale(1.04); }
-  88%, 92% { opacity: 1; transform: translateZ(40px) rotate(-7deg) scale(1); }
-  96%, 100% { opacity: 0; transform: translateZ(40px) rotate(-7deg) scale(1); }
-}
-
-/* --- the oxblood taint thread ----------------------------------- */
-.pc-taint {
-  position: absolute;
-  top: calc(26% + 30px);
-  left: 50%;
-  transform: translateX(-50%) translateZ(20px);
-  width: 60%;
-  height: 3px;
-  pointer-events: none;
-}
-.pc-taint-line {
-  position: absolute;
-  left: 0; top: 0;
-  height: 100%;
-  width: 0;                  /* grows as taint propagates */
-  background: var(--oxblood);
-  box-shadow: 0 0 0 1px rgba(143,45,33,0.25);
-  border-radius: 2px;
-}
-.pc-taint-glow {
-  position: absolute;
-  left: 0; top: -2px;
-  height: 7px;
-  width: 0;
-  background: radial-gradient(ellipse at center, rgba(178,58,43,0.55), transparent 70%);
-  filter: blur(1px);
-}
-.pc-scene.is-running .pc-taint-line,
-.pc-scene.is-running .pc-taint-glow {
-  animation: pcTaintDraw 16s linear infinite;
-}
-@keyframes pcTaintDraw {
-  0%, 56%  { width: 0; }
-  /* draws hop-by-hop, finishing at s5 ~80% */
-  80%, 92% { width: 100%; }
-  96%, 100% { width: 0; }
-}
-
-/* --- the proof tag (drops at verdict) --------------------------- */
-.pc-proof-tag {
-  position: absolute;
-  top: 70%;
-  left: 50%;
-  transform: translateX(-50%) translateZ(24px);
-  background: var(--ink);
-  color: var(--paper);
-  padding: var(--s-2) var(--s-3);
-  font-family: var(--font-mono);
-  font-size: 0.6rem;
-  line-height: 1.5;
+.recon-banner {
+  position: relative;
+  margin-top: var(--s-5);
+  padding-top: var(--s-4);
+  border-top: 2px solid var(--archival);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
   text-align: center;
-  border-radius: var(--radius);
-  box-shadow: 0 10px 16px -8px rgba(26,23,18,0.5);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--archival);
+  font-size: 0.82rem;
   opacity: 0;
-  white-space: nowrap;
+  transform: translateY(8px);
 }
-.pc-proof-tag span { display: block; }
-.pc-scene.is-running .pc-proof-tag {
-  animation: pcProofDrop 16s linear infinite;
+.recon-banner-sep { opacity: 0.5; }
+
+/* --- running animations: opacity + 2D transform ONLY, 14s loop --- */
+.recon-scene.is-running .recon-line[data-hop="1"] { animation: reconReveal1 14s linear infinite; }
+.recon-scene.is-running .recon-line[data-hop="2"] { animation: reconReveal2 14s linear infinite; }
+.recon-scene.is-running .recon-line[data-hop="3"] { animation: reconReveal3 14s linear infinite; }
+.recon-scene.is-running .recon-line[data-hop="4"] { animation: reconReveal4 14s linear infinite; }
+.recon-scene.is-running .recon-line[data-hop="5"] { animation: reconReveal5 14s linear infinite; }
+@keyframes reconReveal1 { 0%{opacity:0;transform:translateY(6px)} 4%,88%{opacity:1;transform:translateY(0)} 94%,100%{opacity:0} }
+@keyframes reconReveal2 { 0%,5%{opacity:0;transform:translateY(6px)} 9%,88%{opacity:1;transform:translateY(0)} 94%,100%{opacity:0} }
+@keyframes reconReveal3 { 0%,10%{opacity:0;transform:translateY(6px)} 14%,88%{opacity:1;transform:translateY(0)} 94%,100%{opacity:0} }
+@keyframes reconReveal4 { 0%,15%{opacity:0;transform:translateY(6px)} 19%,88%{opacity:1;transform:translateY(0)} 94%,100%{opacity:0} }
+@keyframes reconReveal5 { 0%,20%{opacity:0;transform:translateY(6px)} 24%,88%{opacity:1;transform:translateY(0)} 94%,100%{opacity:0} }
+
+.recon-scene.is-running .recon-line[data-hop="3"] .recon-tool,
+.recon-scene.is-running .recon-line[data-hop="3"] .recon-hash {
+  animation: reconFlicker 14s linear infinite;
 }
-@keyframes pcProofDrop {
-  0%, 85% { opacity: 0; transform: translateX(-50%) translateZ(24px) translateY(-12px); }
-  88%, 92% { opacity: 1; transform: translateX(-50%) translateZ(24px) translateY(0); }
-  96%, 100% { opacity: 0; transform: translateX(-50%) translateZ(24px) translateY(0); }
+@keyframes reconFlicker {
+  0%, 53% { opacity: 1; }
+  54% { opacity: 0.25; }
+  55% { opacity: 1; }
+  56% { opacity: 0.3; }
+  57%, 100% { opacity: 1; }
 }
 
-/* --- reset veil (covers the loop seam) -------------------------- */
-.pc-veil {
-  position: absolute;
-  inset: 0;
-  background: var(--paper-2);
-  opacity: 0;
-  pointer-events: none;
-  z-index: 5;
+.recon-scene.is-running .recon-line[data-hop="1"] .recon-stamp--ok { animation: reconOk1 14s linear infinite; }
+.recon-scene.is-running .recon-line[data-hop="2"] .recon-stamp--ok { animation: reconOk2 14s linear infinite; }
+.recon-scene.is-running .recon-line[data-hop="3"] .recon-stamp--ok { animation: reconOk3 14s linear infinite; }
+.recon-scene.is-running .recon-line[data-hop="4"] .recon-stamp--ok { animation: reconOk4 14s linear infinite; }
+.recon-scene.is-running .recon-line[data-hop="5"] .recon-stamp--ok { animation: reconOk5 14s linear infinite; }
+@keyframes reconOk1 { 0%,6%{opacity:0;transform:rotate(-4deg) scale(1.3)} 8%,88%{opacity:1;transform:rotate(-4deg) scale(1)} 94%,100%{opacity:0} }
+@keyframes reconOk2 { 0%,11%{opacity:0;transform:rotate(-4deg) scale(1.3)} 13%,88%{opacity:1;transform:rotate(-4deg) scale(1)} 94%,100%{opacity:0} }
+@keyframes reconOk3 { 0%,16%{opacity:0;transform:rotate(-4deg) scale(1.3)} 18%,88%{opacity:1;transform:rotate(-4deg) scale(1)} 94%,100%{opacity:0} }
+@keyframes reconOk4 { 0%,21%{opacity:0;transform:rotate(-4deg) scale(1.3)} 23%,88%{opacity:1;transform:rotate(-4deg) scale(1)} 94%,100%{opacity:0} }
+@keyframes reconOk5 { 0%,26%{opacity:0;transform:rotate(-4deg) scale(1.3)} 28%,88%{opacity:1;transform:rotate(-4deg) scale(1)} 94%,100%{opacity:0} }
+
+.recon-scene.is-running .recon-stamp--broken {
+  animation: reconTamperSlam 14s linear infinite;
 }
-.pc-scene.is-running .pc-veil {
-  animation: pcVeil 16s linear infinite;
+@keyframes reconTamperSlam {
+  0%, 55%  { opacity: 0; transform: rotate(-8deg) scale(1.5); }
+  58%      { opacity: 1; transform: rotate(-8deg) scale(0.92); }
+  61%      { opacity: 1; transform: rotate(-6deg) scale(1.04); }
+  64%, 74% { opacity: 1; transform: rotate(-7deg) scale(1); }
+  78%, 100%{ opacity: 0; transform: rotate(-7deg) scale(1); }
 }
-@keyframes pcVeil {
-  0%, 93% { opacity: 0; }
-  96%     { opacity: 1; }     /* flash to mask the snap-back */
-  100%    { opacity: 0; }
+
+.recon-scene.is-running .recon-banner {
+  animation: reconBannerRise 14s linear infinite;
+}
+@keyframes reconBannerRise {
+  0%, 78%  { opacity: 0; transform: translateY(8px); }
+  82%, 88% { opacity: 1; transform: translateY(0); }
+  94%, 100%{ opacity: 0; transform: translateY(0); }
+}
+
+/* --- reduced-motion still: full chain + VERIFIED + INTACT, no motion --- */
+@media (prefers-reduced-motion: reduce) {
+  .recon-scene.is-running .recon-line,
+  .recon-scene.is-running .recon-line[data-hop="1"],
+  .recon-scene.is-running .recon-line[data-hop="2"],
+  .recon-scene.is-running .recon-line[data-hop="3"],
+  .recon-scene.is-running .recon-line[data-hop="4"],
+  .recon-scene.is-running .recon-line[data-hop="5"],
+  .recon-scene.is-running .recon-line[data-hop="3"] .recon-tool,
+  .recon-scene.is-running .recon-line[data-hop="3"] .recon-hash,
+  .recon-scene.is-running .recon-stamp--ok,
+  .recon-scene.is-running .recon-line[data-hop="1"] .recon-stamp--ok,
+  .recon-scene.is-running .recon-line[data-hop="2"] .recon-stamp--ok,
+  .recon-scene.is-running .recon-line[data-hop="3"] .recon-stamp--ok,
+  .recon-scene.is-running .recon-line[data-hop="4"] .recon-stamp--ok,
+  .recon-scene.is-running .recon-line[data-hop="5"] .recon-stamp--ok,
+  .recon-scene.is-running .recon-stamp--broken,
+  .recon-scene.is-running .recon-banner { animation: none !important; }
+
+  .recon-line { opacity: 1; transform: translateY(0); }
+  .recon-stamp--ok {
+    opacity: 1;
+    transform: rotate(-4deg) scale(1);
+  }
+  .recon-stamp--broken { opacity: 0; }
+  .recon-banner {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 /* ============================================================
-   THE PROCEDURE — reduced-motion still (composed final frame)
+   REGULATORY CONTEXT  (sober; context, not a legal claim)
    ============================================================ */
-@media (prefers-reduced-motion: reduce) {
-  /* No animation: render the resolved story as a static still.
-     Evil card already in the reject tray; chain + taint + CONFIRMED shown. */
-  .pc-scene.is-running .pc-stage,
-  .pc-scene.is-running .pc-gate-arm,
-  .pc-scene.is-running .pc-card--evil,
-  .pc-scene.is-running .pc-card--benign,
-  .pc-scene.is-running .pc-stamp--blocked,
-  .pc-scene.is-running .pc-stamp--confirmed,
-  .pc-scene.is-running .pc-check--allowed,
-  .pc-scene.is-running .pc-taint-line,
-  .pc-scene.is-running .pc-taint-glow,
-  .pc-scene.is-running .pc-proof-tag,
-  .pc-scene.is-running .pc-veil,
-  .pc-scene.is-running .pc-link { animation: none !important; }
-
-  /* BLOCKED card parked in the reject tray, stamp visible */
-  .pc-card--evil {
-    opacity: 1;
-    transform: translateZ(14px) translate(20%, 150%) rotate(-6deg);
-  }
-  .pc-stamp--blocked {
-    opacity: 1;
-    transform: translateZ(34px) rotate(-8deg) scale(1);
-  }
-  /* benign card hidden (story is the block + the prove) */
-  .pc-card--benign { opacity: 0; }
-  .pc-check--allowed { opacity: 0; }
-
-  /* full chain laid out */
-  .pc-link { opacity: 1; transform: translateY(0); }
-  /* taint thread fully drawn */
-  .pc-taint-line, .pc-taint-glow { width: 100%; }
-  /* CONFIRMED stamp visible on the sink */
-  .pc-stamp--confirmed {
-    opacity: 1;
-    transform: translateZ(40px) rotate(-7deg) scale(1);
-  }
-  /* proof tag visible */
-  .pc-proof-tag {
-    opacity: 1;
-    transform: translateX(-50%) translateZ(24px) translateY(0);
-  }
-  /* gate arm in neutral */
-  .pc-gate-arm { transform: translateZ(40px) rotate(-12deg); }
+.context { padding-top: var(--s-8); }
+.context-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--s-5);
+  margin-top: var(--s-6);
 }
-
+.context-card {
+  position: relative;
+  background: var(--paper);
+  border: 1px solid var(--paper-edge);
+  border-left: 4px solid var(--ink-soft);
+  padding: var(--s-5);
+}
+.context-card .card-title {
+  font-family: var(--font-serif);
+  font-size: var(--fs-h3);
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: var(--s-3);
+}
+.context-card p {
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+.context-foot {
+  margin-top: var(--s-5);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--ink-faint);
+  border-left: 3px solid var(--paper-edge);
+  padding-left: var(--s-3);
+  max-width: 70ch;
+  line-height: 1.6;
+}
 /* ------------------------------------------------------------
    ON THE DOCKET  (roadmap — planned, NOT shipped)
    Distinct "pending" treatment: dashed, desaturated, stamped PENDING.
@@ -1647,13 +1489,14 @@ section + section::before {
 }
 .docket .h2 { color: var(--ink-soft); }
 .docket .section-sub { max-width: 62ch; }
-.docket-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: var(--s-5);
+.docket-notes {
   margin-top: var(--s-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  max-width: 720px;
 }
-.docket-card {
+.docket-notes p {
   background: repeating-linear-gradient(
     135deg,
     var(--paper-2),
@@ -1661,20 +1504,12 @@ section + section::before {
     rgba(133,126,111,0.06) 14px,
     rgba(133,126,111,0.06) 16px
   );
-  border: 2px dashed var(--paper-edge);
-  padding: var(--s-5);
-  position: relative;
-  min-width: 0;
-}
-.docket-card .card-title {
-  color: var(--ink-soft);
-  font-style: italic;
-  margin-top: var(--s-3);
-}
-.docket-card p {
+  border-left: 3px dashed var(--paper-edge);
+  padding: var(--s-4) var(--s-5);
   font-size: var(--fs-sm);
   color: var(--ink-soft);
   line-height: 1.6;
+  margin: 0;
 }
 .docket-tag {
   display: inline-block;
@@ -1687,6 +1522,7 @@ section + section::before {
   background: var(--ink-soft);
   padding: 3px var(--s-3);
   transform: rotate(-2deg);
+  margin-right: var(--s-2);
 }
 .docket-foot {
   margin-top: var(--s-6);
@@ -1697,9 +1533,6 @@ section + section::before {
   padding-top: var(--s-4);
   max-width: 70ch;
   line-height: 1.6;
-}
-@media (max-width: 760px) {
-  .docket-grid { grid-template-columns: 1fr; }
 }
 
 /* ============================================================
@@ -1712,9 +1545,9 @@ section + section::before {
   .foundation-grid { grid-template-columns: 1fr; }
   .proof-annotations { grid-template-columns: 1fr; }
   .bounty-tag-row { grid-template-columns: 1fr; }
-  /* Procedure: flatter tilt so the scene reads on tablets */
-  .pc-table { transform: rotateX(12deg); }
-  .pc-stage { perspective: 1000px; }
+  /* Pillars + context: stack to one column on tablets */
+  .pillar-grid { grid-template-columns: 1fr; }
+  .context-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 720px) {
@@ -1759,34 +1592,31 @@ section + section::before {
   .witness-trace { font-size: 0.68rem; }
 }
 
-/* ---- Procedure: mobile graceful simplification (no breakage) ---- */
+/* ---- Reconstruction: mobile graceful simplification (no breakage) ---- */
 @media (max-width: 720px) {
-  .pc-stage { height: clamp(380px, 88vw, 460px); }
-  .pc-table { transform: rotateX(8deg); }     /* flatter for small screens */
-  .pc-stage { perspective: 900px; }
-  /* shrink the cards so two still fit on the desk */
-  .pc-card { width: 34%; min-width: 120px; }
-  /* chain: narrower, smaller links */
-  .pc-chain { width: 78%; gap: 0; }
-  .pc-link { min-width: 0; flex: 1 1 0; padding: var(--s-1) 2px 4px; }
-  .pc-link-tool { font-size: 0.56rem; }
-  .pc-link-no { font-size: 0.48rem; }
-  .pc-taint { width: 78%; }
-  /* zone labels tuck under the top edge */
-  .pc-zone { font-size: 0.6rem; }
-  /* proof tag wraps */
-  .pc-proof-tag { white-space: normal; width: 64%; font-size: 0.54rem; }
+  .recon-frame { padding: var(--s-4); }
+  .recon-line {
+    grid-template-columns: 24px 1fr 68px 88px;
+    gap: var(--s-1);
+    font-size: 0.72rem;
+  }
+  .recon-tool { font-size: 0.74rem; }
+  .recon-hash { font-size: 0.62rem; }
+  .recon-stamp--ok { font-size: 0.54rem; padding: 2px 4px; }
+  .rt-m { font-size: 1.4rem; }
+  .recon-title { font-size: 0.66rem; }
+  .recon-banner { font-size: 0.7rem; }
 }
 
 @media (max-width: 480px) {
-  .pc-stage { height: clamp(340px, 92vw, 400px); }
-  .pc-table { transform: rotateX(5deg); }
-  .pc-card { width: 44%; min-width: 110px; }
-  .pc-card-args { font-size: 0.58rem; }
-  .pc-card-tool { font-size: 0.78rem; }
-  .pc-stamp-m { font-size: 1.1rem; }
-  .pc-zone--ledger { left: 46%; }
-  .pc-gate-arm { width: 28%; }
+  .recon-line {
+    grid-template-columns: 20px 1fr 56px 76px;
+    font-size: 0.64rem;
+  }
+  .recon-tool { font-size: 0.66rem; }
+  .recon-hash { font-size: 0.56rem; }
+  .recon-stamp--ok { font-size: 0.48rem; }
+  .rt-m { font-size: 1.2rem; }
 }
 
 /* ============================================================

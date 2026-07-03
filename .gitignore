@@ -21,3 +21,8 @@ htmlcov/
 
 # Ledger (runtime artifact)
 *.ldg
+
+# Rust / qadar-core build artifacts
+qadar-core/target/
+**/target/
+Cargo.BAK.*

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["maturin>=1.14,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "qadar-core"
+version = "0.1.0"
+description = "Deterministic forensic engine core (Rust) for Qadar — behavior-identical taint kernel + Kani-proven lattice/sink invariants"
+requires-python = ">=3.9"
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Topic :: Security",
+]
+
+[tool.maturin]
+# Produces an importable native module `qadar_core`.
+module-name = "qadar_core"
+# abi3 wheel (stable across CPython 3.9+), matches pyo3 abi3-py39 feature.
+features = ["pyo3/abi3-py39"]

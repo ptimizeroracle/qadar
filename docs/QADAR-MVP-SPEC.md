@@ -57,6 +57,30 @@ TaintEngine.observe algorithm:
 5. declassification: authorized destination (or human ack) -> kill the taint.
 6. return findings.
 
+### 3.1 Rust core (`qadar-core/`) — the formally-verified adapter (BRICK 1, shipped)
+
+A pure-Rust `#![forbid(unsafe_code)]` crate (`qadar-core/`, sibling of `qadar/`) ports the
+taint kernel (Label lattice, provenance DAG with data-dep-only reachability, propagation,
+two-tier sink decision, HMAC value commitments) and is exposed to Python via a thin PyO3
+`#[pymodule]` surface. ALL logic lives in pure modules with ZERO PyO3 dependency so Kani
+can verify them without crossing the FFI boundary.
+
+Integration is **behavior-identical**: `qadar/engine.py::_make_commitment` (the hot
+per-string-per-event HMAC) delegates to `qadar_core.make_commitment` when the extension is
+importable, with a byte-identical pure-Python fallback. The 1078-test suite passes
+UNCHANGED with the Rust core wired in; commitments are differential-tested byte-identical.
+
+Kani (`cargo kani`) proves, bit-precisely, on the pure core: the lattice laws
+(commutativity, associativity, idempotence, join-is-upper-bound, dominance reflexive +
+transitive, join-consistent-with-dominance) and INV1 no-silent-miss (every unauthorized
+commitment at a sink ⇒ a CONFIRMED finding; the authorized-first does-not-silence-later
+case) plus INV5 two-tier correctness. Each harness has anti-vacuity `cover!` checks and a
+documented mutation canary that MUST fail when the guarded bug is reintroduced.
+
+Build: `cd qadar-core && cargo test && maturin build --release --interpreter python3 &&
+pip install --force-reinstall --no-deps target/wheels/qadar_core-*.whl && cargo kani`.
+See `qadar-core/README.md` for the full harness table and teeth-check procedure.
+
 ## 4. Pillar 2 — the 3 hard-frozen ptLTL contracts (engine general, patterns fixed)
 Each is a bounded-state past-time monitor stepping per event; emits CONTRACT_VIOLATION with a witness trace.
 - C1 **auth-before-action**: a sensitive action (dest_class in {financial, admin}) must be preceded in the

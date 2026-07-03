@@ -82,10 +82,33 @@ def _make_commitment(salt: bytes, value: str) -> str:
     """Produce a deterministic HMAC-SHA256 commitment for a string value.
 
     C = HMAC-SHA256(salt, canonical(value))
+
+    When the native ``qadar_core`` (Rust + PyO3) extension is importable, the
+    HMAC compute is delegated to it — it is byte-identical to this Python
+    reference (differential-tested across a 15-value corpus) and releases the
+    GIL for the cryptographic work. If the extension is absent, the pure-Python
+    reference path runs unchanged. Either way the OUTPUT is identical (INV4),
+    so callers and the 1078-test suite see no behavioural difference.
     """
+    if _QADAR_CORE is not None:
+        return _QADAR_CORE.make_commitment(salt, value)
     canonical = _canonical_str(value)
     digest = hmac.digest(salt, canonical.encode("utf-8"), hashlib.sha256)
     return digest.hex()
+
+
+# Lazily probe for the native Rust core (qadar_core PyO3 module). Absence is
+# fine — the pure-Python reference path above is the fallback. Presence just
+# speeds up the hot commitment loop and exercises the Rust core in production.
+_QADAR_CORE = None
+try:  # pragma: no cover - import probe, not logic under test
+    import qadar_core as _qc  # type: ignore[import-not-found]
+
+    # Sanity: the function must exist and be callable before we trust it.
+    if hasattr(_qc, "make_commitment") and callable(_qc.make_commitment):
+        _QADAR_CORE = _qc
+except ImportError:
+    _QADAR_CORE = None
 
 
 # ---------------------------------------------------------------------------

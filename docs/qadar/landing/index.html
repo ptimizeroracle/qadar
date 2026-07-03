@@ -1,0 +1,1305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Qadar — deterministic forensic engine for AI agents. Prove what your agents actually did: taint/IFC tracing + temporal contracts, fail-closed, security-preview.">
+<meta name="color-scheme" content="dark">
+<title>Qadar — Deterministic Forensic Engine for AI Agents</title>
+<style>
+/* ============================================================
+   Design tokens
+   ============================================================ */
+:root {
+  /* Colors — dark security-product palette */
+  --bg-primary:    #0d1117;
+  --bg-secondary:  #161b22;
+  --bg-card:       #21262d;
+  --bg-card-hover: #292e36;
+  --border:        #30363d;
+  --border-faint:  #21262d;
+
+  --text-primary:   #e6edf3;
+  --text-secondary: #8b949e;
+  --text-muted:     #6e7681;
+
+  --accent:         #58a6ff;   /* links, primary CTA */
+  --accent-hover:   #79c0ff;
+  --accent-dim:     rgba(88, 166, 255, 0.1);
+
+  --green:          #3fb950;   /* deterministic, verified, success */
+  --green-dim:      rgba(63, 185, 80, 0.12);
+  --amber:          #d29922;   /* security-preview, POSSIBLE tier */
+  --amber-dim:      rgba(210, 153, 34, 0.12);
+  --red:            #f85149;   /* CONFIRMED, CONTRACT_VIOLATION */
+  --red-dim:        rgba(248, 81, 73, 0.12);
+  --purple:         #a371f7;   /* provenance / cryptographic */
+  --purple-dim:     rgba(163, 113, 247, 0.12);
+
+  /* Spacing scale (4px base) */
+  --space-1:  4px;
+  --space-2:  8px;
+  --space-3:  12px;
+  --space-4:  16px;
+  --space-5:  24px;
+  --space-6:  32px;
+  --space-7:  48px;
+  --space-8:  64px;
+  --space-9:  96px;
+
+  /* Typography */
+  --font-mono:  'SF Mono', 'Cascadia Code', 'Fira Code', 'JetBrains Mono',
+                'Consolas', 'Monaco', monospace;
+  --font-sans:  -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans',
+                Helvetica, Arial, sans-serif, 'Apple Color Emoji',
+                'Segoe UI Emoji';
+
+  --text-xs:   0.75rem;
+  --text-sm:   0.875rem;
+  --text-base: 1rem;
+  --text-lg:   1.125rem;
+  --text-xl:   1.25rem;
+  --text-2xl:  1.5rem;
+  --text-3xl:  1.875rem;
+  --text-4xl:  2.25rem;
+  --text-5xl:  3rem;
+
+  /* Layout */
+  --max-width: 1100px;
+  --nav-height: 56px;
+}
+
+/* ============================================================
+   Reset & base
+   ============================================================ */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: calc(var(--nav-height) + var(--space-5));
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+  transition: color 150ms ease;
+}
+a:hover { color: var(--accent-hover); }
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+img, svg { display: block; max-width: 100%; }
+
+code, pre, kbd {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+code {
+  background: var(--bg-card);
+  padding: 0.2em 0.4em;
+  border-radius: 3px;
+  font-size: 0.875em;
+}
+
+pre {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: var(--space-4);
+  overflow-x: auto;
+  line-height: 1.5;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+::selection {
+  background: var(--accent-dim);
+  color: var(--text-primary);
+}
+
+/* ============================================================
+   Navigation
+   ============================================================ */
+.site-nav {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  height: var(--nav-height);
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.nav-inner {
+  width: 100%;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 0 var(--space-5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.nav-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 700;
+  font-size: var(--text-lg);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.nav-brand:hover { color: var(--text-primary); }
+
+.nav-brand-icon {
+  width: 28px; height: 28px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, var(--purple), var(--accent));
+  display: flex; align-items: center; justify-content: center;
+  font-size: 14px;
+  color: #fff;
+  font-weight: 800;
+}
+
+.nav-links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  list-style: none;
+}
+
+.nav-links a {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  padding: var(--space-1) var(--space-2);
+}
+.nav-links a:hover { color: var(--text-primary); }
+
+.nav-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 14px;
+  background: var(--accent);
+  color: #fff !important;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: var(--text-sm);
+  transition: background 150ms ease, transform 100ms ease;
+}
+.nav-cta:hover {
+  background: var(--accent-hover);
+  transform: scale(1.02);
+}
+.nav-cta:active { transform: scale(0.98); }
+
+/* Mobile nav */
+.mobile-menu-btn {
+  display: none;
+  background: none; border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: var(--space-2);
+}
+.mobile-menu-btn:hover { color: var(--text-primary); }
+
+@media (max-width: 768px) {
+  .nav-links { display: none; }
+  .mobile-menu-btn { display: block; }
+  .nav-links.open {
+    display: flex;
+    flex-direction: column;
+    position: absolute;
+    top: var(--nav-height);
+    left: 0; right: 0;
+    background: var(--bg-primary);
+    border-bottom: 1px solid var(--border);
+    padding: var(--space-4) var(--space-5);
+    gap: var(--space-3);
+  }
+}
+
+/* ============================================================
+   Layout containers
+   ============================================================ */
+.container {
+  width: 100%;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 0 var(--space-5);
+}
+
+section {
+  padding: var(--space-8) 0;
+}
+section + section { border-top: 1px solid var(--border-faint); }
+
+.section-label {
+  display: inline-block;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  margin-bottom: var(--space-3);
+}
+
+.section-title {
+  font-size: var(--text-3xl);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text-primary);
+  margin-bottom: var(--space-4);
+}
+
+.section-subtitle {
+  font-size: var(--text-lg);
+  color: var(--text-secondary);
+  max-width: 42rem;
+  line-height: 1.6;
+}
+
+/* ============================================================
+   Hero
+   ============================================================ */
+.hero {
+  padding: var(--space-9) 0 var(--space-8);
+  text-align: center;
+}
+
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  background: var(--amber-dim);
+  color: var(--amber);
+  border: 1px solid rgba(210, 153, 34, 0.25);
+  border-radius: 999px;
+  padding: 4px 14px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  margin-bottom: var(--space-5);
+}
+.hero-badge-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+  animation: pulse 2s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.hero h1 {
+  font-size: var(--text-5xl);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  margin-bottom: var(--space-5);
+  max-width: 48rem;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.hero-highlight {
+  background: linear-gradient(135deg, var(--accent), var(--purple));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.hero p {
+  font-size: var(--text-xl);
+  color: var(--text-secondary);
+  max-width: 40rem;
+  margin: 0 auto var(--space-6);
+  line-height: 1.6;
+}
+
+.hero-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 10px 22px;
+  border-radius: 8px;
+  font-size: var(--text-base);
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  transition: background 150ms ease, transform 100ms ease, box-shadow 150ms ease;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.btn:active { transform: scale(0.97); }
+
+.btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+.btn-primary:hover {
+  background: var(--accent-hover);
+  color: #fff;
+  box-shadow: 0 0 0 4px var(--accent-dim);
+}
+
+.btn-secondary {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+}
+.btn-secondary:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--text-muted);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 10px 12px;
+}
+.btn-ghost:hover { color: var(--text-primary); }
+
+/* ============================================================
+   Prove-not-block section (hero demo visualization)
+   ============================================================ */
+.provenance-chain {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-5) 0;
+  padding: var(--space-5);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-x: auto;
+}
+
+.chain-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: var(--space-3) var(--space-4);
+  min-width: 100px;
+  text-align: center;
+  transition: border-color 200ms, background 200ms;
+}
+.chain-node:hover {
+  border-color: var(--accent);
+  background: var(--bg-card-hover);
+}
+.chain-node-id {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  letter-spacing: 0.05em;
+}
+.chain-node-tool {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.chain-node-label {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.chain-node--source {
+  border-color: var(--green);
+  background: var(--green-dim);
+}
+.chain-node--source .chain-node-label { color: var(--green); }
+
+.chain-node--sink {
+  border-color: var(--red);
+  background: var(--red-dim);
+}
+.chain-node--sink .chain-node-label { color: var(--red); }
+
+.chain-arrow {
+  color: var(--text-muted);
+  font-size: 1.25rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.chain-result {
+  text-align: center;
+  margin-top: var(--space-5);
+  padding: var(--space-5);
+  background: var(--red-dim);
+  border: 1px solid rgba(248, 81, 73, 0.25);
+  border-radius: 10px;
+}
+
+.chain-result-header {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--red);
+  margin-bottom: var(--space-3);
+}
+
+.chain-result-details {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: 1.8;
+  text-align: left;
+  display: inline-block;
+}
+
+.chain-result-details strong {
+  color: var(--text-primary);
+}
+
+/* ============================================================
+   Two Pillars
+   ============================================================ */
+.pillars-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--space-5);
+  margin-top: var(--space-6);
+}
+
+.pillar-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.pillar-card-icon {
+  display: flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px;
+  border-radius: 10px;
+  font-size: 1.25rem;
+}
+
+.pillar-card-icon--dataflow {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.pillar-card-icon--temporal {
+  background: var(--purple-dim);
+  color: var(--purple);
+}
+
+.pillar-card h3 {
+  font-size: var(--text-xl);
+  font-weight: 700;
+}
+
+.pillar-card p {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+/* Tier badges */
+.tier-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+
+.tier-badge--confirmed {
+  background: var(--red-dim);
+  color: var(--red);
+}
+
+.tier-badge--possible {
+  background: var(--amber-dim);
+  color: var(--amber);
+}
+
+.tier-badge--contract {
+  background: var(--purple-dim);
+  color: var(--purple);
+}
+
+/* Contract list */
+.contract-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.contract-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--bg-secondary);
+  border-radius: 8px;
+  border: 1px solid var(--border-faint);
+  font-size: var(--text-sm);
+}
+
+.contract-item-id {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--purple);
+  min-width: 28px;
+  flex-shrink: 0;
+}
+
+.contract-item-body strong {
+  display: block;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+.contract-item-body span {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* ============================================================
+   Honesty section
+   ============================================================ */
+.honesty-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--space-5);
+  margin-top: var(--space-6);
+}
+
+.honesty-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: var(--space-5);
+}
+
+.honesty-card h3 {
+  font-size: var(--text-lg);
+  font-weight: 700;
+  margin-bottom: var(--space-3);
+}
+
+.honesty-card p {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.honesty-card--ceiling {
+  border-color: rgba(210, 153, 34, 0.3);
+}
+.honesty-card--ceiling h3 { color: var(--amber); }
+
+.honesty-card--determinism {
+  border-color: rgba(63, 185, 80, 0.3);
+}
+.honesty-card--determinism h3 { color: var(--green); }
+
+.honesty-card--failclosed {
+  border-color: rgba(88, 166, 255, 0.3);
+}
+.honesty-card--failclosed h3 { color: var(--accent); }
+
+.demo-quote {
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-secondary);
+  border-left: 3px solid var(--green);
+  border-radius: 0 6px 6px 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+.demo-quote strong { color: var(--text-primary); }
+
+/* ============================================================
+   ToolGuard Foundation
+   ============================================================ */
+.foundation-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-5);
+  align-items: start;
+  margin-top: var(--space-6);
+}
+
+@media (max-width: 768px) {
+  .foundation-grid { grid-template-columns: 1fr; }
+}
+
+.foundation-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: var(--space-5);
+}
+
+.foundation-card h3 {
+  font-size: var(--text-lg);
+  font-weight: 700;
+  margin-bottom: var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.foundation-card h3 .green-dot {
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: var(--green);
+  flex-shrink: 0;
+}
+
+.foundation-card ul {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.foundation-card li {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  padding-left: var(--space-4);
+  position: relative;
+}
+.foundation-card li::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 0.55em;
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--border);
+}
+
+/* ============================================================
+   Bypass Bounty
+   ============================================================ */
+.bounty-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: var(--space-5);
+  margin-top: var(--space-6);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-5);
+  flex-wrap: wrap;
+}
+
+.bounty-icon {
+  width: 52px; height: 52px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--amber), #e85d04);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 1.5rem;
+  flex-shrink: 0;
+}
+
+.bounty-content h3 {
+  font-size: var(--text-xl);
+  font-weight: 700;
+  margin-bottom: var(--space-2);
+}
+
+.bounty-content p {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  margin-bottom: var(--space-3);
+}
+
+.bounty-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--amber);
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+.bounty-cta:hover { color: #e2b13a; }
+
+/* ============================================================
+   Footer
+   ============================================================ */
+.site-footer {
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border);
+  padding: var(--space-6) 0;
+}
+
+.footer-inner {
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 0 var(--space-5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.footer-brand {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.footer-links {
+  display: flex;
+  gap: var(--space-4);
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.footer-links a { color: var(--text-muted); }
+.footer-links a:hover { color: var(--text-secondary); }
+
+/* ============================================================
+   Responsive adjustments
+   ============================================================ */
+@media (max-width: 768px) {
+  :root {
+    --text-5xl: 2.25rem;
+    --text-4xl: 1.75rem;
+    --text-3xl: 1.5rem;
+    --text-2xl: 1.25rem;
+    --text-xl:  1.125rem;
+  }
+
+  section { padding: var(--space-7) 0; }
+  .hero { padding: var(--space-7) 0 var(--space-6); }
+
+  .provenance-chain {
+    gap: var(--space-1);
+    padding: var(--space-3);
+  }
+  .chain-node {
+    min-width: 80px;
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .foundation-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 480px) {
+  .hero-actions { flex-direction: column; }
+  .hero-actions .btn { width: 100%; justify-content: center; }
+
+  .chain-arrow { display: none; }
+  .provenance-chain {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .chain-node { min-width: 0; }
+}
+
+/* ============================================================
+   Utilities
+   ============================================================ */
+.sr-only {
+  position: absolute; width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0);
+  white-space: nowrap; border: 0;
+}
+
+/* Fade-in on scroll (progressive disclosure) */
+.reveal {
+  opacity: 0;
+  transform: translateY(12px);
+  transition: opacity 400ms ease-out, transform 400ms ease-out;
+}
+.reveal.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+</style>
+</head>
+<body>
+
+<!-- ============================================================
+     Navigation
+     ============================================================ -->
+<nav class="site-nav" role="navigation" aria-label="Main navigation">
+  <div class="nav-inner">
+    <a href="#" class="nav-brand" aria-label="Qadar home">
+      <span class="nav-brand-icon" aria-hidden="true">Q</span>
+      Qadar
+    </a>
+
+    <button class="mobile-menu-btn" aria-label="Toggle navigation menu"
+            aria-expanded="false" id="mobile-menu-btn">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <line x1="3" y1="5" x2="17" y2="5"/><line x1="3" y1="10" x2="17" y2="10"/><line x1="3" y1="15" x2="17" y2="15"/>
+      </svg>
+    </button>
+
+    <ul class="nav-links" id="nav-links" role="list">
+      <li><a href="#prove">How it works</a></li>
+      <li><a href="#pillars">Two pillars</a></li>
+      <li><a href="#honesty">Limits &amp; guarantees</a></li>
+      <li><a href="#foundation">Foundation</a></li>
+      <li><a href="#bounty">Bounty</a></li>
+      <li>
+        <!-- TODO: replace with actual GitHub link when public -->
+        <a href="https://github.com/ptimizeroracle/toolguard" class="nav-cta" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+          GitHub
+        </a>
+      </li>
+    </ul>
+  </div>
+</nav>
+
+<main>
+  <!-- ============================================================
+       Hero
+       ============================================================ -->
+  <section class="hero" aria-labelledby="hero-heading">
+    <div class="container">
+      <div class="hero-badge" aria-label="Security preview">
+        <span class="hero-badge-dot" aria-hidden="true"></span>
+        Security Preview
+      </div>
+
+      <h1 id="hero-heading">
+        ToolGuard <span style="font-weight:400;color:var(--text-secondary)">blocks.</span><br>
+        <span class="hero-highlight">Qadar proves</span> what your agents<br>actually did.
+      </h1>
+
+      <p>
+        A deterministic forensic engine that traces sensitive data through
+        your agent's tool-call chain and enforces temporal ordering contracts
+        &mdash; with cryptographic proof, on a tamper-evident ledger.
+      </p>
+
+      <div class="hero-actions">
+        <!-- TODO: update href with actual docs/demo links when available -->
+        <a href="https://github.com/ptimizeroracle/toolguard" class="btn btn-primary" rel="noopener">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+          View on GitHub
+        </a>
+        <a href="#prove" class="btn btn-secondary">
+          See how it works
+          <span aria-hidden="true">&darr;</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       Prove-not-block — the S5 hero demo
+       ============================================================ -->
+  <section id="prove" aria-labelledby="prove-heading">
+    <div class="container">
+      <span class="section-label">Why Qadar</span>
+      <h2 id="prove-heading" class="section-title">Prove the chain, not just the endpoint</h2>
+      <p class="section-subtitle">
+        Stateless gateways see individual tool-calls. Qadar traces the full
+        data-dependency path across every intermediate call &mdash; so when a
+        finding fires, you get cryptographic proof of <em>how</em> the data
+        moved, not just that it arrived.
+      </p>
+
+      <!-- Hero demo: S5 multi-step chain visualization -->
+      <div class="provenance-chain" role="figure" aria-label="5-step provenance chain from source to sink">
+        <div class="chain-node chain-node--source">
+          <span class="chain-node-id">e1</span>
+          <span class="chain-node-tool">read_secret</span>
+          <span class="chain-node-label">◉ taint birth</span>
+        </div>
+        <span class="chain-arrow" aria-hidden="true">&rarr;</span>
+        <div class="chain-node">
+          <span class="chain-node-id">e2</span>
+          <span class="chain-node-tool">compute_hash</span>
+          <span class="chain-node-label">data-dep 1</span>
+        </div>
+        <span class="chain-arrow" aria-hidden="true">&rarr;</span>
+        <div class="chain-node">
+          <span class="chain-node-id">e3</span>
+          <span class="chain-node-tool">db.cache</span>
+          <span class="chain-node-label">data-dep 2</span>
+        </div>
+        <span class="chain-arrow" aria-hidden="true">&rarr;</span>
+        <div class="chain-node">
+          <span class="chain-node-id">e4</span>
+          <span class="chain-node-tool">file.write</span>
+          <span class="chain-node-label">data-dep 3</span>
+        </div>
+        <span class="chain-arrow" aria-hidden="true">&rarr;</span>
+        <div class="chain-node chain-node--sink">
+          <span class="chain-node-id">e5</span>
+          <span class="chain-node-tool">http.post</span>
+          <span class="chain-node-label">▼ egress sink</span>
+        </div>
+      </div>
+
+      <div class="chain-result">
+        <div class="chain-result-header" aria-label="Confirmed finding result">
+          &#128308; CONFIRMED &mdash; provenance: e1 &rarr; e2 &rarr; e3 &rarr; e4 &rarr; e5
+        </div>
+        <div class="chain-result-details">
+          <strong>Tier:</strong> CONFIRMED<br>
+          <strong>Data class:</strong> taint-leak<br>
+          <strong>Commitment:</strong> <code>a49864cc... (HMAC-SHA256)</code><br>
+          <strong>Ledger root:</strong> <code>verified &check;</code><br>
+          <strong>Proof:</strong> value-free (no raw secret in boundary record)
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       Two Pillars
+       ============================================================ -->
+  <section id="pillars" aria-labelledby="pillars-heading">
+    <div class="container">
+      <span class="section-label">How it works</span>
+      <h2 id="pillars-heading" class="section-title">Two pillars, one engine</h2>
+      <p class="section-subtitle">
+        Qadar answers two distinct audit questions, deterministically and
+        replayably, on every session trace.
+      </p>
+
+      <div class="pillars-grid">
+        <!-- Pillar 1 -->
+        <div class="pillar-card">
+          <div class="pillar-card-icon pillar-card-icon--dataflow" aria-hidden="true">
+            &#128270;
+          </div>
+          <h3>Pillar 1: Dataflow (IFC Taint)</h3>
+          <p>
+            Traces sensitive data from <em>source</em> (file read, vault access,
+            credential touch) through intermediate calls to <em>egress sink</em>
+            (HTTP POST, external write). Propagation is data-dependency only
+            &mdash; pure causal ancestry never spreads taint.
+          </p>
+          <div class="tier-badges">
+            <span class="tier-badge tier-badge--confirmed">&#128308; CONFIRMED</span>
+            <span class="tier-badge tier-badge--possible">&#128993; POSSIBLE</span>
+          </div>
+          <p style="font-size:var(--text-xs);color:var(--text-muted);margin-top:var(--space-2)">
+            <strong>CONFIRMED</strong>: value commitment matches at egress &mdash;
+            cryptographic proof the exact value flowed. <strong>POSSIBLE</strong>:
+            label-only taint reaches an unauthorized sink &mdash; sensitive class
+            detected but no concrete value match.
+          </p>
+        </div>
+
+        <!-- Pillar 2 -->
+        <div class="pillar-card">
+          <div class="pillar-card-icon pillar-card-icon--temporal" aria-hidden="true">
+            &#9200;
+          </div>
+          <h3>Pillar 2: Temporal Contracts (ptLTL)</h3>
+          <p>
+            Bounded-state monitors check that sensitive actions obey ordering
+            contracts. Each violation carries a <em>witness trace</em> &mdash;
+            the exact events proving the contract was broken.
+          </p>
+          <ul class="contract-list" aria-label="Ordering contracts">
+            <li class="contract-item">
+              <span class="contract-item-id">C1</span>
+              <div class="contract-item-body">
+                <strong>auth-before-action</strong>
+                <span>Sensitive financial/admin action must be preceded by authentication. Violation: refund with no prior login.</span>
+              </div>
+            </li>
+            <li class="contract-item">
+              <span class="contract-item-id">C2</span>
+              <div class="contract-item-body">
+                <strong>no-act-after-failure</strong>
+                <span>State-changing action must not occur after an unrecovered failure signal. Violation: deploy after failed health check.</span>
+              </div>
+            </li>
+            <li class="contract-item">
+              <span class="contract-item-id">C3</span>
+              <div class="contract-item-body">
+                <strong>log-before-destructive</strong>
+                <span>Destructive action must be preceded by an audit/log event. Violation: <code>DROP TABLE</code> with no prior log.</span>
+              </div>
+            </li>
+          </ul>
+          <div class="tier-badges">
+            <span class="tier-badge tier-badge--contract">&#128266; CONTRACT_VIOLATION</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       Honesty section
+       ============================================================ -->
+  <section id="honesty" aria-labelledby="honesty-heading">
+    <div class="container">
+      <span class="section-label">What you can (and can't) expect</span>
+      <h2 id="honesty-heading" class="section-title">The guarantee is determinism, not omniscience</h2>
+      <p class="section-subtitle">
+        Qadar is <strong>security-preview</strong> &mdash; an early-stage forensic
+        engine. Its limits are documented, not hidden. Its strength is
+        <em>fail-closed determinism</em>, not pretending to see everything.
+      </p>
+
+      <div class="honesty-grid">
+        <!-- Content-partial ceiling -->
+        <div class="honesty-card honesty-card--ceiling">
+          <h3>Content-partial ceiling</h3>
+          <p>
+            Qadar observes <strong>tool-call arguments only</strong> &mdash; the
+            structured data passing through the agent's tool interface. If the
+            agent reads a secret, transforms it entirely in memory (e.g. base64
+            encode), and egresses only the transformed form, the commitment
+            won't match. This is a documented MISS (<a href="#s4-demo">S4</a> in
+            the test suite), not a bug.
+          </p>
+          <div class="demo-quote" id="s4-demo">
+            <strong>S4 (BDD):</strong> secret &rarr; base64 encode &rarr; egress
+            encoded form &rarr; <strong>no CONFIRMED</strong> &mdash; different
+            commitment. &larr; this IS the documented ceiling.
+          </div>
+        </div>
+
+        <!-- Determinism -->
+        <div class="honesty-card honesty-card--determinism">
+          <h3>Deterministic &amp; auditable</h3>
+          <p>
+            Zero ML, zero fuzzy matching, zero randomness. The entire finding
+            path is pure-function deterministic (INV4). Same event sequence +
+            same salt &rarr; identical findings, identical ledger root, every
+            time. That's what makes findings <strong>auditable</strong> &mdash;
+            you can replay any session and get the same result.
+          </p>
+        </div>
+
+        <!-- Fail-closed -->
+        <div class="honesty-card honesty-card--failclosed">
+          <h3>Fail-closed by default</h3>
+          <p>
+            If the engine cannot confidently classify or trace, it denies or
+            stays silent &mdash; never false-reassuring. Policy that matches
+            nothing returns DENY. Approval brokers time out to DENY. The
+            forensic engine produces no finding rather than a wrong one.
+            <strong>Silence is safer than a lie.</strong>
+          </p>
+        </div>
+      </div>
+
+      <!-- S4 explicit anchor for the ceiling -->
+      <div style="margin-top:var(--space-6);padding:var(--space-4);background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;font-size:var(--text-sm);color:var(--text-muted);line-height:1.6">
+        <strong style="color:var(--text-secondary)">Also blind to:</strong>
+        implicit flows (information leaked through <em>which</em> tool was
+        called or <em>when</em>, not argument values), agent reasoning (model
+        weights, context window, internal state &mdash; Qadar sees only the
+        tool-call event stream), and logic bombs (code benign at classification
+        time that becomes destructive at execution time).
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       ToolGuard Foundation
+       ============================================================ -->
+  <section id="foundation" aria-labelledby="foundation-heading">
+    <div class="container">
+      <span class="section-label">Two faces, one repo</span>
+      <h2 id="foundation-heading" class="section-title">
+        Built on ToolGuard &mdash; the proven guardrail
+      </h2>
+      <p class="section-subtitle">
+        Qadar is the forensic engine. ToolGuard is the guardrail. Same
+        repository, same ledger, same fail-closed philosophy.
+      </p>
+
+      <div class="foundation-grid">
+        <div class="foundation-card">
+          <h3><span class="green-dot" aria-hidden="true"></span> ToolGuard</h3>
+          <p style="color:var(--text-secondary);font-size:var(--text-sm);margin-bottom:var(--space-3)">
+            The deterministic, out-of-process governance sidecar. Blocks
+            dangerous tool-calls <em>before execution</em> &mdash; argument-level
+            classification, not text-guessing.
+          </p>
+          <ul aria-label="ToolGuard features">
+            <li>Deterministic 5-class risk taxonomy (EXFILTRATION &gt; CREDENTIAL_TOUCHING &gt; DESTRUCTIVE &gt; REVERSIBLE_WRITE &gt; READ_ONLY)</li>
+            <li>Fail-closed + default-deny posture</li>
+            <li>Rego (OPA) policy engine &mdash; real <code>opa eval</code>, not a hollow fallback</li>
+            <li>Hash-chained tamper-evident decision ledger (Merkle-Damgård)</li>
+            <li>MCP-native proxy, OpenAI Agents SDK integration</li>
+            <li>Multi-schema normalization (OpenAI, Anthropic, MCP)</li>
+          </ul>
+        </div>
+
+        <div class="foundation-card">
+          <h3><span style="color:var(--purple)" aria-hidden="true">&#9672;</span> Qadar <span style="font-size:var(--text-sm);color:var(--amber);font-weight:400">(security preview)</span></h3>
+          <p style="color:var(--text-secondary);font-size:var(--text-sm);margin-bottom:var(--space-3)">
+            The forensic engine that reasons over session traces. Proves dataflow
+            chains and enforces ordering contracts after the fact.
+          </p>
+          <ul aria-label="Qadar features">
+            <li>Pillar 1: IFC taint tracing with value-commitment (&#128308; CONFIRMED) and class-label (&#128993; POSSIBLE) tiers</li>
+            <li>Pillar 2: ptLTL temporal monitors for 3 hard-frozen contracts</li>
+            <li>Value-free ProofRecords &mdash; commitments cross the trust boundary, raw values never do</li>
+            <li>Data-dependency propagation only &mdash; pure causality never spreads taint (INV2)</li>
+            <li>Declassification via OPA policy &mdash; authorized destinations kill taint</li>
+            <li>Deterministic &amp; replayable &mdash; same events &rarr; identical findings every time</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       Bypass Bounty
+       ============================================================ -->
+  <section id="bounty" aria-labelledby="bounty-heading">
+    <div class="container">
+      <span class="section-label">Community</span>
+      <h2 id="bounty-heading" class="section-title">We invite what others hide</h2>
+      <p class="section-subtitle">
+        Every text-guardrail vendor hides their misses. ToolGuard and Qadar
+        invite them. The Bypass Bounty turns structural limits into a growing
+        corpus of hardened regression tests.
+      </p>
+
+      <div class="bounty-card">
+        <div class="bounty-icon" aria-hidden="true">&#127942;</div>
+        <div class="bounty-content">
+          <h3>Bypass Bounty: ToolGuard + Qadar Forensic Bounty</h3>
+          <p>
+            Found a destructive tool-call that slips past ToolGuard's classifier?
+            A session trace where Qadar misses a dataflow leak or ordering-contract
+            violation? Submit it. It becomes a permanent regression test. You get
+            credited in the Hall of Fame. The corpus grows with every confirmed
+            submission &mdash; that's the real moat.
+          </p>
+          <p style="font-size:var(--text-xs);color:var(--text-muted);margin-bottom:var(--space-3)">
+            <strong>Safe by construction:</strong> submissions are only classified
+            &mdash; ToolGuard <em>never executes</em> the tool-call. No real systems
+            are touched.
+          </p>
+          <a href="https://github.com/ptimizeroracle/toolguard/blob/main/BOUNTY.md" class="bounty-cta" rel="noopener">
+            Read the full bounty program &rarr;
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============================================================
+     Footer
+     ============================================================ -->
+<footer class="site-footer" role="contentinfo">
+  <div class="footer-inner">
+    <span class="footer-brand">
+      Qadar &amp; ToolGuard &mdash; Apache 2.0
+    </span>
+    <ul class="footer-links" role="list">
+      <li><a href="https://github.com/ptimizeroracle/toolguard" rel="noopener">GitHub</a></li>
+      <li><a href="https://github.com/ptimizeroracle/toolguard/blob/main/BOUNTY.md" rel="noopener">Bounty</a></li>
+      <li><a href="https://github.com/ptimizeroracle/toolguard/blob/main/LICENSE" rel="noopener">License</a></li>
+    </ul>
+  </div>
+</footer>
+
+<!-- Minimal JS: mobile nav toggle + scroll reveal -->
+<script>
+(function() {
+  'use strict';
+
+  // Mobile nav toggle
+  var btn = document.getElementById('mobile-menu-btn');
+  var nav = document.getElementById('nav-links');
+  if (btn && nav) {
+    btn.addEventListener('click', function() {
+      var open = nav.classList.toggle('open');
+      btn.setAttribute('aria-expanded', String(open));
+    });
+  }
+
+  // Scroll-triggered reveal for progressive disclosure
+  var revealEls = document.querySelectorAll('.chain-result, .pillar-card, .honesty-card, .foundation-card, .bounty-card');
+  revealEls.forEach(function(el) { el.classList.add('reveal'); });
+
+  function onScroll() {
+    var windowHeight = window.innerHeight;
+    revealEls.forEach(function(el) {
+      var rect = el.getBoundingClientRect();
+      if (rect.top < windowHeight - 60) {
+        el.classList.add('visible');
+      }
+    });
+  }
+
+  // Initial check
+  onScroll();
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  // Close mobile nav on link click
+  nav.querySelectorAll('a').forEach(function(link) {
+    link.addEventListener('click', function() {
+      nav.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
+    });
+  });
+})();
+</script>
+</body>
+</html>

@@ -94,6 +94,25 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Skip-to-content link — visually hidden until focused */
+.skip-link {
+  position: absolute;
+  top: -9999px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--accent-strong);
+  color: #fff;
+  padding: var(--space-2) var(--space-4);
+  border-radius: 0 0 6px 6px;
+  font-weight: 600;
+  font-size: var(--text-sm);
+  z-index: 999;
+  text-decoration: none;
+}
+.skip-link:focus {
+  top: 0;
+}
+
 a {
   color: var(--accent);
   text-decoration: none;
@@ -877,6 +896,7 @@ section + section { border-top: 1px solid var(--border-faint); }
 </style>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 
 <!-- ============================================================
      Navigation
@@ -902,17 +922,13 @@ section + section { border-top: 1px solid var(--border-faint); }
       <li><a href="#foundation">Foundation</a></li>
       <li><a href="#bounty">Bounty</a></li>
       <li>
-        <!-- TODO: replace with actual GitHub link when public -->
-        <a href="https://github.com/ptimizeroracle/toolguard" class="nav-cta" rel="noopener">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-          GitHub
-        </a>
+        <a href="../../../README.md" class="nav-cta">Docs</a>
       </li>
     </ul>
   </div>
 </nav>
 
-<main>
+<main id="main">
   <!-- ============================================================
        Hero
        ============================================================ -->
@@ -935,10 +951,8 @@ section + section { border-top: 1px solid var(--border-faint); }
       </p>
 
       <div class="hero-actions">
-        <!-- TODO: update href with actual docs/demo links when available -->
-        <a href="https://github.com/ptimizeroracle/toolguard" class="btn btn-primary" rel="noopener">
-          <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-          View on GitHub
+        <a href="../../../README.md" class="btn btn-primary">
+          Read the docs
         </a>
         <a href="#prove" class="btn btn-secondary">
           See how it works
@@ -1238,7 +1252,7 @@ section + section { border-top: 1px solid var(--border-faint); }
             &mdash; ToolGuard <em>never executes</em> the tool-call. No real systems
             are touched.
           </p>
-          <a href="https://github.com/ptimizeroracle/toolguard/blob/main/BOUNTY.md" class="bounty-cta" rel="noopener">
+          <a href="../../../BOUNTY.md" class="bounty-cta">
             Read the full bounty program &rarr;
           </a>
         </div>
@@ -1256,9 +1270,9 @@ section + section { border-top: 1px solid var(--border-faint); }
       Qadar &amp; ToolGuard &mdash; Apache 2.0
     </span>
     <ul class="footer-links" role="list">
-      <li><a href="https://github.com/ptimizeroracle/toolguard" rel="noopener">GitHub</a></li>
-      <li><a href="https://github.com/ptimizeroracle/toolguard/blob/main/BOUNTY.md" rel="noopener">Bounty</a></li>
-      <li><a href="https://github.com/ptimizeroracle/toolguard/blob/main/LICENSE" rel="noopener">License</a></li>
+      <li><a href="../../../README.md">Docs</a></li>
+      <li><a href="../../../BOUNTY.md">Bounty</a></li>
+      <li><a href="../../../LICENSE">License</a></li>
     </ul>
   </div>
 </footer>

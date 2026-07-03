@@ -111,4 +111,60 @@
      -------------------------------------------------------- */
   // Intentionally minimal: the dossier identity comes from stamps and
   // redaction, not typewriter gimmicks. Kept here as a hook if desired.
+
+  /* --------------------------------------------------------
+     5. "The Procedure" — CSS-3D evidence-table loop controller.
+        The choreography itself is 100% CSS keyframes (GPU transforms/opacity).
+        JS only governs play/pause to save battery + avoid offscreen work:
+          - IntersectionObserver: pause when the scene scrolls out of view.
+          - visibilitychange: pause when the tab is hidden.
+        Reduced motion: the CSS renders a frozen composed still; we never add
+        the .is-running class, so no keyframes run.
+        The whole .pc-scene is aria-hidden; the sr-only #procedure-desc
+        carries the meaning for non-visual users.
+     -------------------------------------------------------- */
+  var procedureScene = document.querySelector('.pc-scene');
+  if (procedureScene) {
+    // Under reduced motion the frozen still is already correct (CSS handles it);
+    // do nothing — never start the loop.
+    var canRun = !prefersReduced
+      && 'IntersectionObserver' in window
+      && typeof document.visibilityState !== 'undefined';
+
+    if (canRun) {
+      var playing = false;
+
+      function setPlaying(on) {
+        if (on && !playing) {
+          procedureScene.classList.add('is-running');
+          playing = true;
+        } else if (!on && playing) {
+          procedureScene.classList.remove('is-running');
+          playing = false;
+        }
+      }
+
+      // Only animate while the scene is actually on screen.
+      var procObserver = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          setPlaying(entry.isIntersecting && !document.hidden);
+        });
+      }, { threshold: 0.12, rootMargin: '0px 0px -5% 0px' });
+      procObserver.observe(procedureScene);
+
+      // Pause on tab hide, resume on tab show (if still on screen).
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+          setPlaying(false);
+        } else {
+          // re-evaluate intersection; the observer also fires on return to tab
+          var rect = procedureScene.getBoundingClientRect();
+          var inView = rect.top < window.innerHeight && rect.bottom > 0;
+          setPlaying(inView);
+        }
+      });
+    }
+    // If canRun is false (reduced motion / no IO), the CSS reduced-motion
+    // block already shows the composed still and no class is added.
+  }
 })();

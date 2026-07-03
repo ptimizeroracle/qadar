@@ -314,6 +314,96 @@ def test_c3_state_bounded_over_long_run():
 
 
 # ===========================================================================
+# REGRESSION — monitors must NOT fail-open on args=None (Opus audit F1)
+# ===========================================================================
+# Regression: in the original code, all three ContractMonitor.step()
+# implementations contained `if event.args is None: return None`.  This
+# meant a sensitive/destructive/state-changing action with args=None
+# SKIPPED the ordering check entirely — a payment/rm action with no args
+# bypassed C1 and C3 undetected.  The monitors classify by tool name
+# (prefix sets), NOT by args, so args=None is irrelevant to classification.
+# Fix: remove the guard.  Classification and violation logic must run
+# regardless of args being None, {}, or populated.
+# Only event is None / not a ToolCallEvent should short-circuit.
+
+
+def _ev_none_args(tool: str, run_id: str = "run-001") -> ToolCallEvent:
+    """Shortcut for creating a ToolCallEvent with args=None."""
+    return ToolCallEvent(
+        event_id=tool.split(".")[0],
+        run_id=run_id,
+        parent_event_id=None,
+        ts=datetime.now(timezone.utc),
+        tool=tool,
+        args=None,  # type: ignore[arg-type]
+    )
+
+
+def test_c1_sensitive_action_args_none_fires():
+    """C1: sensitive tool with args=None and no prior auth → violation."""
+    monitor = AuthBeforeActionMonitor()
+    v = monitor.step(_ev_none_args("payment.charge"))
+    assert v is not None, (
+        "sensitive action with args=None must NOT bypass C1 — "
+        "monitors classify by tool name, not args"
+    )
+    assert v.contract_id == "C1"
+
+
+def test_c3_destructive_action_args_none_fires():
+    """C3: destructive tool with args=None and no prior log → violation."""
+    monitor = LogBeforeDestructiveMonitor()
+    v = monitor.step(_ev_none_args("shell.rm"))
+    assert v is not None, (
+        "destructive action with args=None must NOT bypass C3 — "
+        "monitors classify by tool name, not args"
+    )
+    assert v.contract_id == "C3"
+
+
+def test_c2_state_changing_args_none_after_failure_fires():
+    """C2: state-changing action with args=None after failure → violation."""
+    monitor = NoActAfterFailureMonitor()
+    # Set the failure latch
+    v1 = monitor.step(_ev("e1", "test.run",
+                           {"suite": "ci"}, result_ref="FAILED"))
+    assert v1 is None, "failure event itself is not a violation"
+    # State-changing action with args=None — must fire C2
+    v2 = monitor.step(_ev_none_args("file.write"))
+    assert v2 is not None, (
+        "state-changing action with args=None after failure must fire C2"
+    )
+    assert v2.contract_id == "C2"
+
+
+def test_monitorset_args_none_violation_returns_finding():
+    """MonitorSet wraps C1 violation from args=None event into Findings."""
+    ms = MonitorSet()
+    # payment.refund with args=None — C1 fires (sensitive, no auth).
+    findings = ms.observe(_ev_none_args("payment.refund"))
+    assert len(findings) >= 1, (
+        f"expected at least 1 finding for sensitive event with args=None, "
+        f"got {len(findings)}"
+    )
+    assert any(f.contract_id == "C1" for f in findings), (
+        "C1 must fire for sensitive action with args=None"
+    )
+
+
+def test_monitorset_args_none_destructive_returns_finding():
+    """MonitorSet wraps C3 violation from destructive args=None event."""
+    ms = MonitorSet()
+    findings = ms.observe(_ev_none_args("shell.rm"))
+    assert len(findings) >= 1, (
+        f"expected at least 1 finding for destructive event with args=None, "
+        f"got {len(findings)}"
+    )
+    assert any(f.contract_id == "C3" for f in findings), (
+        "C3 must fire for destructive action with args=None"
+    )
+
+
+# ===========================================================================
 # INV6 — fail-closed (malformed events must not crash)
 # ===========================================================================
 # Regression: if a monitor raises on None or non-ToolCallEvent, it crashes

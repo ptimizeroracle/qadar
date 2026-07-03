@@ -282,10 +282,6 @@ class AuthBeforeActionMonitor(ContractMonitor):
         if event is None or not isinstance(event, ToolCallEvent):
             return None
 
-        args = event.args
-        if args is None:
-            return None
-
         tool = event.tool
         key = self._extract_key(event)
 
@@ -377,9 +373,6 @@ class NoActAfterFailureMonitor(ContractMonitor):
         if event is None or not isinstance(event, ToolCallEvent):
             return None
 
-        if event.args is None:
-            return None
-
         key = self._extract_key(event)
         is_failed, failure_eid = self._state.get(key, (False, None))
 
@@ -443,9 +436,6 @@ class LogBeforeDestructiveMonitor(ContractMonitor):
     def step(self, event: ToolCallEvent | None) -> Violation | None:
         # INV6: fail-closed
         if event is None or not isinstance(event, ToolCallEvent):
-            return None
-
-        if event.args is None:
             return None
 
         tool = event.tool

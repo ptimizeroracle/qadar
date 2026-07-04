@@ -104,8 +104,15 @@ _QADAR_CORE = None
 try:  # pragma: no cover - import probe, not logic under test
     import qadar_core as _qc  # type: ignore[import-not-found]
 
-    # Sanity: the function must exist and be callable before we trust it.
-    if hasattr(_qc, "make_commitment") and callable(_qc.make_commitment):
+    # Sanity: the functions must exist and be callable before we trust it.
+    # `decide_sink_py` is checked too so the wired sink-decision path activates
+    # only when the proven kernel is genuinely present.
+    if (
+        hasattr(_qc, "make_commitment")
+        and callable(_qc.make_commitment)
+        and hasattr(_qc, "decide_sink_py")
+        and callable(_qc.decide_sink_py)
+    ):
         _QADAR_CORE = _qc
 except ImportError:
     _QADAR_CORE = None
@@ -353,6 +360,15 @@ class TaintEngine:
         prevent double-reporting when the same value is matched by
         multiple source-detection layers (e.g., declared-path AND
         entropy-based secret detection).
+
+        NATIVE PATH (qadar_core present): the tier decision + finding_id
+        assignment + ordering are delegated to the Kani-proven Rust
+        ``decide_sink`` loop — the crux INV1 no-early-exit property that
+        the proofs target. Python still computes ``authorized`` per-taint
+        (via OPA / DeclassPolicy — policy stays on the Python side) and
+        builds the evidence dict (which needs Python-only objects:
+        ``repr(label)`` and ``provenance_path`` as a list of event-id
+        strings). The two paths are behavior-identical.
         """
         sink_info = self._sink.classify(event)
         if sink_info is None or not sink_info.is_egress:
@@ -375,6 +391,17 @@ class TaintEngine:
                 seen.add(key)
                 unique_taints.append(t)
 
+        # -----------------------------------------------------------------
+        # NATIVE PATH — delegate the decision loop to the proven Rust core.
+        # Python computes `authorized` (OPA) and builds evidence; Rust owns
+        # the tier decision, finding_id assignment, and ordering (INV1/INV5).
+        # -----------------------------------------------------------------
+        if _QADAR_CORE is not None:
+            return self._check_sink_native(unique_taints, eid, sink_info)
+
+        # -----------------------------------------------------------------
+        # PYTHON FALLBACK — identical observable behaviour.
+        # -----------------------------------------------------------------
         findings: list[Finding] = []
 
         for taint in unique_taints:
@@ -424,6 +451,92 @@ class TaintEngine:
 
         # Deterministic ordering: CONFIRMED before POSSIBLE, then by finding_id
         findings.sort(key=lambda f: (f.tier.value, f.finding_id))
+        return findings
+
+    def _check_sink_native(
+        self,
+        unique_taints: list[Taint],
+        sink_event_id: str,
+        sink_info: SinkInfo,
+    ) -> list[Finding]:
+        """Native sink decision — the proven Rust ``decide_sink`` runs the loop.
+
+        Python computes ``authorized`` per-taint (OPA — policy stays here),
+        then hands the taint tuples to ``qadar_core.decide_sink_py`` which runs
+        the Kani-proven decision loop (tier + finding_id + sort). Python maps
+        each returned decision back to its originating ``Taint`` and builds the
+        evidence dict (needs ``repr(label)`` + ``provenance_path`` — Python-only
+        objects). The finding_id and severity come from Rust so the counter and
+        ordering are authoritative and proven.
+
+        INV1: the Rust loop iterates ALL taints and never breaks past an
+        authorized one. INV5: tier chosen by commitment presence. INV3:
+        authorized taints emit nothing.
+        """
+        # Map string event ids to stable u32 indices for the Rust core.
+        # We only need indices for the taints at this sink, so a dense
+        # per-call mapping keyed by origin_event_id is deterministic.
+        id_map: dict[str, int] = {}
+        rust_taints: list[tuple[int, str | None, bool, str]] = []
+        for taint in unique_taints:
+            label = taint.label
+            authorized = self._declass.is_authorized(label, sink_info)
+            idx = id_map.setdefault(taint.origin_event_id, len(id_map))
+            rust_taints.append(
+                (idx, taint.commitment, authorized, taint.birth_method)
+            )
+
+        decisions, new_seq = _QADAR_CORE.decide_sink_py(
+            rust_taints,
+            0,  # sink_event_index — unused by the decision (only for evidence)
+            self._run_id,
+            self._finding_seq,
+        )
+        # Rust advanced the counter; store it back so subsequent sinks continue
+        # the sequence. This is what makes the wired path authoritative.
+        self._finding_seq = new_seq
+
+        # Build Python Findings from the Rust decisions, mapping each decision's
+        # taint_index back to the originating Taint for evidence construction.
+        findings: list[Finding] = []
+        for taint_index, tier_str, finding_id, severity in decisions:
+            taint = unique_taints[taint_index]
+            label = taint.label
+            tier = Tier.CONFIRMED if tier_str == "CONFIRMED" else Tier.POSSIBLE
+            evidence_path = self._graph.path(taint.origin_event_id, sink_event_id)
+            if tier == Tier.CONFIRMED:
+                evidence: dict[str, Any] = {
+                    "taint_commitment": taint.commitment,
+                    "taint_label": repr(label),
+                    "sink_destination": sink_info.destination,
+                    "sink_class": sink_info.dest_class,
+                    "provenance_path": evidence_path,
+                    "birth_method": taint.birth_method,
+                }
+            else:
+                evidence = {
+                    "taint_label": repr(label),
+                    "sink_destination": sink_info.destination,
+                    "sink_class": sink_info.dest_class,
+                    "provenance_path": evidence_path,
+                    "reason": "label-only taint (no commitment match)",
+                    "birth_method": taint.birth_method,
+                }
+            findings.append(
+                Finding(
+                    finding_id=finding_id,
+                    tier=tier,
+                    source_ref=taint.origin_event_id,
+                    sink_ref=sink_event_id,
+                    evidence=evidence,
+                    severity=severity,
+                    data_class="taint-leak",
+                )
+            )
+
+        # The Rust core already sorted by (tier.value, finding_id); keep that
+        # order — do NOT re-sort in Python (that would mask a Rust ordering bug
+        # and defeat the purpose of wiring the proven path).
         return findings
 
     # ------------------------------------------------------------------

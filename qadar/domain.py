@@ -26,6 +26,33 @@ from enum import Enum
 from typing import Any
 
 # ---------------------------------------------------------------------------
+# Native qadar_core probe (Rust + PyO3). When present, the lattice algebra
+# (join / dominated_by) is delegated to the Kani-proven Rust `Label::join` /
+# `Label::dominated_by`. Absence is fine — the pure-Python reference path below
+# runs unchanged and produces IDENTICAL output. Either way INV4 (determinism)
+# holds: the two paths are differential-tested to byte-identical results.
+#
+# The probe lives here (not in engine.py) because the lattice is the
+# qadar.domain.Label's own algebra — wiring it here makes the proven kernel
+# load-bearing for every join/dominance call across the whole codebase, not
+# just the engine's sink decision.
+# ---------------------------------------------------------------------------
+_QADAR_CORE = None
+try:  # pragma: no cover - import probe, not logic under test
+    import qadar_core as _qc  # type: ignore[import-not-found]
+
+    if (
+        hasattr(_qc, "label_join_py")
+        and hasattr(_qc, "label_dominated_by_py")
+        and callable(_qc.label_join_py)
+        and callable(_qc.label_dominated_by_py)
+    ):
+        _QADAR_CORE = _qc
+except ImportError:
+    _QADAR_CORE = None
+
+
+# ---------------------------------------------------------------------------
 # Label lattice — Denning product lattice
 # ---------------------------------------------------------------------------
 
@@ -63,7 +90,24 @@ class Label:
     # --- lattice operations ---
 
     def dominated_by(self, other: Label) -> bool:
-        """Return True IFF self ⊑ other (component-wise)."""
+        """Return True IFF self ⊑ other (component-wise).
+
+        When the native ``qadar_core`` (Rust + PyO3) extension is importable,
+        the dominance check is delegated to the Kani-proven
+        ``Label::dominated_by``. If the extension is absent, the pure-Python
+        reference path runs unchanged. Either way the OUTPUT is identical
+        (INV4), so callers and the 1078-test suite see no behavioural
+        difference.
+        """
+        if _QADAR_CORE is not None:
+            return _QADAR_CORE.label_dominated_by_py(
+                self.confidentiality,
+                self.integrity,
+                sorted(self.compartments),
+                other.confidentiality,
+                other.integrity,
+                sorted(other.compartments),
+            )
         return (
             self.confidentiality <= other.confidentiality
             and self.integrity <= other.integrity
@@ -77,11 +121,30 @@ class Label:
     def join(self, other: Label) -> Label:
         """Least upper bound: component-wise max + set union.
 
-        For confidentiality and integrity the upper bound is the
-        maximum of the two inputs.  For compartments it is the
-        set-union — so joining {pii} and {payment_key} produces
-        {pii, payment_key}, which dominates both inputs.
+        For confidentiality and integrity the upper bound is the maximum of
+        the two inputs. For compartments it is the set-union — so joining
+        {pii} and {payment_key} produces {pii, payment_key}, which dominates
+        both inputs.
+
+        When the native ``qadar_core`` (Rust + PyO3) extension is importable,
+        the join is delegated to the Kani-proven ``Label::join``. If the
+        extension is absent, the pure-Python reference path runs unchanged.
+        Either way the OUTPUT is identical (INV4).
         """
+        if _QADAR_CORE is not None:
+            conf, integ, comps = _QADAR_CORE.label_join_py(
+                self.confidentiality,
+                self.integrity,
+                sorted(self.compartments),
+                other.confidentiality,
+                other.integrity,
+                sorted(other.compartments),
+            )
+            return Label(
+                confidentiality=conf,
+                integrity=integ,
+                compartments=frozenset(comps),
+            )
         return Label(
             confidentiality=max(self.confidentiality, other.confidentiality),
             integrity=max(self.integrity, other.integrity),

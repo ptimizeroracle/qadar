@@ -150,7 +150,7 @@ code {
   font-size: 0.85em;
   font-weight: 500;
 }
-pre code { background: none; border: none; padding: 0; }
+pre code { background: none; border: none; padding: 0; color: inherit; }
 
 ::selection { background: rgba(143, 45, 33, 0.22); color: var(--ink); }
 
@@ -807,19 +807,47 @@ section + section::before {
    REDACTION BARS
    ------------------------------------------------------------ */
 .redact-bar {
+  position: relative;                 /* anchor for the ::before REDACTED label */
   display: inline-block;
   background: var(--redact);
-  color: var(--redact);
+  color: var(--redact);               /* block chars stay invisible = genuine solid bar */
   border-radius: 1px;
   font-family: var(--font-mono);
   letter-spacing: -0.1em;
   cursor: pointer;
   vertical-align: baseline;
   user-select: none;
-  transition: background 200ms ease, color 200ms ease;
+  transition: background 200ms ease, color 200ms ease, border-color 200ms ease;
   min-width: 4ch;
+  padding: 0.12em 0.45em;             /* label breathing room; bg stays solid */
+  border-bottom: 1px dashed var(--ink-faint);   /* affordance: this is interactive */
+}
+.redact-bar:hover { border-bottom-color: var(--oxblood); }
+.redact-bar:focus-visible {
+  outline: 2px solid var(--oxblood);
+  outline-offset: 3px;
+  border-radius: 1px;
+}
+/* Visible REDACTED label centered on the bar — reads as an intentional redaction,
+   not a broken/empty box. Light --paper on --redact = 16.41:1, passes WCAG AA at any size. */
+.redact-bar::before {
+  content: "REDACTED";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--paper);
+  font-family: var(--font-mono);
+  font-size: 0.66em;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  pointer-events: none;               /* hover/focus/click reach the bar itself */
+  opacity: 0.92;
 }
 .redact-bar--lg { font-size: 1rem; line-height: 1.4; }
+.redact-bar--lg::before { font-size: 0.7em; letter-spacing: 0.18em; }
 /* CSS-only reveal is limited; the app.js enhances with focus/hover on the reveal target */
 
 /* ------------------------------------------------------------

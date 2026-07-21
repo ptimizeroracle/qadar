@@ -220,6 +220,7 @@ def _opa_eval(policy_path: Path, risk_class: str) -> dict[str, str]:
         [
             "opa",
             "eval",
+            "--v1-compatible",
             "--format",
             "json",
             "--stdin-input",

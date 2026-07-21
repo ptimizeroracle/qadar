@@ -166,6 +166,7 @@ class DeclassPolicy:
             [
                 self._opa_path,
                 "eval",
+                "--v1-compatible",
                 "--format",
                 "json",
                 "--stdin-input",

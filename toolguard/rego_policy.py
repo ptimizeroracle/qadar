@@ -213,6 +213,26 @@ def _opa_eval(policy_path: Path, risk_class: str) -> dict[str, str]:
     Passes the policy via ``-d <path>`` and the input JSON via stdin
     (``--stdin-input``).  On any error the result defaults to DENY
     (fail-closed).
+
+    The bundled ToolGuard policies (``policies/default.rego``,
+    ``policies/declass.rego``) are written in **Rego v1** syntax
+    (``:=`` with ``if { ... }`` bodies and ``default`` declarations).
+    OPA prior to v1.0 defaults to Rego v0 semantics, under which these
+    v1 policies break in two ways:
+
+      * ``default.rego`` raises ``eval_conflict_error`` because multiple
+        complete-rule assignments to ``decision`` look ambiguous under
+        v0 (every rule produces a value simultaneously instead of being
+        mutually exclusive via their ``if`` guards).
+      * ``declass.rego`` silently returns ``authorized=true`` for every
+        input — the v0 reading of ``authorized := true if {...}``
+        shadows the ``default authorized := false`` baseline.
+
+    Forcing ``--v1-compatible`` makes OPA interpret the v1 syntax with
+    v1 semantics, restoring both default-deny AND exclusive matching.
+    The flag is accepted by every OPA build that supports Rego v1
+    (≥0.59).  Earlier OPA builds (which couldn't parse ``if {}`` at all)
+    already fail at ``opa check`` time during ``DeclassPolicy.__init__``.
     """
     input_json = json.dumps({"risk_class": risk_class})
 

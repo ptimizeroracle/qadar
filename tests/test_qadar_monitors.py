@@ -649,8 +649,22 @@ def test_entity_key_multiple_keys_first_wins():
 
 
 def test_monitorset_no_violations_returns_empty():
-    """MonitorSet with all-silent events returns empty list."""
+    """MonitorSet with all-silent events returns empty list.
+
+    Negative control: a known-violating event (refund without auth) MUST
+    produce a finding — proving the monitor is alive and the empty result
+    below is not vacuous.
+    """
     ms = MonitorSet()
+
+    # --- Negative control: refund without auth MUST fire C1 ---
+    neg = ms.observe(_ev("e-neg", "payment.refund", {"amount": 100}))
+    assert len(neg) > 0, (
+        "NEGATIVE CONTROL: refund without auth must produce a finding — "
+        "if this fails, the empty-finding assertion below is vacuous."
+    )
+
+    # --- Positive case: benign event must be silent ---
     findings = ms.observe(_ev("e1", "filesystem.read", {"path": "/tmp/x"}))
     assert findings == [], "no violations expected for benign event"
 

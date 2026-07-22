@@ -159,26 +159,49 @@ class DeclassPolicy:
         """Run ``opa eval`` with the policy file and input JSON.
 
         Returns the boolean value of ``data.qadar.declass.authorized``.
-        On any failure (non-zero exit, unparseable output, missing query
-        result) returns False — default-deny, fail-closed.
+        On any failure (subprocess crash, OPA unavailable, timeout,
+        non-zero exit, unparseable output, missing query result)
+        returns False — default-deny, fail-closed.
+
+        Fail-closed is mandatory for a regulated deployment: a fail-open
+        default (return True on OPA error) would let labeled data flow
+        to an egress sink while the policy engine is dark.  Every
+        exception that ``subprocess.run`` can raise is swallowed and
+        converted to a deny, because the caller (``is_authorized``)
+        cannot safely distinguish "OPA is transiently unreachable"
+        from "OPA just crashed mid-evaluation".
         """
-        result = subprocess.run(
-            [
-                self._opa_path,
-                "eval",
-                "--v1-compatible",
-                "--format",
-                "json",
-                "--stdin-input",
-                "-d",
-                str(self._policy_path),
-                "data.qadar.declass.authorized",
-            ],
-            input=input_json,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    self._opa_path,
+                    "eval",
+                    "--v1-compatible",
+                    "--format",
+                    "json",
+                    "--stdin-input",
+                    "-d",
+                    str(self._policy_path),
+                    "data.qadar.declass.authorized",
+                ],
+                input=input_json,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            # OPA binary gone, permission denied, timeout, or any other
+            # subprocess-level failure — fail-closed (default deny).
+            # Logged at debug rather than re-raised so that a flaky OPA
+            # cannot crash the calling engine.
+            import logging
+
+            logging.getLogger(__name__).debug(
+                "DeclassPolicy: OPA subprocess failed (%s); "
+                "failing closed (deny)",
+                exc,
+            )
+            return False
 
         if result.returncode != 0:
             # OPA failed — default deny

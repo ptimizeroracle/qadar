@@ -587,6 +587,143 @@ class TestDeclassPolicyFailClosed:
         result = policy.is_authorized(Label.PAYMENT_KEY, sink)
         assert result is True
 
+    # ------------------------------------------------------------------
+    # T2: fail-closed when OPA subprocess crashes / is unreachable / times out
+    # ------------------------------------------------------------------
+    #
+    # These tests mock the OPA subprocess path so the policy engine is
+    # unavailable at evaluation time.  The contract: is_authorized() must
+    # return False (deny) rather than True (authorize) or raise.
+
+    def _make_policy_with_fake_opa(self, fake_opa_path: str):
+        """Construct a DeclassPolicy without running the real opa check.
+
+        Bypasses ``__init__`` (which verifies the real opa binary) so the
+        tests can substitute a broken path and observe the fail-closed
+        behavior at evaluation time.
+        """
+        from qadar.declass import DeclassPolicy, _DEFAULT_POLICY_PATH
+
+        policy = DeclassPolicy.__new__(DeclassPolicy)
+        policy._policy_path = _DEFAULT_POLICY_PATH
+        policy._engine = "opa"
+        policy._opa_path = fake_opa_path
+        return policy
+
+    def test_opa_subprocess_file_not_found_denies(self, monkeypatch):
+        """T2: if the OPA binary disappears after construction (ENOENT),
+        is_authorized must fail-closed (deny), not raise.
+        """
+        from qadar.declass import DeclassPolicy
+        from qadar.domain import SinkInfo
+
+        policy = self._make_policy_with_fake_opa("/nonexistent/opa-binary")
+        sink = SinkInfo(
+            is_egress=True,
+            destination="https://api.paymentprocessor.com",
+            dest_class="authorized",
+        )
+
+        result = policy.is_authorized(Label.PAYMENT_KEY, sink)
+        assert result is False, (
+            "OPA binary missing at eval time must fail-closed (deny), "
+            "not authorize the egress"
+        )
+
+    def test_opa_subprocess_timeout_denies(self, monkeypatch):
+        """T2: if OPA times out (subprocess.TimeoutExpired),
+        is_authorized must fail-closed (deny), not raise.
+        """
+        import subprocess as _sp
+
+        from qadar.declass import DeclassPolicy
+        from qadar.domain import SinkInfo
+
+        policy = self._make_policy_with_fake_opa("/usr/bin/true")
+
+        def _fake_run(*args, **kwargs):
+            raise _sp.TimeoutExpired(cmd="opa", timeout=10)
+
+        monkeypatch.setattr("qadar.declass.subprocess.run", _fake_run)
+
+        sink = SinkInfo(
+            is_egress=True,
+            destination="https://api.paymentprocessor.com",
+            dest_class="authorized",
+        )
+
+        result = policy.is_authorized(Label.PAYMENT_KEY, sink)
+        assert result is False, (
+            "OPA subprocess timeout must fail-closed (deny), not authorize"
+        )
+
+    def test_opa_subprocess_permission_denied_denies(self, monkeypatch):
+        """T2: if the OPA binary raises PermissionError (EACCES),
+        is_authorized must fail-closed (deny), not raise.
+        """
+        from qadar.declass import DeclassPolicy
+        from qadar.domain import SinkInfo
+
+        # /etc/hosts exists but is not executable → PermissionError
+        policy = self._make_policy_with_fake_opa("/etc/hosts")
+
+        sink = SinkInfo(
+            is_egress=True,
+            destination="https://api.paymentprocessor.com",
+            dest_class="authorized",
+        )
+
+        result = policy.is_authorized(Label.PAYMENT_KEY, sink)
+        assert result is False, (
+            "OPA binary permission-denied must fail-closed (deny), not authorize"
+        )
+
+    def test_opa_subprocess_oserror_denies(self, monkeypatch):
+        """T2: any OSError from the OPA subprocess must fail-closed (deny)."""
+        from qadar.declass import DeclassPolicy
+        from qadar.domain import SinkInfo
+
+        policy = self._make_policy_with_fake_opa("/usr/bin/true")
+
+        def _fake_run(*args, **kwargs):
+            raise OSError("simulated OPA crash")
+
+        monkeypatch.setattr("qadar.declass.subprocess.run", _fake_run)
+
+        sink = SinkInfo(
+            is_egress=True,
+            destination="https://api.paymentprocessor.com",
+            dest_class="authorized",
+        )
+
+        result = policy.is_authorized(Label.PAYMENT_KEY, sink)
+        assert result is False, (
+            "OSError from OPA subprocess must fail-closed (deny), not authorize"
+        )
+
+    def test_opa_failure_does_not_raise(self, monkeypatch):
+        """T2: OPA failure must never propagate an exception out of
+        is_authorized — callers may not wrap it in try/except.
+        """
+        from qadar.declass import DeclassPolicy
+        from qadar.domain import SinkInfo
+
+        policy = self._make_policy_with_fake_opa("/nonexistent/opa-binary")
+        sink = SinkInfo(
+            is_egress=True,
+            destination="https://api.paymentprocessor.com",
+            dest_class="authorized",
+        )
+
+        try:
+            result = policy.is_authorized(Label.PAYMENT_KEY, sink)
+            assert result is False
+        except Exception as exc:
+            pytest.fail(
+                f"is_authorized raised {type(exc).__name__}: {exc} — "
+                f"must fail-closed (return False) without raising"
+            )
+
 
 def test_declass_policy_repr():
     """Regression: repr(DeclassPolicy) must include backend info for auditability."""

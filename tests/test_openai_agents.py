@@ -196,12 +196,14 @@ def test_demo_script_runs_clean():
     """The demo script runs and returns 0 (all checks pass)."""
     import subprocess
     import sys
+    import os
 
     result = subprocess.run(
         [sys.executable, "examples/openai_agents_demo.py"],
         capture_output=True,
         text=True,
         cwd="/root/projects/toolguard",
+        env={**os.environ, "PYTHONPATH": "/root/projects/toolguard"},
     )
     assert result.returncode == 0, (
         f"Demo failed (exit {result.returncode}):\n"
@@ -217,11 +219,13 @@ def test_demo_exits_nonzero_on_failure():
     """Demo returns non-zero when checks fail (smoke: baseline must pass)."""
     import subprocess
     import sys
+    import os
 
     result = subprocess.run(
         [sys.executable, "examples/openai_agents_demo.py"],
         capture_output=True,
         text=True,
         cwd="/root/projects/toolguard",
+        env={**os.environ, "PYTHONPATH": "/root/projects/toolguard"},
     )
     assert result.returncode == 0, "Demo baseline must pass before this test"

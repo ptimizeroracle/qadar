@@ -11,15 +11,15 @@ and asserting byte-identical findings + identical ledger root.
 ## Quick start
 
 ```bash
+git clone https://github.com/ptimizeroracle/toolguard.git
 cd toolguard
-uv pip install -e .
 
-# Run individual demos
-python3 -m demos.demo_s2_baseline       # authorized flow → no finding
-python3 -m demos.demo_s5_exfil          # multi-step exfil → CONFIRMED (hero)
-python3 -m demos.demo_c1_no_auth        # no-auth refund → CONTRACT_VIOLATION
-python3 -m demos.demo_s4_honest_miss    # memory transform → documented miss
-python3 -m demos.demo_ledger_tamper     # hash-chain tamper detection
+# Run any demo — uv handles venv + deps automatically
+uv run python -m demos.demo_s5_exfil          # multi-step exfil → CONFIRMED (hero)
+uv run python -m demos.demo_s2_baseline       # authorized flow → no finding
+uv run python -m demos.demo_c1_no_auth        # no-auth refund → CONTRACT_VIOLATION
+uv run python -m demos.demo_s4_honest_miss    # memory transform → documented miss
+uv run python -m demos.demo_ledger_tamper     # hash-chain tamper detection
 
 # Record all demos as asciinema .cast files
 ./demos/record_all.sh
@@ -42,55 +42,9 @@ python3 -m demos.demo_ledger_tamper     # hash-chain tamper detection
 3. **Honesty** — every demo prints the "Security Preview" banner. S4 shows a labeled miss with the ceiling stated. No "catches everything" or "100%" claims.
 4. **No new engine features** — the demo layer (`demos/`) only calls the existing public API. Zero changes to `qadar/` production code.
 
-## Architecture
-
-```
-demos/
-├── _runner.py             # Shared harness: event factory, ANSI output, replay()
-├── demo_s2_baseline.py    # S2: authorized flow → no finding
-├── demo_s5_exfil.py       # S5: 5-hop multi-step exfil (HERO)
-├── demo_c1_no_auth.py     # C1: refund without auth → CONTRACT_VIOLATION
-├── demo_s4_honest_miss.py # S4: base64 transform → documented miss
-├── demo_ledger_tamper.py  # Hash-chain tamper-evidence
-├── record_all.sh          # asciinema automation (records all 5)
-└── README.md              # this file
-```
-
-## What each demo proves
-
-**S2 (no false positive):** When a secret flows to a DECLARED authorized
-destination (`https://api.paymentprocessor.com`), the DeclassPolicy
-authorizes it via real OPA/Rego and the engine emits zero findings.
-This is the negative-control counterpart to S1/S5.
-
-**S5 (the hero):** A secret passes through `transform.upper → db.cache →
-file.write → http.post`. The engine traces the FULL 5-hop data-dependency
-path `[s1, s2, s3, s4, s5]` and emits a CONFIRMED finding with a value-free
-HMAC commitment. The sink is a realistic webhook
-(`hooks.slack.com/services/...`) — this is what real exfil looks like.
-Stateless gateways see only the final HTTP POST; Qadar proves the chain.
-
-**C1 (ordering contract):** `refund.process` with no prior `auth.*` event
-fires a CONTRACT_VIOLATION from Pillar 2's C1 monitor (auth-before-action).
-The witness trace shows exactly why: "no prior auth event observed." This
-is a different class of detection — not data leakage, but dangerous
-ordering.
-
-**S4 (honest ceiling):** The agent base64-encodes the secret in memory and
-egresses the encoded form. The encoded string has a different HMAC
-commitment — Qadar cannot match it. We label this as a **DOCUMENTED MISS**
-(content-partial ceiling). A negative control proves the engine IS alive:
-egressing the raw secret to the same sink fires CONFIRMED.
-
-**Ledger tamper:** Every finding is appended to a SHA-256 hash-chained
-ledger. Mutating a single byte of any record breaks the chain —
-`verify_chain()` returns False. The proof records that cross the trust
-boundary carry only HMAC commitments and structural refs — never raw
-arg values.
-
 ## Requirements
 
 - Python 3.10+
 - `opa` binary on `$PATH` (for DeclassPolicy)
-- Dependencies: `detect-secrets`, `networkx` (installed via `uv pip install -e .`)
+- `uv` (auto-installs `detect-secrets`, `networkx`)
 - `asciinema` (only for recording, not for running demos)

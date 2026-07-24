@@ -11,8 +11,8 @@ and asserting byte-identical findings + identical ledger root.
 ## Quick start
 
 ```bash
-cd /root/projects/toolguard   # (or your clone)
-pip install -e .
+cd toolguard
+uv pip install -e .
 
 # Run individual demos
 python3 -m demos.demo_s2_baseline       # authorized flow → no finding
@@ -92,5 +92,5 @@ arg values.
 
 - Python 3.10+
 - `opa` binary on `$PATH` (for DeclassPolicy)
-- Dependencies: `detect-secrets`, `networkx` (installed via `pip install -e .`)
+- Dependencies: `detect-secrets`, `networkx` (installed via `uv pip install -e .`)
 - `asciinema` (only for recording, not for running demos)

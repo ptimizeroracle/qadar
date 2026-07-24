@@ -23,6 +23,10 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
 ]
 
+dependencies = [
+    "networkx>=3.0",
+]
+
 [project.optional-dependencies]
 mcp = [
     "mcp>=1.0",

@@ -8,7 +8,10 @@ from BRICK 1 (proven-but-unused).
 
 For each wired component:
   - A test FAILS if the native module is absent (the suite is only meaningful
-    when the native path is live; in CI the native module is always built).
+    when the native path is live). This is DELIBERATE — never convert these to
+    skip-if-absent, that would silently retire the gate. CI builds the kernel
+    (`pip install ./qadar-core`, see .github/workflows/ci.yml); locally, run
+    `maturin develop --release -m qadar-core/Cargo.toml` once.
   - A monkeypatch test forces the Python fallback and confirms BOTH paths
     produce IDENTICAL output (proves the two implementations agree + the
     fallback is genuine, not dead code).

@@ -24,7 +24,7 @@ Three scenarios run offline (no network, deterministic):
 
 Run::
 
-    cd /root/projects/toolguard && python3 examples/qadar_exfil_demo.py
+    python3 examples/qadar_exfil_demo.py
 
 Expected output: 🔴 CONFIRMED finding with provenance path, CONTRACT_VIOLATION
 with witness trace, ledger verification OK, deterministic replay match.

@@ -51,9 +51,12 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
+        # ALL extras, not just [dev,mcp]: the suite covers every optional path
+        # (webhook->aiohttp, qadar->networkx). Installing a subset does not skip
+        # those tests, it errors them — and drags coverage under the gate.
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,mcp]"
+          pip install -e ".[dev,mcp,webhook,qadar,rego]"
       # A real Rego engine is required: RegoPolicy(engine='auto') refuses to fall
       # back to the zero-dep builtin parser silently (the builtin must be chosen
       # explicitly), so tests/test_differential.py errors at collection without

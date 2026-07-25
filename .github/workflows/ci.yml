@@ -54,6 +54,17 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev,mcp]"
+      # The native Rust kernel (qadar-core) MUST be built: tests/test_qadar_native_wiring.py
+      # is a deliberate gate that FAILS when the module is absent — it proves the
+      # Kani-proven lattice/sink kernel is load-bearing in the live Python path,
+      # not a decorative import. Never skip it; build it.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and install native kernel (qadar-core)
+        # PEP 517 build via the maturin backend declared in qadar-core/pyproject.toml.
+        # Deliberately not `maturin develop` — that requires an active virtualenv.
+        run: pip install ./qadar-core
+      - name: Assert native kernel is importable
+        run: python -c "import qadar_core; print('qadar_core OK')"
       - name: Run tests with coverage
         run: |
           python -m pytest \

@@ -9,8 +9,49 @@ on:
     - cron: "0 8 * * 1"  # Mondays at 08:00 UTC
 
 jobs:
+  # Code scanning (the API `analyze` uploads SARIF to) is free on public
+  # repositories but requires GitHub Advanced Security on private ones. This
+  # repo is private without GHAS, so `analyze` failed on every run with
+  # "Code scanning is not enabled for this repository" — a permanent red X
+  # that says nothing about the code.
+  #
+  # This job resolves visibility at run time so `analyze` skips while the repo
+  # is private and starts running on its own the moment it is made public.
+  # Deliberately NOT `github.event.repository.private`: the schedule event's
+  # payload is documented as "Not applicable", so that context is unreliable
+  # on the weekly run. An API call works for every event type.
+  #
+  # Note the coverage gap while private: Bandit (in ci.yml) is the only SAST
+  # running. It catches common Python issues but not CodeQL's interprocedural
+  # dataflow/taint analysis.
+  visibility:
+    name: Resolve repository visibility
+    runs-on: ubuntu-latest
+    outputs:
+      is_public: ${{ steps.check.outputs.is_public }}
+    permissions:
+      contents: read
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          private=$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.private')
+          if [ "$private" = "false" ]; then
+            echo "is_public=true" >> "$GITHUB_OUTPUT"
+            echo "Repository is public — CodeQL analysis will run."
+          else
+            echo "is_public=false" >> "$GITHUB_OUTPUT"
+            echo "Repository is private and GitHub Advanced Security is not" \
+                 "enabled — skipping CodeQL. This job will start running" \
+                 "automatically once the repository is public."
+          fi
+
   analyze:
     name: Analyze (Python)
+    needs: visibility
+    if: needs.visibility.outputs.is_public == 'true'
     runs-on: ubuntu-latest
     permissions:
       security-events: write

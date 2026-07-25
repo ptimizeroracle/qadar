@@ -428,7 +428,7 @@ passing it to `Guard()`.
 ## Full Demo
 
 ```bash
-cd /root/projects/toolguard && python3 examples/pocketos_demo.py
+python3 examples/pocketos_demo.py
 ```
 
 Reproduces the class of incident where an agent tries to delete production data:
@@ -442,7 +442,14 @@ verified at the end.
 
 ```bash
 pip install -e ".[dev]"
-python3 -m pytest -q          # 379 tests, all green
+
+# Build the native Rust kernel (qadar-core). Required: the wiring gate in
+# tests/test_qadar_native_wiring.py FAILS by design when it is absent, because
+# it proves the Kani-proven lattice/sink kernel is load-bearing in the live
+# Python path rather than a decorative import.
+pip install ./qadar-core
+
+python3 -m pytest -q          # 1095 passed, 1 skipped
 python3 -m pytest --cov=toolguard --cov-report=term-missing
 ```
 
@@ -726,6 +733,7 @@ ceiling is documented, not hidden.
 
 ```bash
 pip install -e ".[qadar,dev]"
+pip install ./qadar-core                     # native Rust kernel (see Development)
 python3 -m pytest tests/test_qadar_*.py -v   # Qadar suite
 python3 examples/qadar_exfil_demo.py          # Demo
 ```

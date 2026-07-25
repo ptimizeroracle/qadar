@@ -18,7 +18,7 @@ tampering.
 
 Run::
 
-    cd /root/projects/toolguard && python examples/pocketos_demo.py
+    python examples/pocketos_demo.py
 
 Expected output: two DENY decisions and a ``verify_chain: True`` ledger.
 """

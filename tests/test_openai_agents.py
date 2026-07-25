@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -191,6 +192,10 @@ def test_blocked_error_contains_reason_and_tool_name():
 # Demo script verification (integration)
 # ---------------------------------------------------------------------------
 
+# Repo root derived from this file's location — never hardcode a machine path,
+# the suite must run identically on a laptop, in CI, and on a build server.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 
 def test_demo_script_runs_clean():
     """The demo script runs and returns 0 (all checks pass)."""
@@ -202,8 +207,8 @@ def test_demo_script_runs_clean():
         [sys.executable, "examples/openai_agents_demo.py"],
         capture_output=True,
         text=True,
-        cwd="/root/projects/toolguard",
-        env={**os.environ, "PYTHONPATH": "/root/projects/toolguard"},
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
     )
     assert result.returncode == 0, (
         f"Demo failed (exit {result.returncode}):\n"
@@ -225,7 +230,7 @@ def test_demo_exits_nonzero_on_failure():
         [sys.executable, "examples/openai_agents_demo.py"],
         capture_output=True,
         text=True,
-        cwd="/root/projects/toolguard",
-        env={**os.environ, "PYTHONPATH": "/root/projects/toolguard"},
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
     )
     assert result.returncode == 0, "Demo baseline must pass before this test"

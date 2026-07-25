@@ -563,7 +563,7 @@ def test_public_api_exports_new_types():
 # Local helper — avoid tripping our own import checks
 # ---------------------------------------------------------------------------
 
-from toolguard.ledger import Ledger  # noqa: E402
+from toolguard.ledger import Ledger
 
 # ===========================================================================
 # Tests for internal helper functions (coverage of _guard.py internals)

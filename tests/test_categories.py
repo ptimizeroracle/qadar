@@ -29,7 +29,6 @@ import pytest
 from toolguard._decision import DecisionAction
 from toolguard.ledger import Ledger
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -48,7 +47,7 @@ def _evaluate_guard(tool_call):
 def _classify(cmd, tool="shell", arg_key="cmd"):
     """Normalize and classify a tool-call in one step."""
     from toolguard.normalize import normalize
-    from toolguard.risk import RiskClass, classify
+    from toolguard.risk import classify
 
     return classify(normalize({"tool": tool, "arguments": {arg_key: cmd}}))
 

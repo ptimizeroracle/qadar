@@ -30,7 +30,7 @@ import pytest
 from qadar import domain as domain_mod
 from qadar import engine as engine_mod
 from qadar.declass import DeclassPolicy
-from qadar.domain import Finding, Label, SinkInfo, Taint, Tier, ToolCallEvent
+from qadar.domain import Finding, Label, Tier, ToolCallEvent
 from qadar.engine import TaintEngine
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import SourceDetector, SourceDetectorConfig

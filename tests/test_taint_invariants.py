@@ -11,12 +11,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from qadar.declass import DeclassPolicy
-from qadar.domain import Finding, Label, Taint, Tier, ToolCallEvent
+from qadar.domain import Finding, Label, Tier, ToolCallEvent
 from qadar.engine import TaintEngine, _make_commitment
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import SourceDetector, SourceDetectorConfig

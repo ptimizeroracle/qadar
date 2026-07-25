@@ -12,11 +12,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import pytest
-
-from qadar.domain import Finding, Label, Tier, ToolCallEvent
 from qadar.builder import FindingBuilder
-
+from qadar.domain import Finding, Tier, ToolCallEvent
 
 # ---------------------------------------------------------------------------
 # Regression: if FindingBuilder doesn't enforce the two-tier evidence

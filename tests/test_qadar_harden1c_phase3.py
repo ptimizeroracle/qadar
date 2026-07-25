@@ -8,12 +8,8 @@ file-backed edge cases (session).
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from datetime import datetime, timezone
 from unittest import mock
-
-import pytest
 
 from qadar.declass import DeclassPolicy
 from qadar.domain import Finding, Label, SinkInfo, Tier, ToolCallEvent
@@ -23,8 +19,6 @@ from qadar.session import (
     GENESIS,
     FindingLedger,
     QadarSession,
-    _canonical_finding,
-    _compute_chain_hash,
 )
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import (

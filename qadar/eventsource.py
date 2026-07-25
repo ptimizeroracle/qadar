@@ -30,8 +30,8 @@ Usage::
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
-from typing import AsyncIterator
 
 from qadar.domain import Finding, ToolCallEvent
 from qadar.session import QadarSession

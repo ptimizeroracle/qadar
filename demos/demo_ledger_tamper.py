@@ -14,16 +14,14 @@ raw secrets — it mutates a finding_id string to prove the chain catches it.
 from __future__ import annotations
 
 from demos._runner import (
+    CYAN,
+    GREEN,
+    RED,
+    RESET,
     demo_main,
     ev,
     make_session,
-    GREEN,
-    RED,
-    CYAN,
-    BOLD,
-    RESET,
 )
-from qadar.session import FindingLedger
 
 
 def run() -> bool:

@@ -33,7 +33,7 @@ import json
 from typing import Any
 
 from qadar.declass import DeclassPolicy
-from qadar.domain import Finding, Label, SinkInfo, Taint, Tier, ToolCallEvent
+from qadar.domain import Finding, SinkInfo, Taint, Tier, ToolCallEvent
 from qadar.graph import ProvenanceGraph
 from qadar.sinks import SinkClassifier
 from qadar.sources import SourceDetector

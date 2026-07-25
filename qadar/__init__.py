@@ -5,7 +5,6 @@
 Re-exports the domain vocabulary from §1 of the Qadar MVP spec.
 """
 
-from qadar.eventsource import EventSource
 from qadar.builder import FindingBuilder
 from qadar.declass import DeclassPolicy
 from qadar.domain import (
@@ -18,6 +17,7 @@ from qadar.domain import (
     ToolCallEvent,
 )
 from qadar.engine import TaintEngine
+from qadar.eventsource import EventSource
 from qadar.graph import ProvenanceGraph
 from qadar.monitor import (
     AuthBeforeActionMonitor,

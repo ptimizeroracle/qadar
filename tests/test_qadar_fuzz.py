@@ -31,7 +31,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from hypothesis.strategies import composite
 
 from qadar.declass import DeclassPolicy
@@ -150,7 +151,7 @@ def adversarial_tool_names(draw) -> str:
 
 
 @composite
-def adversarial_args(draw) -> dict | None:  # noqa: UP006
+def adversarial_args(draw) -> dict | None:
     """Generate args dicts: valid, empty, None, unicode keys, nested."""
     kind = draw(st.sampled_from(["valid", "empty", "none", "unicode", "nested", "non_str_keys"]))
 

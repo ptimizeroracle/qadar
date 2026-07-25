@@ -22,18 +22,17 @@ secret never leaves the trust boundary.
 from __future__ import annotations
 
 from demos._runner import (
+    BOLD,
+    CYAN,
+    DIM,
+    GREEN,
+    RESET,
     demo_main,
     ev,
     make_session,
     print_ledger,
     replay,
     run_stream,
-    GREEN,
-    RED,
-    BOLD,
-    RESET,
-    CYAN,
-    DIM,
 )
 from qadar.domain import Tier
 

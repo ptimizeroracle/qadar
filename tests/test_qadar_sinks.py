@@ -402,7 +402,6 @@ class TestDeclassPolicyAuthorization:
         must NOT be authorized — the DeclassPolicy must return False.
         """
         from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
         sink = SinkInfo(
@@ -423,7 +422,6 @@ class TestDeclassPolicyAuthorization:
         destination for payment_key data.  The DeclassPolicy must return True.
         """
         from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
         sink = SinkInfo(
@@ -439,7 +437,6 @@ class TestDeclassPolicyAuthorization:
         """Regression: sub-paths under the authorized payment API must also be
         authorized.  E.g., /v1/charge under https://api.paymentprocessor.com."""
         from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
         sink = SinkInfo(
@@ -459,7 +456,6 @@ class TestDeclassPolicyAuthorization:
         would require an authorization check, making the system unusable.
         """
         from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
         sink = SinkInfo(
@@ -482,7 +478,6 @@ class TestDeclassPolicyAuthorization:
         business being sent to a payment processor.
         """
         from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
         sink = SinkInfo(
@@ -499,7 +494,6 @@ class TestDeclassPolicyAuthorization:
     def test_public_label_to_any_sink_authorized(self):
         """Regression: PUBLIC data can go anywhere — no declassification needed."""
         from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
 
@@ -520,7 +514,6 @@ class TestDeclassPolicyAuthorization:
         {super_secret}, the policy must NOT silently authorize it.
         """
         from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
         unknown_label = Label(
@@ -550,7 +543,6 @@ class TestDeclassPolicyFailClosed:
     def test_malformed_sink_no_crash(self):
         """Regression: a SinkInfo with odd fields must not crash OPA eval."""
         from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
         sink = SinkInfo(
@@ -569,7 +561,6 @@ class TestDeclassPolicyFailClosed:
         internal operations should never hit the OPA subprocess path.
         """
         from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
         sink = SinkInfo(
@@ -596,7 +587,7 @@ class TestDeclassPolicyFailClosed:
         tests can substitute a broken path and observe the fail-closed
         behavior at evaluation time.
         """
-        from qadar.declass import DeclassPolicy, _DEFAULT_POLICY_PATH
+        from qadar.declass import _DEFAULT_POLICY_PATH, DeclassPolicy
 
         policy = DeclassPolicy.__new__(DeclassPolicy)
         policy._policy_path = _DEFAULT_POLICY_PATH
@@ -608,8 +599,6 @@ class TestDeclassPolicyFailClosed:
         """T2: if the OPA binary disappears after construction (ENOENT),
         is_authorized must fail-closed (deny), not raise.
         """
-        from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = self._make_policy_with_fake_opa("/nonexistent/opa-binary")
         sink = SinkInfo(
@@ -629,8 +618,6 @@ class TestDeclassPolicyFailClosed:
         """
         import subprocess as _sp
 
-        from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = self._make_policy_with_fake_opa("/usr/bin/true")
 
@@ -652,8 +639,6 @@ class TestDeclassPolicyFailClosed:
         """T2: if the OPA binary raises PermissionError (EACCES),
         is_authorized must fail-closed (deny), not raise.
         """
-        from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         # /etc/hosts exists but is not executable → PermissionError
         policy = self._make_policy_with_fake_opa("/etc/hosts")
@@ -671,8 +656,6 @@ class TestDeclassPolicyFailClosed:
 
     def test_opa_subprocess_oserror_denies(self, monkeypatch):
         """T2: any OSError from the OPA subprocess must fail-closed (deny)."""
-        from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = self._make_policy_with_fake_opa("/usr/bin/true")
 
@@ -694,8 +677,6 @@ class TestDeclassPolicyFailClosed:
         """T2: OPA failure must never propagate an exception out of
         is_authorized — callers may not wrap it in try/except.
         """
-        from qadar.declass import DeclassPolicy
-        from qadar.domain import SinkInfo
 
         policy = self._make_policy_with_fake_opa("/nonexistent/opa-binary")
         sink = SinkInfo(

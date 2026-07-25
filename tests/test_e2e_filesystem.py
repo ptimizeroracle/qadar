@@ -33,8 +33,8 @@ from pathlib import Path
 import anyio
 import pytest
 from anyio import create_memory_object_stream
-from mcp import ClientSession, types
-from mcp.client.stdio import stdio_client, StdioServerParameters
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from toolguard._guard import Guard
 from toolguard.ledger import Ledger

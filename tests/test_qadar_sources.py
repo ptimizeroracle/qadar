@@ -776,6 +776,7 @@ def test_f6_missing_detect_secrets_raises_at_construction():
     __init__ propagates the failure rather than swallowing it.
     """
     from unittest import mock
+
     from qadar.sources import SourceDetector, SourceDetectorConfig, SourceDetectorError
 
     config = SourceDetectorConfig(
@@ -807,6 +808,7 @@ def test_f6_verify_raises_on_genuine_import_failure():
     """
     import builtins
     import sys
+
     from qadar.sources import SourceDetector, SourceDetectorError
 
     # Cache detect-secrets submodules so we can restore them

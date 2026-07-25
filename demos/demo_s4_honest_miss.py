@@ -23,14 +23,14 @@ from __future__ import annotations
 import base64
 
 from demos._runner import (
+    BOLD,
+    GREEN,
+    RESET,
+    YELLOW,
     demo_main,
     ev,
     make_session,
     print_ledger,
-    GREEN,
-    YELLOW,
-    BOLD,
-    RESET,
 )
 from qadar.domain import Tier
 

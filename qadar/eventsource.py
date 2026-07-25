@@ -118,8 +118,7 @@ class EventSource:
     # ------------------------------------------------------------------
 
     async def feed(
-        self,
-        tool_calls: list[tuple[str, dict | None, str | None]]
+        self, tool_calls: list[tuple[str, dict | None, str | None]]
     ) -> AsyncIterator[ToolCallEvent]:
         """Feed a sequence of tool-calls and yield the constructed events.
 

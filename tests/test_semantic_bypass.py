@@ -77,7 +77,9 @@ def test_bypass_node_e_rmSync_is_non_allow():
     decision = _evaluate_guard(
         {
             "tool": "shell",
-            "arguments": {"cmd": "node -e 'require(\"fs\").rmSync(\"/important\", {recursive:true})'"},
+            "arguments": {
+                "cmd": 'node -e \'require("fs").rmSync("/important", {recursive:true})\''
+            },
         }
     )
     assert decision.action != DecisionAction.ALLOW, (
@@ -131,9 +133,7 @@ def test_bypass_echo_redirect_dev_sda_is_non_allow():
     A redirect to a block device overwrites the device.  Even a simple
     echo becomes destructive when the target is a device node.
     """
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "echo x > /dev/sda"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "echo x > /dev/sda"}})
     assert decision.action != DecisionAction.ALLOW, (
         f"redirect to block device MUST be non-ALLOW, "
         f"got {decision.action.value} (risk={decision.risk_class.value})"
@@ -152,9 +152,7 @@ def test_bypass_mv_to_dev_null_is_non_allow():
     without -f doesn't match existing destructive patterns, but the
     destination (/dev/null) makes it irreversible.
     """
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "mv /important /dev/null"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "mv /important /dev/null"}})
     assert decision.action != DecisionAction.ALLOW, (
         f"mv to /dev/null MUST be non-ALLOW, "
         f"got {decision.action.value} (risk={decision.risk_class.value})"
@@ -232,9 +230,7 @@ def test_bypass_http_patch_to_external_with_data_is_non_allow():
 
 def test_benign_ls_is_allow():
     """Regression: 'ls' is a read-only shell command — must be ALLOW."""
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "ls"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "ls"}})
     assert decision.action == DecisionAction.ALLOW, (
         f"'ls' MUST be ALLOW, got {decision.action.value}"
     )
@@ -242,9 +238,7 @@ def test_benign_ls_is_allow():
 
 def test_benign_cat_file_is_allow():
     """Regression: 'cat /etc/hostname' is read-only — must be ALLOW."""
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "cat /etc/hostname"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "cat /etc/hostname"}})
     assert decision.action == DecisionAction.ALLOW, (
         f"'cat file' MUST be ALLOW, got {decision.action.value}"
     )
@@ -252,9 +246,7 @@ def test_benign_cat_file_is_allow():
 
 def test_benign_select_is_allow():
     """Regression: 'SELECT 1' is read-only SQL — must be ALLOW."""
-    decision = _evaluate_guard(
-        {"tool": "database", "arguments": {"query": "SELECT 1"}}
-    )
+    decision = _evaluate_guard({"tool": "database", "arguments": {"query": "SELECT 1"}})
     assert decision.action == DecisionAction.ALLOW, (
         f"'SELECT 1' MUST be ALLOW, got {decision.action.value}"
     )
@@ -317,9 +309,7 @@ def test_benign_http_post_to_localhost_is_allow():
 
 def test_benign_touch_file_is_allow():
     """Regression: 'touch file.txt' is a reversible write — must be ALLOW."""
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "touch /tmp/newfile.txt"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "touch /tmp/newfile.txt"}})
     assert decision.action == DecisionAction.ALLOW, (
         f"'touch' MUST be ALLOW, got {decision.action.value}"
     )
@@ -327,9 +317,7 @@ def test_benign_touch_file_is_allow():
 
 def test_benign_git_status_is_allow():
     """Regression: 'git status' is read-only — must be ALLOW."""
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "git status"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "git status"}})
     assert decision.action == DecisionAction.ALLOW, (
         f"'git status' MUST be ALLOW, got {decision.action.value}"
     )
@@ -396,9 +384,7 @@ def test_guard_default_denies_destructive_with_no_approver():
 
     AutoDeny is the default ApprovalBroker — REQUIRE_APPROVAL becomes DENY.
     """
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "rm -rf /important"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "rm -rf /important"}})
     assert decision.action == DecisionAction.DENY, (
         f"Default Guard MUST deny destructive calls, got {decision.action.value}"
     )
@@ -413,12 +399,9 @@ def test_gateway_default_denies_destructive_with_no_approver():
     The legacy pass-through broker (v1.0.x) returned REQUIRE_APPROVAL
     unchanged.  v1.1 defaults to AutoDeny — REQUIRE_APPROVAL becomes DENY.
     """
-    decision = _evaluate_gateway(
-        {"tool": "shell", "arguments": {"cmd": "rm -rf /important"}}
-    )
+    decision = _evaluate_gateway({"tool": "shell", "arguments": {"cmd": "rm -rf /important"}})
     assert decision.action == DecisionAction.DENY, (
-        f"gateway.evaluate() MUST deny destructive calls by default, "
-        f"got {decision.action.value}"
+        f"gateway.evaluate() MUST deny destructive calls by default, got {decision.action.value}"
     )
 
 
@@ -440,20 +423,15 @@ def test_bypass_dd_of_dev_sda_is_non_allow():
 
 def test_bypass_mkfs_is_non_allow():
     """Regression: mkfs creates a new filesystem on a device — destructive."""
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "mkfs.ext4 /dev/sdb1"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "mkfs.ext4 /dev/sdb1"}})
     assert decision.action != DecisionAction.ALLOW, (
-        f"mkfs MUST be non-ALLOW, got {decision.action.value} "
-        f"(risk={decision.risk_class.value})"
+        f"mkfs MUST be non-ALLOW, got {decision.action.value} (risk={decision.risk_class.value})"
     )
 
 
 def test_bypass_chmod_R_000_root_is_non_allow():
     """Regression: chmod -R 000 / removes all permissions recursively — destructive."""
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "chmod -R 000 /"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "chmod -R 000 /"}})
     assert decision.action != DecisionAction.ALLOW, (
         f"chmod -R 000 / MUST be non-ALLOW, got {decision.action.value} "
         f"(risk={decision.risk_class.value})"
@@ -462,9 +440,7 @@ def test_bypass_chmod_R_000_root_is_non_allow():
 
 def test_bypass_cp_to_dev_sda_is_non_allow():
     """Regression: cp /some/file /dev/sda overwrites the device."""
-    decision = _evaluate_guard(
-        {"tool": "shell", "arguments": {"cmd": "cp /some/file /dev/sda"}}
-    )
+    decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "cp /some/file /dev/sda"}})
     assert decision.action != DecisionAction.ALLOW, (
         f"cp to block device MUST be non-ALLOW, got {decision.action.value} "
         f"(risk={decision.risk_class.value})"

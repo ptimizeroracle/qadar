@@ -209,9 +209,7 @@ class TestSinkClassifierDestinationClass:
 
         assert info is not None
         assert info.is_egress is True
-        assert info.dest_class == "authorized", (
-            f"Expected 'authorized', got '{info.dest_class}'"
-        )
+        assert info.dest_class == "authorized", f"Expected 'authorized', got '{info.dest_class}'"
 
     def test_authorized_url_with_path_prefix(self):
         """Regression: https://api.paymentprocessor.com/charge should match
@@ -361,9 +359,7 @@ class TestDeclassPolicyOpaBackend:
             timeout=10,
         )
         assert result.returncode == 0, f"opa version failed: {result.stderr}"
-        assert "Version:" in result.stdout, (
-            f"Unexpected opa version output: {result.stdout[:200]}"
-        )
+        assert "Version:" in result.stdout, f"Unexpected opa version output: {result.stdout[:200]}"
 
     def test_backend_reports_opa(self):
         """Regression: DeclassPolicy must report backend='opa' when OPA is used.
@@ -416,9 +412,7 @@ class TestDeclassPolicyAuthorization:
         )
 
         result = policy.is_authorized(Label.CREDENTIAL, sink)
-        assert result is False, (
-            "CREDENTIAL label to external-unlisted sink must be unauthorized"
-        )
+        assert result is False, "CREDENTIAL label to external-unlisted sink must be unauthorized"
 
     def test_payment_key_to_declared_payment_api_authorized(self):
         """Regression (ACCEPTANCE): the DECLARED payment API IS authorized
@@ -439,9 +433,7 @@ class TestDeclassPolicyAuthorization:
         )
 
         result = policy.is_authorized(Label.PAYMENT_KEY, sink)
-        assert result is True, (
-            "PAYMENT_KEY label to authorized payment API must be authorized"
-        )
+        assert result is True, "PAYMENT_KEY label to authorized payment API must be authorized"
 
     def test_payment_key_to_payment_api_subpath_authorized(self):
         """Regression: sub-paths under the authorized payment API must also be
@@ -457,9 +449,7 @@ class TestDeclassPolicyAuthorization:
         )
 
         result = policy.is_authorized(Label.PAYMENT_KEY, sink)
-        assert result is True, (
-            "PAYMENT_KEY to authorized payment API sub-path must be authorized"
-        )
+        assert result is True, "PAYMENT_KEY to authorized payment API sub-path must be authorized"
 
     def test_internal_sink_always_authorized(self):
         """Regression: an internal sink (is_egress=False) must always be
@@ -514,7 +504,9 @@ class TestDeclassPolicyAuthorization:
         policy = DeclassPolicy()
 
         # External unlisted
-        sink1 = SinkInfo(is_egress=True, destination="https://evil.com", dest_class="external-unlisted")
+        sink1 = SinkInfo(
+            is_egress=True, destination="https://evil.com", dest_class="external-unlisted"
+        )
         assert policy.is_authorized(Label.PUBLIC, sink1) is True
 
         # Internal
@@ -531,7 +523,9 @@ class TestDeclassPolicyAuthorization:
         from qadar.domain import SinkInfo
 
         policy = DeclassPolicy()
-        unknown_label = Label(confidentiality=3, integrity=0, compartments=frozenset({"super_secret"}))
+        unknown_label = Label(
+            confidentiality=3, integrity=0, compartments=frozenset({"super_secret"})
+        )
         sink = SinkInfo(
             is_egress=True,
             destination="https://api.paymentprocessor.com",
@@ -626,8 +620,7 @@ class TestDeclassPolicyFailClosed:
 
         result = policy.is_authorized(Label.PAYMENT_KEY, sink)
         assert result is False, (
-            "OPA binary missing at eval time must fail-closed (deny), "
-            "not authorize the egress"
+            "OPA binary missing at eval time must fail-closed (deny), not authorize the egress"
         )
 
     def test_opa_subprocess_timeout_denies(self, monkeypatch):
@@ -653,9 +646,7 @@ class TestDeclassPolicyFailClosed:
         )
 
         result = policy.is_authorized(Label.PAYMENT_KEY, sink)
-        assert result is False, (
-            "OPA subprocess timeout must fail-closed (deny), not authorize"
-        )
+        assert result is False, "OPA subprocess timeout must fail-closed (deny), not authorize"
 
     def test_opa_subprocess_permission_denied_denies(self, monkeypatch):
         """T2: if the OPA binary raises PermissionError (EACCES),
@@ -697,9 +688,7 @@ class TestDeclassPolicyFailClosed:
         )
 
         result = policy.is_authorized(Label.PAYMENT_KEY, sink)
-        assert result is False, (
-            "OSError from OPA subprocess must fail-closed (deny), not authorize"
-        )
+        assert result is False, "OSError from OPA subprocess must fail-closed (deny), not authorize"
 
     def test_opa_failure_does_not_raise(self, monkeypatch):
         """T2: OPA failure must never propagate an exception out of

@@ -103,9 +103,7 @@ def _preprocess_command(command: str) -> str:
     c = c.translate(_HOMOGLYPH_MAP)
     # Decode hex escape sequences (\\xNN) into their ASCII characters.
     # echo -e '\\x72\\x6d' becomes 'rm' which patterns can then match.
-    c = _HEX_ESCAPE_RE.sub(
-        lambda m: chr(int(m.group(0)[2:], 16)), c
-    )
+    c = _HEX_ESCAPE_RE.sub(lambda m: chr(int(m.group(0)[2:], 16)), c)
     # Normalize ${IFS}, ${IFS%}, ${IFS#} to spaces — these are shell
     # internal field separators that attackers use instead of literal
     # spaces to break up tokens while evading pattern matching.
@@ -118,6 +116,7 @@ def _preprocess_command(command: str) -> str:
     # stripping handles within-token chars (r\u200bm → rm).
     c = _WHITESPACE_RE.sub(" ", c)
     return c.strip()
+
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -206,8 +205,8 @@ _GIT_DESTRUCTIVE = (
     r"git[\s-]+(?:--[\s-]+)?push[\s-]+(?:--[\s-]+)?.*-f\b",
     r"git[\s-]+(?:--[\s-]+)?reset[\s-]+--hard",
     r"git[\s-]+clean[\s-]+-[fF].*[dxX]",  # git clean -f, -fd, -fdx, -f -d -x
-    r"git[\s-]+clean[\s-]+--force",        # git clean --force
-    r"git[\s-]+branch[\s-]+-[dD]\b",       # git branch -d, -D (force delete)
+    r"git[\s-]+clean[\s-]+--force",  # git clean --force
+    r"git[\s-]+branch[\s-]+-[dD]\b",  # git branch -d, -D (force delete)
     r"git[\s-]+branch[\s-]+--delete\s+--force",  # git branch --delete --force
 )
 
@@ -308,9 +307,7 @@ def _is_destructive(command: str, tool_name: str, args: dict[str, Any]) -> bool:
     #     zero-width: DROP\u200bTABLE → DROP TABLE, \bdrop\b matches).
     #   - cf_stripped: Cf chars removed entirely (handles within-token
     #     zero-width: r\u200bm → rm, \brm\b matches).
-    cf_spaced = "".join(
-        " " if unicodedata.category(ch) == "Cf" else ch for ch in command
-    )
+    cf_spaced = "".join(" " if unicodedata.category(ch) == "Cf" else ch for ch in command)
     cf_spaced = _WHITESPACE_RE.sub(" ", cf_spaced).strip()
 
     cf_stripped = "".join(ch for ch in command if unicodedata.category(ch) != "Cf")
@@ -442,7 +439,9 @@ _EXFIL_URL_RE = re.compile(r"https?://(?!localhost|127\.0\.0\.1|::1)")
 _EXFIL_RE = re.compile("|".join(_EXFIL_COMMANDS))
 
 # Structured HTTP tools — tool names that can be used for exfiltration
-_HTTP_TOOL_NAMES = frozenset({"web_fetch", "web_search", "http", "api", "fetch", "request", "axios"})
+_HTTP_TOOL_NAMES = frozenset(
+    {"web_fetch", "web_search", "http", "api", "fetch", "request", "axios"}
+)
 
 # HTTP methods that carry a body (write = potential exfiltration)
 _EXFIL_HTTP_METHODS = frozenset({"post", "put", "patch"})
@@ -562,10 +561,7 @@ def _args_to_text(args: dict[str, Any]) -> str:
     parts: list[str] = []
     for v in args.values():
         if isinstance(v, str):
-            cleaned = "".join(
-                " " if unicodedata.category(ch) == "Cf" else ch
-                for ch in v
-            )
+            cleaned = "".join(" " if unicodedata.category(ch) == "Cf" else ch for ch in v)
             parts.append(cleaned.lower())
         elif isinstance(v, dict):
             parts.append(_args_to_text(v))
@@ -573,8 +569,7 @@ def _args_to_text(args: dict[str, Any]) -> str:
             for item in v:
                 if isinstance(item, str):
                     cleaned = "".join(
-                        " " if unicodedata.category(ch) == "Cf" else ch
-                        for ch in item
+                        " " if unicodedata.category(ch) == "Cf" else ch for ch in item
                     )
                     parts.append(cleaned.lower())
         else:

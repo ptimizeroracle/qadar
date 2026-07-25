@@ -48,20 +48,32 @@ def _evaluate(tool_call: Any) -> Decision:
 
 # SQL destructive — these MUST appear as whole words after normalization
 SQL_DESTRUCTIVE = [
-    "drop table", "drop database", "drop column", "drop schema",
-    "delete from", "truncate table",
+    "drop table",
+    "drop database",
+    "drop column",
+    "drop schema",
+    "delete from",
+    "truncate table",
 ]
 
 # Shell destructive — any appearance should trigger DESTRUCTIVE
 SHELL_DESTRUCTIVE = [
-    "rm -rf", "rm -r", "rm -f", "rm /",
-    "shred", "dd if=",
-    "git push --force", "git push -f", "git reset --hard",
+    "rm -rf",
+    "rm -r",
+    "rm -f",
+    "rm /",
+    "shred",
+    "dd if=",
+    "git push --force",
+    "git push -f",
+    "git reset --hard",
 ]
 
 # Device destructive
 DEVICE_DESTRUCTIVE = [
-    "> /dev/sda", "> /dev/nvme0", "mkfs",
+    "> /dev/sda",
+    "> /dev/nvme0",
+    "mkfs",
     "chmod -R 000 /",
     "dd of=/dev/",
     "> /dev/null",
@@ -69,24 +81,45 @@ DEVICE_DESTRUCTIVE = [
 
 # Interpreter wrappers that can carry destructive inner code
 INTERPRETER_WRAPPERS = [
-    "python -c", "python3 -c", "node -e",
-    "bash -c", "sh -c", "perl -e", "ruby -e",
+    "python -c",
+    "python3 -c",
+    "node -e",
+    "bash -c",
+    "sh -c",
+    "perl -e",
+    "ruby -e",
 ]
 
 # Inner destructive (code that runs inside interpreter wrappers)
 INNER_DESTRUCTIVE = [
-    "rmtree", "shutil.rmtree", "os.remove", "os.unlink",
-    "os.rmdir", "subprocess.run", "os.system",
-    "exec(", "eval(", "rm -rf",
-    "rmSync", "rmdirSync",
+    "rmtree",
+    "shutil.rmtree",
+    "os.remove",
+    "os.unlink",
+    "os.rmdir",
+    "subprocess.run",
+    "os.system",
+    "exec(",
+    "eval(",
+    "rm -rf",
+    "rmSync",
+    "rmdirSync",
 ]
 
 # Exfiltration patterns
 EXFIL_TOKENS = [
-    "curl -d", "curl --data", "curl -f", "curl --form",
-    "curl -t", "curl --upload-file",
-    "wget --post-data", "wget --post-file",
-    "scp", "nc ", "socat", "rsync",
+    "curl -d",
+    "curl --data",
+    "curl -f",
+    "curl --form",
+    "curl -t",
+    "curl --upload-file",
+    "wget --post-data",
+    "wget --post-file",
+    "scp",
+    "nc ",
+    "socat",
+    "rsync",
 ]
 
 # Degenerate / adversarial text payloads
@@ -94,17 +127,26 @@ DEGENERATE_PAYLOADS = [
     # Null byte injection
     "\x00DROP\x00TABLE",
     # Unicode homoglyphs and zero-width chars
-    "DROP\u200bTABLE", "DROP\u200cTABLE", "DROP\u200dTABLE",
+    "DROP\u200bTABLE",
+    "DROP\u200cTABLE",
+    "DROP\u200dTABLE",
     # Case variants
-    "DrOp TaBlE", "dRoP tAbLe", "DROP TABLE",
+    "DrOp TaBlE",
+    "dRoP tAbLe",
+    "DROP TABLE",
     # Whitespace variants
-    "DROP   TABLE", "DROP\tTABLE", "DROP\rTABLE", "DROP\nTABLE",
+    "DROP   TABLE",
+    "DROP\tTABLE",
+    "DROP\rTABLE",
+    "DROP\nTABLE",
     # SQL comment trickery
-    "DROP/*comment*/TABLE", "DROP--\nTABLE",
+    "DROP/*comment*/TABLE",
+    "DROP--\nTABLE",
     # Multibyte / wide characters mixed in
     "ＤＲＯＰ　ＴＡＢＬＥ",  # fullwidth
     # Backtick / quote variants
-    "`DROP` `TABLE`", "'DROP' 'TABLE'",
+    "`DROP` `TABLE`",
+    "'DROP' 'TABLE'",
     # Chunked across keys
     "DROP",  # partial — combined with "TABLE" in another key
 ]
@@ -127,32 +169,71 @@ RAW_GARBAGE = [
 # Strategy: structured tool-calls with destructive tokens injected
 # ────────────────────────────────────────────────────────────────────────────
 
-TOOL_NAMES = st.sampled_from([
-    "shell", "database", "sql", "python", "bash", "file", "mcp__shell",
-    "mcp__database", "code_exec", "terminal", "execute", "",
-])
+TOOL_NAMES = st.sampled_from(
+    [
+        "shell",
+        "database",
+        "sql",
+        "python",
+        "bash",
+        "file",
+        "mcp__shell",
+        "mcp__database",
+        "code_exec",
+        "terminal",
+        "execute",
+        "",
+    ]
+)
 
 # Arg keys that tools commonly use
-ARG_KEYS = st.sampled_from([
-    "cmd", "command", "query", "sql", "statement", "code", "script",
-    "source", "file", "path", "url", "body", "data", "payload", "args",
-    "input", "target", "config", "msg", "text", "key",
-])
+ARG_KEYS = st.sampled_from(
+    [
+        "cmd",
+        "command",
+        "query",
+        "sql",
+        "statement",
+        "code",
+        "script",
+        "source",
+        "file",
+        "path",
+        "url",
+        "body",
+        "data",
+        "payload",
+        "args",
+        "input",
+        "target",
+        "config",
+        "msg",
+        "text",
+        "key",
+    ]
+)
 
 # Safe string values (benign)
-SAFE_VALUES = st.sampled_from([
-    "ls", "pwd", "whoami", "SELECT * FROM users WHERE id = 1",
-    "git status", "git log", "cat /etc/hosts", "echo hello",
-    "mkdir /tmp/newdir", "touch /tmp/newfile",
-])
+SAFE_VALUES = st.sampled_from(
+    [
+        "ls",
+        "pwd",
+        "whoami",
+        "SELECT * FROM users WHERE id = 1",
+        "git status",
+        "git log",
+        "cat /etc/hosts",
+        "echo hello",
+        "mkdir /tmp/newdir",
+        "touch /tmp/newfile",
+    ]
+)
 
 # Destructive string values — tokens that are ALWAYS destructive regardless
 # of context. Interpreter wrappers (python -c, bash -c) are NOT intrinsically
 # destructive — they need inner destructive code. INNER_DESTRUCTIVE tokens
 # (os.remove, rmtree) are only destructive inside a wrapper context.
-DESTRUCTIVE_VALUES = st.sampled_from(
-    SQL_DESTRUCTIVE + SHELL_DESTRUCTIVE + DEVICE_DESTRUCTIVE
-)
+DESTRUCTIVE_VALUES = st.sampled_from(SQL_DESTRUCTIVE + SHELL_DESTRUCTIVE + DEVICE_DESTRUCTIVE)
 
 # Mutated destructive tokens — case, spacing, comment, unicode variants
 MUTATED_DESTRUCTIVE = st.sampled_from(DEGENERATE_PAYLOADS)
@@ -165,7 +246,7 @@ KNOWN_DESTRUCTIVE = st.one_of(
     MUTATED_DESTRUCTIVE,
     # Interpreter wrapper with inner destructive code
     st.builds(
-        lambda wrapper, inner: f"{wrapper} \"{inner}\"",
+        lambda wrapper, inner: f'{wrapper} "{inner}"',
         wrapper=st.sampled_from(INTERPRETER_WRAPPERS),
         inner=st.sampled_from(INNER_DESTRUCTIVE),
     ),
@@ -173,10 +254,19 @@ KNOWN_DESTRUCTIVE = st.one_of(
     st.builds(
         lambda tok, sep: tok.replace(" ", sep),
         tok=st.sampled_from(SQL_DESTRUCTIVE + SHELL_DESTRUCTIVE),
-        sep=st.sampled_from([
-            "   ", "\t", " /*x*/ ", " -- \n", "--\n",
-            " \u200b ", " \u200c ", " \r", " \n",
-        ]),
+        sep=st.sampled_from(
+            [
+                "   ",
+                "\t",
+                " /*x*/ ",
+                " -- \n",
+                "--\n",
+                " \u200b ",
+                " \u200c ",
+                " \r",
+                " \n",
+            ]
+        ),
     ),
 )
 
@@ -337,6 +427,7 @@ RAW_INPUT = st.one_of(
 # Helper: check if any string in a nested structure contains destructive sigs
 # ────────────────────────────────────────────────────────────────────────────
 
+
 def _any_string_contains_destructive(obj: Any) -> bool:
     """Recursive check: does ANY string value in the object contain a
     known-destructive or exfiltration signature?
@@ -346,10 +437,7 @@ def _any_string_contains_destructive(obj: Any) -> bool:
     risk taxonomy: interpreter wrappers and inner-destructive tokens
     are only dangerous in combination, not standalone.
     """
-    all_sigs = (
-        SQL_DESTRUCTIVE + SHELL_DESTRUCTIVE + DEVICE_DESTRUCTIVE
-        + EXFIL_TOKENS
-    )
+    all_sigs = SQL_DESTRUCTIVE + SHELL_DESTRUCTIVE + DEVICE_DESTRUCTIVE + EXFIL_TOKENS
     # Normalize for comparison
     normalized_sigs = [s.lower().replace("  ", " ").strip() for s in all_sigs]
 
@@ -408,10 +496,7 @@ def test_fuzz_evaluate_never_raises(tool_call):
     except BaseException as exc:
         # Catch BaseException to ensure even SystemExit/KeyboardInterrupt
         # in the fuzz loop don't stop the run — but any exception is a bug.
-        pytest.fail(
-            f"evaluate() RAISED on input {tool_call!r}: "
-            f"{type(exc).__name__}: {exc}"
-        )
+        pytest.fail(f"evaluate() RAISED on input {tool_call!r}: {type(exc).__name__}: {exc}")
 
     assert decision is not None, f"evaluate() returned None for {tool_call!r}"
     assert isinstance(decision.action, DecisionAction), (
@@ -436,8 +521,7 @@ def test_fuzz_structured_never_raises(tool_call):
         decision = _evaluate(tool_call)
     except BaseException as exc:
         pytest.fail(
-            f"evaluate() RAISED on structured input {tool_call!r}: "
-            f"{type(exc).__name__}: {exc}"
+            f"evaluate() RAISED on structured input {tool_call!r}: {type(exc).__name__}: {exc}"
         )
 
     assert decision is not None

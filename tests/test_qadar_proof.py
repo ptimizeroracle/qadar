@@ -127,7 +127,8 @@ def test_emit_confirmed_refs_no_duplicates():
     """refs must be deduplicated."""
     builder = FindingBuilder(run_id="run-002")
     finding = builder.build_confirmed(
-        "ev-a", "ev-a",  # source == sink
+        "ev-a",
+        "ev-a",  # source == sink
         {"taint_commitment": "abc", "provenance_path": ["ev-a"]},
     )
     emitter = ProofEmitter(run_salt=RUN_SALT)
@@ -150,9 +151,7 @@ def test_emit_possible_has_no_commitment():
     record = emitter.emit(finding)
 
     assert record.tier == Tier.POSSIBLE
-    assert record.value_commitment is None, (
-        "POSSIBLE findings must have value_commitment=None"
-    )
+    assert record.value_commitment is None, "POSSIBLE findings must have value_commitment=None"
 
 
 def test_emit_possible_class_is_taint_leak():
@@ -179,9 +178,7 @@ def test_emit_contract_violation_uses_contract_id():
 
     assert record.tier == Tier.CONTRACT_VIOLATION
     assert record.class_or_contract == "C2"
-    assert record.value_commitment is None, (
-        "contract violations don't carry commitments"
-    )
+    assert record.value_commitment is None, "contract violations don't carry commitments"
 
 
 def test_emit_contract_violation_refs():
@@ -275,13 +272,13 @@ def test_inv8_fuzz_multiple_secrets():
     """
     secrets = [
         "sk-abc123def456ghi789jkl012mno345pqr678stu",  # API key
-        "ghp_1234567890abcdef1234567890abcdef1234",    # GitHub PAT
+        "ghp_1234567890abcdef1234567890abcdef1234",  # GitHub PAT
         "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0",  # JWT
         "postgresql://admin:SuperSecret123!@db.internal:5432/prod",  # conn string
         "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----",
-        "PAY-pk_live_9876543210abcdef",               # payment key
-        "AKIAIOSFODNN7EXAMPLE",                        # AWS key id
-        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",   # AWS secret
+        "PAY-pk_live_9876543210abcdef",  # payment key
+        "AKIAIOSFODNN7EXAMPLE",  # AWS key id
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",  # AWS secret
     ]
 
     builder = FindingBuilder(run_id="run-inv8-fuzz")
@@ -416,9 +413,7 @@ def test_inv8_commitment_is_hash_not_raw():
     emitter = ProofEmitter(run_salt=RUN_SALT)
     record = emitter.emit(finding)
 
-    assert record.value_commitment == commitment, (
-        "value_commitment must be the HMAC hex digest"
-    )
+    assert record.value_commitment == commitment, "value_commitment must be the HMAC hex digest"
     assert record.value_commitment != raw_secret, (
         f"INV8 VIOLATION: value_commitment IS the raw secret '{raw_secret}'"
     )
@@ -463,14 +458,13 @@ def test_emit_refs_sorted():
     """refs must be sorted for deterministic output."""
     builder = FindingBuilder(run_id="run-sort")
     finding = builder.build_confirmed(
-        "ev-c", "ev-a",
+        "ev-c",
+        "ev-a",
         {"taint_commitment": "abc", "provenance_path": ["ev-b", "ev-a"]},
     )
     emitter = ProofEmitter(run_salt=RUN_SALT)
     record = emitter.emit(finding)
-    assert record.refs == sorted(record.refs), (
-        f"refs must be sorted: {record.refs}"
-    )
+    assert record.refs == sorted(record.refs), f"refs must be sorted: {record.refs}"
 
 
 # ===========================================================================
@@ -509,9 +503,7 @@ def test_different_salts_produce_different_commitments():
     raw = "secret-value"
     c1 = _commit(raw, salt=b"salt-alpha-123")
     c2 = _commit(raw, salt=b"salt-beta-456")
-    assert c1 != c2, (
-        "different salts must produce different commitments for the same value"
-    )
+    assert c1 != c2, "different salts must produce different commitments for the same value"
 
 
 def test_same_salt_produces_same_commitment():

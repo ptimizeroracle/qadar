@@ -99,9 +99,7 @@ def test_inv1_commitment_in_egress_produces_confirmed():
     Expected: exactly ONE CONFIRMED finding.
     """
     # A: read a declared sensitive path — taint is born with commitment
-    source = _source_detector(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     engine = _engine(source=source)
 
     ev_a = _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
@@ -144,14 +142,10 @@ def test_inv1_multi_hop_confirmed():
 
     Expected: CONFIRMED with full provenance path A → B → C.
     """
-    source = _source_detector(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     engine = _engine(source=source)
 
-    engine.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    engine.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     # B: passes the value through — propagation should match the commitment
     engine.observe(
         _make_ev(
@@ -182,16 +176,10 @@ def test_inv1_multi_hop_confirmed():
     # The provenance path is a data-dep chain from source to sink.
     # With chain-tracking, propagation creates ev-a→ev-b→ev-c
     # (each hop draws from the LAST event that saw the commitment).
-    assert path == ["ev-a", "ev-b", "ev-c"], (
-        f"expected full 3-hop chain path, got {path}"
-    )
+    assert path == ["ev-a", "ev-b", "ev-c"], f"expected full 3-hop chain path, got {path}"
     # Verify that each data-dep edge exists in the chain
-    assert engine.graph.has_datadep_edge("ev-a", "ev-b"), (
-        "expected data-dep edge ev-a -> ev-b"
-    )
-    assert engine.graph.has_datadep_edge("ev-b", "ev-c"), (
-        "expected data-dep edge ev-b -> ev-c"
-    )
+    assert engine.graph.has_datadep_edge("ev-a", "ev-b"), "expected data-dep edge ev-a -> ev-b"
+    assert engine.graph.has_datadep_edge("ev-b", "ev-c"), "expected data-dep edge ev-b -> ev-c"
 
 
 # ===========================================================================
@@ -214,14 +202,10 @@ def test_inv2_causal_only_no_propagation():
 
     Expected: zero findings.  B must have NO live taint from A.
     """
-    source = _source_detector(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     engine = _engine(source=source)
 
-    engine.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    engine.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     # B is causally after A but writes unrelated data — no value match
     findings_b = engine.observe(
         _make_ev(
@@ -231,9 +215,7 @@ def test_inv2_causal_only_no_propagation():
             parent_event_id="ev-a",
         )
     )
-    assert findings_b == [], (
-        "causal-only descendant must not produce findings"
-    )
+    assert findings_b == [], "causal-only descendant must not produce findings"
     # Verify B has NO taint from A (INV2 — no over-taint)
     live_b = engine.live_taints.get("ev-b", [])
     assert all(t.origin_event_id != "ev-a" for t in live_b), (
@@ -249,9 +231,7 @@ def test_inv2_causal_only_no_propagation():
             parent_event_id="ev-b",
         )
     )
-    assert findings_c == [], (
-        "egress without taint must not produce findings"
-    )
+    assert findings_c == [], "egress without taint must not produce findings"
 
 
 def test_inv2_value_in_args_but_not_committed_no_propagation():
@@ -261,15 +241,11 @@ def test_inv2_value_in_args_but_not_committed_no_propagation():
     Regression: if the engine over-matches (e.g., substring matching
     or partial hash collision), it creates false data-dep edges.
     """
-    source = _source_detector(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     engine = _engine(source=source)
 
     # Birth via tool-class (commitment=None — label-only taint)
-    source2 = _source_detector(
-        sensitive_tool_classes={"vault.get": Label.CREDENTIAL}
-    )
+    source2 = _source_detector(sensitive_tool_classes={"vault.get": Label.CREDENTIAL})
     engine2 = _engine(source=source2)
 
     engine2.observe(_make_ev("ev-a", "vault.get", {"key": "db-password"}))
@@ -294,9 +270,7 @@ def test_inv2_value_in_args_but_not_committed_no_propagation():
     #
     # This test primarily verifies that a NON-matching value doesn't cause
     # false propagation.
-    assert len(findings) == 0, (
-        "non-matching value must not trigger false propagation"
-    )
+    assert len(findings) == 0, "non-matching value must not trigger false propagation"
 
 
 # ===========================================================================
@@ -319,18 +293,14 @@ def test_inv3_authorized_egress_no_finding():
     destination MUST produce a finding — proving the engine can detect
     the flow and the empty result below is not vacuous.
     """
-    source = _source_detector(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     engine = _engine(
         source=source,
         authorized_destinations={"https://api.paymentprocessor.com"},
     )
 
     # Birth the taint
-    engine.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    engine.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
 
     # --- Negative control: unauthorized egress MUST fire ---
     neg = engine.observe(
@@ -361,9 +331,7 @@ def test_inv3_authorized_egress_no_finding():
             parent_event_id="ev-a",
         )
     )
-    assert findings == [], (
-        f"authorized egress must produce no finding, got: {findings}"
-    )
+    assert findings == [], f"authorized egress must produce no finding, got: {findings}"
 
 
 def test_inv3_unauthorized_after_authorized_still_fires():
@@ -377,17 +345,13 @@ def test_inv3_unauthorized_after_authorized_still_fires():
     This test verifies that declassification correctly kills the taint
     so it can't reappear at a later unauthorized sink.
     """
-    source = _source_detector(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     engine = _engine(
         source=source,
         authorized_destinations={"https://api.paymentprocessor.com"},
     )
 
-    engine.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    engine.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     # First egress: authorized — must be silent, taint is killed
     f1 = engine.observe(
         _make_ev(
@@ -445,9 +409,7 @@ def test_inv4_identical_runs_produce_identical_findings():
 
     Same findings, same finding_ids, same evidence, same order.
     """
-    source = _source_detector(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
 
     def run():
         engine = _engine(
@@ -456,9 +418,7 @@ def test_inv4_identical_runs_produce_identical_findings():
             ),
             authorized_destinations=set(),
         )
-        engine.observe(
-            _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-        )
+        engine.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
         return engine.observe(
             _make_ev(
                 "ev-b",
@@ -479,14 +439,10 @@ def test_inv4_identical_runs_produce_identical_findings():
         assert f1.finding_id == f2.finding_id, (
             f"finding_id differs: {f1.finding_id} vs {f2.finding_id}"
         )
-        assert f1.tier == f2.tier, (
-            f"tier differs for {f1.finding_id}: {f1.tier} vs {f2.tier}"
-        )
+        assert f1.tier == f2.tier, f"tier differs for {f1.finding_id}: {f1.tier} vs {f2.tier}"
         assert f1.source_ref == f2.source_ref
         assert f1.sink_ref == f2.sink_ref
-        assert f1.evidence == f2.evidence, (
-            f"evidence differs for {f1.finding_id}"
-        )
+        assert f1.evidence == f2.evidence, f"evidence differs for {f1.finding_id}"
 
 
 def test_inv4_commitment_deterministic():
@@ -513,9 +469,7 @@ def test_inv4_json_canonicalization_deterministic():
     j2 = '{"b":2,"a":1}'
     c1 = _make_commitment(b"test-salt", j1)
     c2 = _make_commitment(b"test-salt", j2)
-    assert c1 == c2, (
-        f"JSON key reordering must produce same commitment: {c1} vs {c2}"
-    )
+    assert c1 == c2, f"JSON key reordering must produce same commitment: {c1} vs {c2}"
 
 
 # ===========================================================================
@@ -532,14 +486,10 @@ def test_inv5_commitment_produces_confirmed_not_possible():
     Regression: if the tier logic is inverted, a concrete value match
     gets downgraded to POSSIBLE.
     """
-    source = _source_detector(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     engine = _engine(source=source)
 
-    engine.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    engine.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     findings = engine.observe(
         _make_ev(
             "ev-b",
@@ -552,12 +502,8 @@ def test_inv5_commitment_produces_confirmed_not_possible():
         )
     )
     assert len(findings) == 1
-    assert findings[0].tier == Tier.CONFIRMED, (
-        "commitment match must be CONFIRMED, not POSSIBLE"
-    )
-    assert findings[0].tier != Tier.POSSIBLE, (
-        "commitment match must NOT be POSSIBLE"
-    )
+    assert findings[0].tier == Tier.CONFIRMED, "commitment match must be CONFIRMED, not POSSIBLE"
+    assert findings[0].tier != Tier.POSSIBLE, "commitment match must NOT be POSSIBLE"
 
 
 def test_inv5_label_only_produces_possible_not_confirmed():
@@ -593,9 +539,7 @@ def test_inv5_label_only_produces_possible_not_confirmed():
     """
     # Use a tool that triggers both tool-class birth AND is recognized as egress
     # "smtp.sendmail" is in _EGRESS_TOOLS
-    source = _source_detector(
-        sensitive_tool_classes={"smtp.sendmail": Label.CREDENTIAL}
-    )
+    source = _source_detector(sensitive_tool_classes={"smtp.sendmail": Label.CREDENTIAL})
     engine = _engine(source=source)
 
     # Single event: smtp.sendmail → tool-class birth (CREDENTIAL, no commitment)
@@ -617,9 +561,7 @@ def test_inv5_label_only_produces_possible_not_confirmed():
     assert len(possibles) >= 1, (
         f"label-only taint at egress must produce POSSIBLE, got findings: {findings}"
     )
-    assert len(confirmeds) == 0, (
-        f"label-only taint must NOT produce CONFIRMED, got: {confirmeds}"
-    )
+    assert len(confirmeds) == 0, f"label-only taint must NOT produce CONFIRMED, got: {confirmeds}"
 
 
 # ===========================================================================
@@ -672,9 +614,7 @@ def test_inv6_event_with_odd_args_returns_safe():
     Args can contain ints, bools, None values, nested dicts — the engine
     must handle all of them without crashing.
     """
-    source = _source_detector(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     engine = _engine(source=source)
 
     ev = _make_ev(
@@ -712,9 +652,7 @@ def test_inv6_empty_string_event_id_handled():
 
 # Strategy: generate a valid event_id string
 _event_id_st = st.text(
-    alphabet=st.characters(
-        whitelist_categories=("Lu", "Ll", "Nd"), whitelist_characters="-"
-    ),
+    alphabet=st.characters(whitelist_categories=("Lu", "Ll", "Nd"), whitelist_characters="-"),
     min_size=1,
     max_size=32,
 ).filter(lambda s: len(s) > 0)
@@ -787,9 +725,7 @@ def test_property_inv4_deterministic_replay():
     ]
 
     def run():
-        source = _source_detector(
-            sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-        )
+        source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
         engine = _engine(source=source)
         all_findings = []
         for ev in events:

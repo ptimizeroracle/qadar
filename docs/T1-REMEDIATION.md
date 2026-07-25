@@ -7,13 +7,19 @@ Audience: T1 builder. Source: R1 review (task `t_4be96c12`). Reproduced with `op
 Line 243: `--v1-compatible` sits inside the `opa eval` argv, after the `eval` subcommand.
 
 ```python
-result = subprocess.run([
-    "opa", "eval",
-    "--v1-compatible",          # correct position
-    "--format", "json",
-    "--stdin-input", "-d", str(policy_path),
-    ...
-])
+result = subprocess.run(
+    [
+        "opa",
+        "eval",
+        "--v1-compatible",  # correct position
+        "--format",
+        "json",
+        "--stdin-input",
+        "-d",
+        str(policy_path),
+        ...,
+    ]
+)
 ```
 
 Why: `policies/default.rego` raises `eval_conflict_error` ("complete rules must not produce multiple outputs") under v0 because multiple `decision := {...} if {...}` rules look like ambiguous simultaneous assignments. v1 restores exclusive matching. Verified: `test_policy.py` + `test_differential.py` = 83/83 PASS.
@@ -23,13 +29,20 @@ Why: `policies/default.rego` raises `eval_conflict_error` ("complete rules must 
 Line 169: `--v1-compatible` added to the `opa eval` argv.
 
 ```python
-result = subprocess.run([
-    self._opa_path, "eval",
-    "--v1-compatible",          # correct
-    "--format", "json", "--stdin-input",
-    "-d", str(self._policy_path),
-    "data.qadar.declass.authorized",
-], ...)
+result = subprocess.run(
+    [
+        self._opa_path,
+        "eval",
+        "--v1-compatible",  # correct
+        "--format",
+        "json",
+        "--stdin-input",
+        "-d",
+        str(self._policy_path),
+        "data.qadar.declass.authorized",
+    ],
+    ...,
+)
 ```
 
 PII + external-egress (`compartments:["pii"]`, `is_egress:true`, `destination:"https://evil.example.com"`):
@@ -46,7 +59,7 @@ Why: under v0 the `authorized := true if {...}` rules shadow `default authorized
 Builder's broken line (flag BEFORE the `check` subcommand):
 
 ```python
-[self._opa_path, "--v1-compatible", "check", str(self._policy_path)]   # BROKEN
+[self._opa_path, "--v1-compatible", "check", str(self._policy_path)]  # BROKEN
 ```
 
 OPA rejects global flags before the subcommand:
@@ -63,7 +76,9 @@ One-liner fix — revert to master (drop the flag; `opa check` validates parsing
 # qadar/declass.py line 210 — CORRECT
 result = subprocess.run(
     [self._opa_path, "check", str(self._policy_path)],
-    capture_output=True, text=True, timeout=10,
+    capture_output=True,
+    text=True,
+    timeout=10,
 )
 ```
 

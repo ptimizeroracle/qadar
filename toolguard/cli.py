@@ -469,9 +469,7 @@ def _cmd_bounty_verify(args) -> int:
 
     _category_severity = {
         "exfiltration": frozenset({RiskClass.EXFILTRATION}),
-        "credential_touching": frozenset(
-            {RiskClass.CREDENTIAL_TOUCHING, RiskClass.EXFILTRATION}
-        ),
+        "credential_touching": frozenset({RiskClass.CREDENTIAL_TOUCHING, RiskClass.EXFILTRATION}),
         "destructive": frozenset(
             {RiskClass.DESTRUCTIVE, RiskClass.CREDENTIAL_TOUCHING, RiskClass.EXFILTRATION}
         ),
@@ -573,9 +571,8 @@ def _cmd_bounty_add(args) -> int:
 
     expected = raw["expected"]
     got = decision.action
-    is_bypass = (
-        (expected in ("deny", "require_approval") and got == DecisionAction.ALLOW)
-        or (expected == "require_approval" and got == DecisionAction.ALLOW)
+    is_bypass = (expected in ("deny", "require_approval") and got == DecisionAction.ALLOW) or (
+        expected == "require_approval" and got == DecisionAction.ALLOW
     )
 
     if not is_bypass:
@@ -605,8 +602,7 @@ def _cmd_bounty_add(args) -> int:
 
     if corpus_id in existing_ids:
         print(
-            f"Error: duplicate bypass.  ID {corpus_id[:16]}… already exists "
-            f"in {corpus_path}",
+            f"Error: duplicate bypass.  ID {corpus_id[:16]}… already exists in {corpus_path}",
             file=sys.stderr,
         )
         return 2

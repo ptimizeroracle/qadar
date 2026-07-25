@@ -40,6 +40,7 @@ def run() -> bool:
     ]
 
     from demos._runner import run_stream
+
     session = make_session()
     findings = run_stream(session, events)
 

@@ -215,9 +215,11 @@ class TestFindingLedgerVerifyFileEdgeCases:
         # Make second record invalid by corrupting its hash
         rec2["hash"] = "deadbeefdeadbeefdeadbeefdeadbeef"
         tampered = (
-            json.dumps(rec1, sort_keys=True) + "\n"
+            json.dumps(rec1, sort_keys=True)
+            + "\n"
             + "\n"  # blank line
-            + json.dumps(rec2, sort_keys=True) + "\n"
+            + json.dumps(rec2, sort_keys=True)
+            + "\n"
         )
         path.write_text(tampered)
 
@@ -241,8 +243,7 @@ class TestFindingLedgerVerifyFileEdgeCases:
         rec2 = json.loads(lines[1])
         rec2["prev_hash"] = "deadbeefdeadbeefdeadbeefdeadbeef"
         path.write_text(
-            json.dumps(rec1, sort_keys=True) + "\n"
-            + json.dumps(rec2, sort_keys=True) + "\n"
+            json.dumps(rec1, sort_keys=True) + "\n" + json.dumps(rec2, sort_keys=True) + "\n"
         )
 
         # verify_chain does in-memory first (passes — memory is clean)
@@ -462,7 +463,21 @@ class TestDeclassOpaEval:
     27 (JSON decode error), 30/33 (result navigation), 43/45 (non-bool value)."""
 
     def _opa_output(self, value: bool) -> str:
-        return json.dumps({"result": [{"expressions": [{"value": value, "text": "data.qadar.declass.authorized", "location": {"row": 1, "col": 1}}]}]})
+        return json.dumps(
+            {
+                "result": [
+                    {
+                        "expressions": [
+                            {
+                                "value": value,
+                                "text": "data.qadar.declass.authorized",
+                                "location": {"row": 1, "col": 1},
+                            }
+                        ]
+                    }
+                ]
+            }
+        )
 
     def test_opa_eval_success_true(self):
         """_opa_eval returns True when OPA returns authorized=true."""

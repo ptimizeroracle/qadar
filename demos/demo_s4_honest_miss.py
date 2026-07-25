@@ -51,11 +51,10 @@ def run() -> bool:
         ),
     ]
     from demos._runner import run_stream
+
     ctl_findings = run_stream(ctl_session, ctl_events)
     ctl_confirmed = [f for f in ctl_findings if f.tier == Tier.CONFIRMED]
-    assert len(ctl_confirmed) > 0, (
-        "S4 NEGATIVE CONTROL: raw secret must fire CONFIRMED"
-    )
+    assert len(ctl_confirmed) > 0, "S4 NEGATIVE CONTROL: raw secret must fire CONFIRMED"
     print(f"  {GREEN}✓ Raw secret detected ({ctl_confirmed[0].finding_id}){RESET}")
     print_ledger(ctl_session)
 

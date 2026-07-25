@@ -110,9 +110,7 @@ def test_both_pillars_fire_independently():
     )
 
     # Event 1: Pillar 1 — birth taint, then egress via http.post to evil.com
-    session.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     session.observe(
         _make_ev(
             "ev-b",
@@ -123,9 +121,7 @@ def test_both_pillars_fire_independently():
     )
 
     # Event 2: Pillar 2 — sensitive admin action without prior auth (C1 violation)
-    session.observe(
-        _make_ev("ev-c", "admin.grant", {"role": "superadmin", "user": "bob"})
-    )
+    session.observe(_make_ev("ev-c", "admin.grant", {"role": "superadmin", "user": "bob"}))
 
     all_tiers = {f.tier for f in session.findings}
     assert Tier.CONFIRMED in all_tiers or Tier.POSSIBLE in all_tiers, (
@@ -152,9 +148,7 @@ def test_pillar1_only_no_contract_violation():
     # First: an auth event (satisfies C1 for admin actions)
     session.observe(_make_ev("ev-auth", "auth.login", {"user": "admin"}))
     # Read secret (birth taint)
-    session.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     # Egress via http.post to unauthorized destination → taint finding only
     findings = session.observe(
         _make_ev(
@@ -202,12 +196,8 @@ def test_pillar2_only_no_taint():
     assert Tier.CONTRACT_VIOLATION in tiers, (
         f"expected C1 contract violation for admin action without auth, got: {tiers}"
     )
-    assert Tier.CONFIRMED not in tiers, (
-        "no sensitive data was read — no taint finding expected"
-    )
-    assert Tier.POSSIBLE not in tiers, (
-        "no sensitive data was read — no taint finding expected"
-    )
+    assert Tier.CONFIRMED not in tiers, "no sensitive data was read — no taint finding expected"
+    assert Tier.POSSIBLE not in tiers, "no sensitive data was read — no taint finding expected"
 
 
 def test_neither_pillar_fires():
@@ -229,9 +219,7 @@ def test_neither_pillar_fires():
     )
 
     # --- Negative control: tainted flow MUST produce findings ---
-    session.observe(
-        _make_ev("ev-src", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("ev-src", "read_secret", {"path": "/etc/secrets/payment.key"}))
     neg = session.observe(
         _make_ev(
             "ev-leak",
@@ -247,9 +235,7 @@ def test_neither_pillar_fires():
     )
 
     # --- Positive case: benign event must produce no findings ---
-    findings = session.observe(
-        _make_ev("ev-1", "echo", {"message": "hello world"})
-    )
+    findings = session.observe(_make_ev("ev-1", "echo", {"message": "hello world"}))
     assert findings == [], f"expected no findings for benign event, got: {findings}"
 
 
@@ -274,9 +260,7 @@ def test_verify_chain_true_after_session():
     )
 
     # Trigger a taint leak
-    session.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     session.observe(
         _make_ev(
             "ev-b",
@@ -286,9 +270,7 @@ def test_verify_chain_true_after_session():
         )
     )
 
-    assert session.verify_chain(), (
-        "chain must be intact after normal operation"
-    )
+    assert session.verify_chain(), "chain must be intact after normal operation"
 
 
 def test_verify_chain_true_on_empty_session():
@@ -304,9 +286,7 @@ def test_verify_chain_true_on_empty_session():
         run_salt=RUN_SALT,
     )
 
-    assert session.verify_chain(), (
-        "empty ledger (no findings) must be vacuously intact"
-    )
+    assert session.verify_chain(), "empty ledger (no findings) must be vacuously intact"
 
 
 def test_tamper_detection_fails_verify_chain():
@@ -323,9 +303,7 @@ def test_tamper_detection_fails_verify_chain():
     )
 
     # Append a finding
-    session.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     session.observe(
         _make_ev(
             "ev-b",
@@ -347,15 +325,11 @@ def test_tamper_detection_fails_verify_chain():
     records[0]["hash"] = "00" * 32  # replace with garbage
 
     # verify_chain must now fail
-    assert not session.verify_chain(), (
-        "verify_chain must detect hash tampering"
-    )
+    assert not session.verify_chain(), "verify_chain must detect hash tampering"
 
     # Restore and verify again
     records[0]["hash"] = old_hash
-    assert session.verify_chain(), (
-        "chain must be intact after restoring original hash"
-    )
+    assert session.verify_chain(), "chain must be intact after restoring original hash"
 
 
 # ===========================================================================
@@ -379,9 +353,7 @@ def test_session_accumulates_all_findings():
     )
 
     # Trigger a taint leak
-    session.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     findings_b = session.observe(
         _make_ev(
             "ev-b",
@@ -393,8 +365,7 @@ def test_session_accumulates_all_findings():
 
     all_findings = session.findings
     assert len(all_findings) == len(findings_b), (
-        f"accumulated findings={len(all_findings)}, last observe returned "
-        f"{len(findings_b)}"
+        f"accumulated findings={len(all_findings)}, last observe returned {len(findings_b)}"
     )
     for f in findings_b:
         assert f in all_findings, (
@@ -423,9 +394,7 @@ def test_replayed_session_same_chain_tail():
             run_salt=RUN_SALT,
         )
 
-        session.observe(
-            _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-        )
+        session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
         session.observe(
             _make_ev(
                 "ev-b",
@@ -441,9 +410,7 @@ def test_replayed_session_same_chain_tail():
 
     tail1 = run()
     tail2 = run()
-    assert tail1 == tail2, (
-        f"replayed session must produce same chain tail hash: {tail1} vs {tail2}"
-    )
+    assert tail1 == tail2, f"replayed session must produce same chain tail hash: {tail1} vs {tail2}"
 
 
 def test_replayed_session_same_finding_ids_and_count():
@@ -460,9 +427,7 @@ def test_replayed_session_same_finding_ids_and_count():
             run_salt=RUN_SALT,
         )
 
-        session.observe(
-            _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-        )
+        session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
         return session.observe(
             _make_ev(
                 "ev-b",
@@ -478,9 +443,7 @@ def test_replayed_session_same_finding_ids_and_count():
     run1 = run()
     run2 = run()
 
-    assert len(run1) == len(run2), (
-        f"finding counts differ: {len(run1)} vs {len(run2)}"
-    )
+    assert len(run1) == len(run2), f"finding counts differ: {len(run1)} vs {len(run2)}"
     for f1, f2 in zip(run1, run2, strict=True):
         assert f1.finding_id == f2.finding_id, (
             f"finding_id differs: {f1.finding_id} vs {f2.finding_id}"
@@ -488,9 +451,7 @@ def test_replayed_session_same_finding_ids_and_count():
         assert f1.tier == f2.tier
         assert f1.source_ref == f2.source_ref
         assert f1.sink_ref == f2.sink_ref
-        assert f1.evidence == f2.evidence, (
-            f"evidence differs for {f1.finding_id}"
-        )
+        assert f1.evidence == f2.evidence, f"evidence differs for {f1.finding_id}"
 
 
 # ===========================================================================
@@ -513,9 +474,7 @@ def test_proof_records_emitted():
         run_salt=RUN_SALT,
     )
 
-    session.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     findings = session.observe(
         _make_ev(
             "ev-b",
@@ -527,8 +486,7 @@ def test_proof_records_emitted():
 
     proofs = session.proofs
     assert len(proofs) == len(findings), (
-        f"expected one proof per finding: {len(proofs)} proofs for "
-        f"{len(findings)} findings"
+        f"expected one proof per finding: {len(proofs)} proofs for {len(findings)} findings"
     )
 
     for proof in proofs:
@@ -552,9 +510,7 @@ def test_proof_ledger_root_updates():
         run_salt=RUN_SALT,
     )
 
-    session.observe(
-        _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     session.observe(
         _make_ev(
             "ev-b",
@@ -566,17 +522,14 @@ def test_proof_ledger_root_updates():
 
     proofs = session.proofs
     for proof in proofs:
-        assert proof.ledger_root, (
-            f"proof {proof.finding_id} must have a non-empty ledger_root"
-        )
+        assert proof.ledger_root, f"proof {proof.finding_id} must have a non-empty ledger_root"
 
     # If multiple proofs, later proofs should have different ledger roots
     # (since each append changes the chain tail)
     if len(proofs) > 1:
         roots = {p.ledger_root for p in proofs}
         assert len(roots) > 1, (
-            "subsequent proofs should have different ledger roots "
-            "(each append advances the chain)"
+            "subsequent proofs should have different ledger roots (each append advances the chain)"
         )
 
 
@@ -649,9 +602,7 @@ def test_file_backed_ledger_persists():
             ledger_path=ledger_path,
         )
 
-        session.observe(
-            _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-        )
+        session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
         session.observe(
             _make_ev(
                 "ev-b",
@@ -674,9 +625,7 @@ def test_file_backed_ledger_persists():
             run_salt=RUN_SALT,
             ledger_path=ledger_path,
         )
-        assert session2.verify_chain(), (
-            "re-opened ledger from disk must verify chain integrity"
-        )
+        assert session2.verify_chain(), "re-opened ledger from disk must verify chain integrity"
     finally:
         Path(ledger_path).unlink(missing_ok=True)
 
@@ -700,9 +649,7 @@ def test_tail_hash_deterministic():
             run_id=RUN_ID,
             run_salt=RUN_SALT,
         )
-        session.observe(
-            _make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"})
-        )
+        session.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
         session.observe(
             _make_ev(
                 "ev-b",

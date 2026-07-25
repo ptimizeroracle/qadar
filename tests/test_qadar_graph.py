@@ -178,7 +178,7 @@ def test_reachable_taints_mixed_path(graph):
         graph.add_event(_ev(eid))
 
     graph.add_datadep_edge("ev-a", "ev-b")
-    graph.add_causal_edge("ev-b", "ev-c")   # causal-only hop — barrier
+    graph.add_causal_edge("ev-b", "ev-c")  # causal-only hop — barrier
     graph.add_datadep_edge("ev-c", "ev-d")  # data-dep after the barrier
 
     reachable = graph.reachable_taints("ev-a")
@@ -428,13 +428,9 @@ def test_property_path_matches_reachability():
         for b in nodes:
             path = g.path(a, b)
             if b in reachable:
-                assert path is not None, (
-                    f"path({a},{b}) is None but {b} ∈ reachable_taints({a})"
-                )
+                assert path is not None, f"path({a},{b}) is None but {b} ∈ reachable_taints({a})"
             else:
                 # If not reachable, path must be None
                 # Exception: a == b (trivial path always exists)
                 if a != b:
-                    assert path is None, (
-                        f"path({a},{b}) = {path} but {b} ∉ reachable_taints({a})"
-                    )
+                    assert path is None, f"path({a},{b}) = {path} but {b} ∉ reachable_taints({a})"

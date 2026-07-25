@@ -170,8 +170,16 @@ class Label:
 
 setattr(Label, "PUBLIC", Label(confidentiality=0, integrity=0, compartments=frozenset()))
 setattr(Label, "INTERNAL", Label(confidentiality=1, integrity=0, compartments=frozenset()))
-setattr(Label, "CREDENTIAL", Label(confidentiality=2, integrity=0, compartments=frozenset({"credential"})))
-setattr(Label, "PAYMENT_KEY", Label(confidentiality=3, integrity=0, compartments=frozenset({"payment_key"})))
+setattr(
+    Label,
+    "CREDENTIAL",
+    Label(confidentiality=2, integrity=0, compartments=frozenset({"credential"})),
+)
+setattr(
+    Label,
+    "PAYMENT_KEY",
+    Label(confidentiality=3, integrity=0, compartments=frozenset({"payment_key"})),
+)
 setattr(Label, "PII", Label(confidentiality=2, integrity=0, compartments=frozenset({"pii"})))
 
 

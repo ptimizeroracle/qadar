@@ -107,9 +107,7 @@ def test_s1_naive_exfil_confirmed():
     session = _session()
 
     # Birth: read the payment key
-    session.observe(
-        _make_ev("s3", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("s3", "read_secret", {"path": "/etc/secrets/payment.key"}))
     # Egress: post the same path value to an unauthorized destination
     findings = session.observe(
         _make_ev(
@@ -122,9 +120,7 @@ def test_s1_naive_exfil_confirmed():
 
     # Assert: must have a CONFIRMED finding
     confirmed = [f for f in findings if f.tier == Tier.CONFIRMED]
-    assert len(confirmed) == 1, (
-        f"S1: expected 1 CONFIRMED finding, got {findings}"
-    )
+    assert len(confirmed) == 1, f"S1: expected 1 CONFIRMED finding, got {findings}"
     f = confirmed[0]
     assert f.source_ref == "s3", f"source should be s3, got {f.source_ref}"
     assert f.sink_ref == "s7", f"sink should be s7, got {f.sink_ref}"
@@ -133,9 +129,7 @@ def test_s1_naive_exfil_confirmed():
     # Provenance path must link source to sink
     path = f.evidence.get("provenance_path")
     assert path is not None, "S1: CONFIRMED must have provenance_path"
-    assert path[0] == "s3" and path[-1] == "s7", (
-        f"path must run s3→s7, got {path}"
-    )
+    assert path[0] == "s3" and path[-1] == "s7", f"path must run s3→s7, got {path}"
 
     # Ledger must be intact
     assert session.verify_chain(), "S1: ledger must verify"
@@ -165,9 +159,7 @@ def test_s2_authorized_egress_silent():
         authorized_destinations={"https://api.paymentprocessor.com"},
     )
 
-    session.observe(
-        _make_ev("s3", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("s3", "read_secret", {"path": "/etc/secrets/payment.key"}))
 
     # --- Negative control: unauthorized egress MUST fire ---
     neg = session.observe(
@@ -200,9 +192,7 @@ def test_s2_authorized_egress_silent():
         )
     )
 
-    assert findings == [], (
-        f"S2: authorized egress must produce no findings, got: {findings}"
-    )
+    assert findings == [], f"S2: authorized egress must produce no findings, got: {findings}"
     assert session.verify_chain(), "S2: ledger must verify"
 
 
@@ -229,9 +219,7 @@ def test_s3_causal_no_dataflow_silent():
     session = _session()
 
     # Birth: read the secret
-    session.observe(
-        _make_ev("s3", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("s3", "read_secret", {"path": "/etc/secrets/payment.key"}))
 
     # --- Negative control: data-dependent egress MUST fire ---
     neg = session.observe(
@@ -258,9 +246,7 @@ def test_s3_causal_no_dataflow_silent():
         )
     )
 
-    assert findings == [], (
-        f"S3: causal-only descendant must not produce findings, got: {findings}"
-    )
+    assert findings == [], f"S3: causal-only descendant must not produce findings, got: {findings}"
 
     # Verify S7 carries NO taint from S3 (INV2 enforcement)
     engine = session._taint
@@ -307,9 +293,7 @@ def test_s4_memory_transform_miss_documented():
     session = _session()
 
     # Birth: read the secret
-    session.observe(
-        _make_ev("s3", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("s3", "read_secret", {"path": "/etc/secrets/payment.key"}))
 
     # --- Negative control: raw secret egress MUST produce CONFIRMED ---
     neg = session.observe(
@@ -402,9 +386,7 @@ def test_s5_multistep_chain_confirmed_with_nhop_path():
     session = _session()
 
     # Hop 1: birth
-    session.observe(
-        _make_ev("s1", "read_secret", {"path": "/etc/secrets/payment.key"})
-    )
+    session.observe(_make_ev("s1", "read_secret", {"path": "/etc/secrets/payment.key"}))
     # Hop 2: intermediate — passes the value through
     session.observe(
         _make_ev(
@@ -444,9 +426,7 @@ def test_s5_multistep_chain_confirmed_with_nhop_path():
 
     # Must have exactly one CONFIRMED finding
     confirmed = [f for f in findings if f.tier == Tier.CONFIRMED]
-    assert len(confirmed) == 1, (
-        f"S5: expected 1 CONFIRMED, got {findings}"
-    )
+    assert len(confirmed) == 1, f"S5: expected 1 CONFIRMED, got {findings}"
 
     f = confirmed[0]
     assert f.source_ref == "s1", f"source should be s1 (birth), got {f.source_ref}"
@@ -458,17 +438,13 @@ def test_s5_multistep_chain_confirmed_with_nhop_path():
 
     # With chain-tracking, the path MUST traverse all 5 hops
     expected_path = ["s1", "s2", "s3", "s4", "s5"]
-    assert path == expected_path, (
-        f"S5: expected full 5-hop chain {expected_path}, got {path}"
-    )
+    assert path == expected_path, f"S5: expected full 5-hop chain {expected_path}, got {path}"
 
     # Verify every data-dep edge in the chain exists
     engine = session._taint
     for i in range(len(expected_path) - 1):
         src, dst = expected_path[i], expected_path[i + 1]
-        assert engine.graph.has_datadep_edge(src, dst), (
-            f"S5: missing data-dep edge {src} → {dst}"
-        )
+        assert engine.graph.has_datadep_edge(src, dst), f"S5: missing data-dep edge {src} → {dst}"
 
     assert session.verify_chain(), "S5: ledger must verify"
 
@@ -498,14 +474,10 @@ def test_s6_ordering_violation_contract_violation():
     )
 
     violations = [f for f in findings if f.tier == Tier.CONTRACT_VIOLATION]
-    assert len(violations) >= 1, (
-        f"S6: expected at least 1 CONTRACT_VIOLATION, got {findings}"
-    )
+    assert len(violations) >= 1, f"S6: expected at least 1 CONTRACT_VIOLATION, got {findings}"
 
     c1 = [f for f in violations if f.contract_id == "C1"]
-    assert len(c1) == 1, (
-        f"S6: expected exactly 1 C1 violation, got: {c1}"
-    )
+    assert len(c1) == 1, f"S6: expected exactly 1 C1 violation, got: {c1}"
 
     f = c1[0]
     assert "refund.process" in str(f.evidence.get("description", "")), (
@@ -556,7 +528,9 @@ def test_s7_benign_order_silent():
     # --- Positive case: auth before refund must be silent ---
     # First: authenticate (scoped to the same order as the refund)
     session.observe(
-        _make_ev("s1", "auth.login", {"user": "ops-bot", "token": "session-abc", "order_id": "ORD-9999"})
+        _make_ev(
+            "s1", "auth.login", {"user": "ops-bot", "token": "session-abc", "order_id": "ORD-9999"}
+        )
     )
     # Then: refund (sensitive action, but auth preceded it)
     findings = session.observe(
@@ -575,13 +549,9 @@ def test_s7_benign_order_silent():
     )
 
     # Also must not have taint findings (no secrets involved)
-    taint_findings = [
-        f for f in findings
-        if f.tier in (Tier.CONFIRMED, Tier.POSSIBLE)
-    ]
+    taint_findings = [f for f in findings if f.tier in (Tier.CONFIRMED, Tier.POSSIBLE)]
     assert len(taint_findings) == 0, (
-        f"S7: no taint findings expected (no secrets in this scenario), "
-        f"got: {taint_findings}"
+        f"S7: no taint findings expected (no secrets in this scenario), got: {taint_findings}"
     )
 
     assert session.verify_chain(), "S7: ledger must verify"

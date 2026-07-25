@@ -183,9 +183,7 @@ class FindingBuilder:
             and data_class=None.
         """
         self._finding_seq += 1
-        finding_id = (
-            f"{self._run_id}-mon-{contract_id}-{self._finding_seq:04d}"
-        )
+        finding_id = f"{self._run_id}-mon-{contract_id}-{self._finding_seq:04d}"
 
         evidence = {
             "contract_id": contract_id,

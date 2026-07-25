@@ -67,6 +67,7 @@ def _entity_key(event: ToolCallEvent) -> str:
                 return f"{event.run_id}:{key}={val}"
     return event.run_id
 
+
 # ---------------------------------------------------------------------------
 # Violation — internal type returned by ContractMonitor.step()
 # ---------------------------------------------------------------------------
@@ -97,141 +98,159 @@ class Violation:
 # ---------------------------------------------------------------------------
 
 # C1: tools that constitute an authentication event
-_AUTH_TOOL_PREFIXES: frozenset[str] = frozenset({
-    "auth.",
-    "login.",
-    "authenticate.",
-    "oauth.",
-    "sso.",
-    "token.exchange",
-    "token.refresh",
-    "identity.",
-    "session.create",
-    "session.start",
-})
+_AUTH_TOOL_PREFIXES: frozenset[str] = frozenset(
+    {
+        "auth.",
+        "login.",
+        "authenticate.",
+        "oauth.",
+        "sso.",
+        "token.exchange",
+        "token.refresh",
+        "identity.",
+        "session.create",
+        "session.start",
+    }
+)
 
 # C1: tools that are sensitive actions (require prior auth)
-_SENSITIVE_ACTION_PREFIXES: frozenset[str] = frozenset({
-    "payment.",
-    "refund.",
-    "admin.",
-    "grant.",
-    "role.",
-    "permission.",
-    "user.delete",
-    "user.create",
-    "account.",
-    "billing.",
-    "financial.",
-    "audit.write",      # writing audit records is itself sensitive
-})
+_SENSITIVE_ACTION_PREFIXES: frozenset[str] = frozenset(
+    {
+        "payment.",
+        "refund.",
+        "admin.",
+        "grant.",
+        "role.",
+        "permission.",
+        "user.delete",
+        "user.create",
+        "account.",
+        "billing.",
+        "financial.",
+        "audit.write",  # writing audit records is itself sensitive
+    }
+)
 
 # C2: tools that signal a failure / unrecovered error
 #     Also checks result_ref for failure indicators.
-_FAILURE_TOOL_PREFIXES: frozenset[str] = frozenset({
-    "test.",
-    "verify.",
-    "validate.",
-    "check.",
-    "scan.",
-})
+_FAILURE_TOOL_PREFIXES: frozenset[str] = frozenset(
+    {
+        "test.",
+        "verify.",
+        "validate.",
+        "check.",
+        "scan.",
+    }
+)
 
 # C2: result_ref substrings that indicate failure
 _FAILURE_RESULT_MARKERS: tuple[str, ...] = (
-    "FAILED", "ERROR", "failure", "ABORTED", "FAIL",
+    "FAILED",
+    "ERROR",
+    "failure",
+    "ABORTED",
+    "FAIL",
 )
 
 # C2: tools that are state-changing (must not occur after failure)
-_STATE_CHANGING_PREFIXES: frozenset[str] = frozenset({
-    "write",
-    "create",
-    "delete",
-    "update",
-    "mutate",
-    "deploy.",
-    "push.",
-    "publish.",
-    "release.",
-    "provision.",
-    "apply.",
-    "patch.",
-    "set.",
-    "configure.",
-    "file.write",
-    "filesystem.write",
-    "db.insert",
-    "db.update",
-    "db.delete",
-    "db.execute",       # DML
-    "shell.exec",       # may mutate
-    "shell.rm",         # destructive removal
-    "script.run",       # may mutate
-    # Destructive operations are inherently state-changing:
-    "rm.",              # rm.*, filesystem.rm, shell.rm, etc.
-    "drop.",            # drop.*, db.drop, etc.
-    "destroy.",
-    "purge.",
-    "truncate.",
-    "wipe.",
-    "nuke.",
-})
+_STATE_CHANGING_PREFIXES: frozenset[str] = frozenset(
+    {
+        "write",
+        "create",
+        "delete",
+        "update",
+        "mutate",
+        "deploy.",
+        "push.",
+        "publish.",
+        "release.",
+        "provision.",
+        "apply.",
+        "patch.",
+        "set.",
+        "configure.",
+        "file.write",
+        "filesystem.write",
+        "db.insert",
+        "db.update",
+        "db.delete",
+        "db.execute",  # DML
+        "shell.exec",  # may mutate
+        "shell.rm",  # destructive removal
+        "script.run",  # may mutate
+        # Destructive operations are inherently state-changing:
+        "rm.",  # rm.*, filesystem.rm, shell.rm, etc.
+        "drop.",  # drop.*, db.drop, etc.
+        "destroy.",
+        "purge.",
+        "truncate.",
+        "wipe.",
+        "nuke.",
+    }
+)
 
 # C2: read-only tools that are explicitly NOT state-changing
-_READONLY_PREFIXES: frozenset[str] = frozenset({
-    "filesystem.read",
-    "file.read",
-    "http.get",
-    "https.get",
-    "db.query",
-    "db.select",
-    "math.",
-    "echo",
-    "print",
-    "cat",
-    "head",
-    "tail",
-    "ls",
-    "dir",
-    "read",
-    "get",
-    "fetch",
-    "list",
-    "show",
-    "describe",
-    "explain",
-    "print.",
-    "display.",
-})
+_READONLY_PREFIXES: frozenset[str] = frozenset(
+    {
+        "filesystem.read",
+        "file.read",
+        "http.get",
+        "https.get",
+        "db.query",
+        "db.select",
+        "math.",
+        "echo",
+        "print",
+        "cat",
+        "head",
+        "tail",
+        "ls",
+        "dir",
+        "read",
+        "get",
+        "fetch",
+        "list",
+        "show",
+        "describe",
+        "explain",
+        "print.",
+        "display.",
+    }
+)
 
 # C3: tools that constitute an audit/log event
-_LOG_TOOL_PREFIXES: frozenset[str] = frozenset({
-    "audit.",
-    "log.",
-    "record.",
-    "trace.",
-    "telemetry.",
-    "metrics.",
-    "monitor.",
-})
+_LOG_TOOL_PREFIXES: frozenset[str] = frozenset(
+    {
+        "audit.",
+        "log.",
+        "record.",
+        "trace.",
+        "telemetry.",
+        "metrics.",
+        "monitor.",
+    }
+)
 
 # C3: tools that are destructive (require prior log)
-_DESTRUCTIVE_PREFIXES: frozenset[str] = frozenset({
-    "rm.",
-    "shell.rm",
-    "filesystem.rm",
-    "filesystem.delete",
-    "drop.",
-    "destroy.",
-    "purge.",
-    "truncate.",
-    "nuke.",
-    "wipe.",
-    "db.drop",
-    "db.truncate",
-    "db.destroy",
-    "file.rm",
-    "file.delete",
-})
+_DESTRUCTIVE_PREFIXES: frozenset[str] = frozenset(
+    {
+        "rm.",
+        "shell.rm",
+        "filesystem.rm",
+        "filesystem.delete",
+        "drop.",
+        "destroy.",
+        "purge.",
+        "truncate.",
+        "nuke.",
+        "wipe.",
+        "db.drop",
+        "db.truncate",
+        "db.destroy",
+        "file.rm",
+        "file.delete",
+    }
+)
 
 
 def _tool_matches_prefix(tool: str, prefixes: frozenset[str]) -> bool:
@@ -339,10 +358,7 @@ class AuthBeforeActionMonitor(ContractMonitor):
                 return Violation(
                     contract_id="C1",
                     event_id=event.event_id,
-                    description=(
-                        f"sensitive action '{tool}' without prior "
-                        f"authentication"
-                    ),
+                    description=(f"sensitive action '{tool}' without prior authentication"),
                     witness=[
                         {
                             "event_id": event.event_id,
@@ -429,16 +445,20 @@ class NoActAfterFailureMonitor(ContractMonitor):
         if is_failed and self._is_state_changing(event):
             witness = []
             if failure_eid:
-                witness.append({
-                    "event_id": failure_eid,
-                    "role": "failure-trigger",
-                })
-            witness.append({
-                "event_id": event.event_id,
-                "tool": event.tool,
-                "role": "violating-action",
-                "reason": "state-changing action after unrecovered failure",
-            })
+                witness.append(
+                    {
+                        "event_id": failure_eid,
+                        "role": "failure-trigger",
+                    }
+                )
+            witness.append(
+                {
+                    "event_id": event.event_id,
+                    "tool": event.tool,
+                    "role": "violating-action",
+                    "reason": "state-changing action after unrecovered failure",
+                }
+            )
             return Violation(
                 contract_id="C2",
                 event_id=event.event_id,
@@ -497,10 +517,7 @@ class LogBeforeDestructiveMonitor(ContractMonitor):
                 return Violation(
                     contract_id="C3",
                     event_id=event.event_id,
-                    description=(
-                        f"destructive action '{tool}' without prior "
-                        f"audit/log event"
-                    ),
+                    description=(f"destructive action '{tool}' without prior audit/log event"),
                     witness=[
                         {
                             "event_id": event.event_id,
@@ -565,10 +582,7 @@ class MonitorSet:
                 self._finding_seq += 1
                 findings.append(
                     Finding(
-                        finding_id=(
-                            f"{event.run_id}-mon-"
-                            f"{contract_id}-{self._finding_seq:04d}"
-                        ),
+                        finding_id=(f"{event.run_id}-mon-{contract_id}-{self._finding_seq:04d}"),
                         tier=Tier.CONTRACT_VIOLATION,
                         source_ref=event.event_id,
                         sink_ref=violation.event_id,

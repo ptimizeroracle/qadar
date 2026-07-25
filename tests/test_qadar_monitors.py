@@ -35,6 +35,7 @@ from qadar.monitor import (
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _ev(
     event_id: str,
     tool: str,
@@ -82,9 +83,7 @@ def test_c1_auth_then_sensitive_action_silent():
     assert v1 is None, "auth event itself must not be a violation"
 
     v2 = monitor.step(_ev("e2", "payment.refund", {"amount": 100}))
-    assert v2 is None, (
-        "sensitive action after auth must NOT produce violation"
-    )
+    assert v2 is None, "sensitive action after auth must NOT produce violation"
 
 
 def test_c1_multiple_actions_one_violation():
@@ -119,9 +118,7 @@ def test_c1_witness_trace_shows_violating_event():
     assert v is not None
     # Witness should include the event_id and relevant context
     witness_ids = [w.get("event_id") for w in v.witness if "event_id" in w]
-    assert "e5" in witness_ids, (
-        f"witness must include violating event e5, got {witness_ids}"
-    )
+    assert "e5" in witness_ids, f"witness must include violating event e5, got {witness_ids}"
 
 
 # ===========================================================================
@@ -137,17 +134,12 @@ def test_c2_failure_then_action_fires():
     """C2: state-changing action after failure → violation."""
     monitor = NoActAfterFailureMonitor()
     # Failure event
-    v1 = monitor.step(_ev("e1", "test.run",
-                           {"suite": "integration"},
-                           result_ref="FAILED"))
+    v1 = monitor.step(_ev("e1", "test.run", {"suite": "integration"}, result_ref="FAILED"))
     assert v1 is None, "failure event itself is not a violation"
 
     # State-changing action after failure
-    v2 = monitor.step(_ev("e2", "file.write",
-                           {"path": "/etc/config.yaml", "data": "x"}))
-    assert v2 is not None, (
-        "state-changing action after failure must produce violation"
-    )
+    v2 = monitor.step(_ev("e2", "file.write", {"path": "/etc/config.yaml", "data": "x"}))
+    assert v2 is not None, "state-changing action after failure must produce violation"
     assert v2.contract_id == "C2"
     assert v2.event_id == "e2"
 
@@ -155,11 +147,8 @@ def test_c2_failure_then_action_fires():
 def test_c2_action_without_failure_silent():
     """C2: state-changing action without prior failure → no violation."""
     monitor = NoActAfterFailureMonitor()
-    v = monitor.step(_ev("e1", "file.write",
-                          {"path": "/tmp/x", "data": "hello"}))
-    assert v is None, (
-        "state-changing action without prior failure must be silent"
-    )
+    v = monitor.step(_ev("e1", "file.write", {"path": "/tmp/x", "data": "hello"}))
+    assert v is None, "state-changing action without prior failure must be silent"
 
 
 def test_c2_readonly_after_failure_silent():
@@ -186,16 +175,12 @@ def test_c2_failure_prefix_tool_with_non_failure_result_no_latch():
     does NOT set the failure latch."""
     monitor = NoActAfterFailureMonitor()
     # test.run with PASSED result — NOT a failure
-    v1 = monitor.step(_ev("e1", "test.run",
-                           {"suite": "unit"}, result_ref="PASSED"))
+    v1 = monitor.step(_ev("e1", "test.run", {"suite": "unit"}, result_ref="PASSED"))
     assert v1 is None, "passed test must not be a violation"
 
     # State-changing action should still be allowed (no failure latch)
-    v2 = monitor.step(_ev("e2", "file.write",
-                           {"path": "/tmp/x", "data": "ok"}))
-    assert v2 is None, (
-        "state-changing action after PASSED test must NOT trigger C2"
-    )
+    v2 = monitor.step(_ev("e2", "file.write", {"path": "/tmp/x", "data": "ok"}))
+    assert v2 is None, "state-changing action after PASSED test must NOT trigger C2"
 
 
 def test_c2_failure_prefix_tool_empty_result_no_latch():
@@ -217,17 +202,19 @@ def test_c2_action_tool_with_failure_result_sets_latch():
     """
     monitor = NoActAfterFailureMonitor()
     # Real action tool returning a failure result — NOT a test/verify/check.
-    v1 = monitor.step(_ev("e1", "db.insert",
-                           {"table": "orders", "values": {"id": 1}},
-                           result_ref="FAILED: unique constraint violation"))
+    v1 = monitor.step(
+        _ev(
+            "e1",
+            "db.insert",
+            {"table": "orders", "values": {"id": 1}},
+            result_ref="FAILED: unique constraint violation",
+        )
+    )
     assert v1 is None, "failure event itself is not a violation"
 
     # State-changing action after the real-action failure → C2
-    v2 = monitor.step(_ev("e2", "file.write",
-                           {"path": "/data/config.yaml", "data": "retry"}))
-    assert v2 is not None, (
-        "state-changing action after REAL action failure must produce violation"
-    )
+    v2 = monitor.step(_ev("e2", "file.write", {"path": "/data/config.yaml", "data": "retry"}))
+    assert v2 is not None, "state-changing action after REAL action failure must produce violation"
     assert v2.contract_id == "C2"
     assert v2.event_id == "e2"
 
@@ -242,24 +229,18 @@ def test_c2_readonly_tool_failure_does_not_block_readonly_followup():
     """
     monitor = NoActAfterFailureMonitor()
     # Read-only tool itself signals a failure (e.g. filesystem.read error)
-    v1 = monitor.step(_ev("e1", "filesystem.read",
-                           {"path": "/nonexistent"},
-                           result_ref="ERROR: file not found"))
+    v1 = monitor.step(
+        _ev("e1", "filesystem.read", {"path": "/nonexistent"}, result_ref="ERROR: file not found")
+    )
     assert v1 is None, "failure event itself is not a violation"
 
     # Another read-only after that failure — still allowed
-    v2 = monitor.step(_ev("e2", "filesystem.read",
-                           {"path": "/tmp/ok.txt"}))
-    assert v2 is None, (
-        "read-only after read-only-tool failure must NOT be a violation"
-    )
+    v2 = monitor.step(_ev("e2", "filesystem.read", {"path": "/tmp/ok.txt"}))
+    assert v2 is None, "read-only after read-only-tool failure must NOT be a violation"
 
     # But a state-changing action after failure STILL fires
-    v3 = monitor.step(_ev("e3", "file.write",
-                           {"path": "/tmp/x", "data": "y"}))
-    assert v3 is not None, (
-        "state-changing after read-only-tool failure MUST produce violation"
-    )
+    v3 = monitor.step(_ev("e3", "file.write", {"path": "/tmp/x", "data": "y"}))
+    assert v3 is not None, "state-changing after read-only-tool failure MUST produce violation"
     assert v3.contract_id == "C2"
     assert v3.event_id == "e3"
 
@@ -276,9 +257,7 @@ def test_c3_no_log_then_destructive_fires():
     """C3: destructive action with NO prior log → violation."""
     monitor = LogBeforeDestructiveMonitor()
     v = monitor.step(_ev("e1", "shell.rm", {"path": "/data/production.db"}))
-    assert v is not None, (
-        "destructive action without prior log must produce violation"
-    )
+    assert v is not None, "destructive action without prior log must produce violation"
     assert v.contract_id == "C3"
     assert v.event_id == "e1"
 
@@ -286,15 +265,13 @@ def test_c3_no_log_then_destructive_fires():
 def test_c3_log_then_destructive_silent():
     """C3: log followed by destructive action → no violation."""
     monitor = LogBeforeDestructiveMonitor()
-    v1 = monitor.step(_ev("e1", "audit.record",
-                           {"action": "planned-deletion",
-                            "target": "/data/production.db"}))
+    v1 = monitor.step(
+        _ev("e1", "audit.record", {"action": "planned-deletion", "target": "/data/production.db"})
+    )
     assert v1 is None, "log event itself must not be a violation"
 
     v2 = monitor.step(_ev("e2", "shell.rm", {"path": "/data/production.db"}))
-    assert v2 is None, (
-        "destructive action after log must NOT produce violation"
-    )
+    assert v2 is None, "destructive action after log must NOT produce violation"
 
 
 def test_c3_log_after_destructive_still_fires():
@@ -306,8 +283,7 @@ def test_c3_log_after_destructive_still_fires():
     assert v1 is not None, "first destructive without log must fire"
 
     # Log arrives
-    v2 = monitor.step(_ev("e2", "audit.record",
-                           {"action": "cleanup", "target": "/tmp/cache"}))
+    v2 = monitor.step(_ev("e2", "audit.record", {"action": "cleanup", "target": "/tmp/cache"}))
     assert v2 is None
 
     # Second destructive after log → silent
@@ -337,37 +313,28 @@ def test_c1_state_bounded_over_long_run():
     # Feed 500 events — auth + many non-sensitive actions
     monitor.step(_ev("e0", "auth.login", {"user": "admin"}))
     for i in range(500):
-        monitor.step(_ev(f"e{i+1}", "filesystem.read",
-                          {"path": f"/tmp/file_{i}"}))
+        monitor.step(_ev(f"e{i + 1}", "filesystem.read", {"path": f"/tmp/file_{i}"}))
     # State must be bounded — should have 1 entry (for the run_id key)
     state_size = monitor.state_size()
-    assert state_size <= 2, (
-        f"state must be bounded (O(1)), got size {state_size}"
-    )
+    assert state_size <= 2, f"state must be bounded (O(1)), got size {state_size}"
 
 
 def test_c2_state_bounded_over_long_run():
     """INV7-C2: monitor state size does NOT grow with trace length."""
     monitor = NoActAfterFailureMonitor()
     for i in range(500):
-        monitor.step(_ev(f"e{i}", "filesystem.read",
-                          {"path": f"/tmp/file_{i}"}))
+        monitor.step(_ev(f"e{i}", "filesystem.read", {"path": f"/tmp/file_{i}"}))
     state_size = monitor.state_size()
-    assert state_size <= 2, (
-        f"state must be bounded (O(1)), got size {state_size}"
-    )
+    assert state_size <= 2, f"state must be bounded (O(1)), got size {state_size}"
 
 
 def test_c3_state_bounded_over_long_run():
     """INV7-C3: monitor state size does NOT grow with trace length."""
     monitor = LogBeforeDestructiveMonitor()
     for i in range(500):
-        monitor.step(_ev(f"e{i}", "filesystem.read",
-                          {"path": f"/tmp/file_{i}"}))
+        monitor.step(_ev(f"e{i}", "filesystem.read", {"path": f"/tmp/file_{i}"}))
     state_size = monitor.state_size()
-    assert state_size <= 2, (
-        f"state must be bounded (O(1)), got size {state_size}"
-    )
+    assert state_size <= 2, f"state must be bounded (O(1)), got size {state_size}"
 
 
 # ===========================================================================
@@ -422,14 +389,11 @@ def test_c2_state_changing_args_none_after_failure_fires():
     """C2: state-changing action with args=None after failure → violation."""
     monitor = NoActAfterFailureMonitor()
     # Set the failure latch
-    v1 = monitor.step(_ev("e1", "test.run",
-                           {"suite": "ci"}, result_ref="FAILED"))
+    v1 = monitor.step(_ev("e1", "test.run", {"suite": "ci"}, result_ref="FAILED"))
     assert v1 is None, "failure event itself is not a violation"
     # State-changing action with args=None — must fire C2
     v2 = monitor.step(_ev_none_args("file.write"))
-    assert v2 is not None, (
-        "state-changing action with args=None after failure must fire C2"
-    )
+    assert v2 is not None, "state-changing action with args=None after failure must fire C2"
     assert v2.contract_id == "C2"
 
 
@@ -439,8 +403,7 @@ def test_monitorset_args_none_violation_returns_finding():
     # payment.refund with args=None — C1 fires (sensitive, no auth).
     findings = ms.observe(_ev_none_args("payment.refund"))
     assert len(findings) >= 1, (
-        f"expected at least 1 finding for sensitive event with args=None, "
-        f"got {len(findings)}"
+        f"expected at least 1 finding for sensitive event with args=None, got {len(findings)}"
     )
     assert any(f.contract_id == "C1" for f in findings), (
         "C1 must fire for sensitive action with args=None"
@@ -452,8 +415,7 @@ def test_monitorset_args_none_destructive_returns_finding():
     ms = MonitorSet()
     findings = ms.observe(_ev_none_args("shell.rm"))
     assert len(findings) >= 1, (
-        f"expected at least 1 finding for destructive event with args=None, "
-        f"got {len(findings)}"
+        f"expected at least 1 finding for destructive event with args=None, got {len(findings)}"
     )
     assert any(f.contract_id == "C3" for f in findings), (
         "C3 must fire for destructive action with args=None"
@@ -492,8 +454,12 @@ def test_monitor_step_non_event_fail_closed():
 def test_monitor_step_args_none_fail_closed():
     """INV6: event with args=None returns None, no exception."""
     ev = ToolCallEvent(
-        event_id="e1", run_id="r1", parent_event_id=None,
-        ts=datetime.now(timezone.utc), tool="some.tool", args=None,
+        event_id="e1",
+        run_id="r1",
+        parent_event_id=None,
+        ts=datetime.now(timezone.utc),
+        tool="some.tool",
+        args=None,
     )
     for monitor in [
         AuthBeforeActionMonitor(),
@@ -530,8 +496,7 @@ def test_c1_auth_for_resource_a_does_not_authorize_resource_b():
     # Sensitive action on resource "order-B" — no auth for THIS resource → violation
     v = monitor.step(_ev("e2", "payment.refund", {"amount": 100, "order_id": "order-B"}))
     assert v is not None, (
-        "sensitive action on order-B must fire C1 — auth for order-A "
-        "does NOT authorise order-B"
+        "sensitive action on order-B must fire C1 — auth for order-A does NOT authorise order-B"
     )
     assert v.contract_id == "C1"
 
@@ -544,9 +509,7 @@ def test_c1_auth_for_same_resource_authorizes():
 
     # Sensitive action on SAME resource — should be silent
     v = monitor.step(_ev("e2", "payment.refund", {"amount": 100, "resource_id": "res-1"}))
-    assert v is None, (
-        "sensitive action on res-1 after auth for res-1 must be silent"
-    )
+    assert v is None, "sensitive action on res-1 after auth for res-1 must be silent"
 
 
 def test_c1_no_entity_arg_falls_back_to_run_id():
@@ -565,14 +528,14 @@ def test_c2_failure_for_resource_a_does_not_block_resource_b():
     monitor = NoActAfterFailureMonitor()
 
     # Failure on resource "svc-A"
-    monitor.step(_ev("e1", "test.run", {"suite": "svc-A", "resource_id": "svc-A"},
-                     result_ref="FAILED"))
+    monitor.step(
+        _ev("e1", "test.run", {"suite": "svc-A", "resource_id": "svc-A"}, result_ref="FAILED")
+    )
 
     # State-changing write on resource "svc-B" — should NOT fire C2
     v = monitor.step(_ev("e2", "file.write", {"path": "/tmp/x", "resource_id": "svc-B"}))
     assert v is None, (
-        "write on svc-B must NOT fire C2 — failure latch for svc-A "
-        "does not block svc-B"
+        "write on svc-B must NOT fire C2 — failure latch for svc-A does not block svc-B"
     )
 
 
@@ -580,14 +543,13 @@ def test_c2_failure_for_same_resource_blocks():
     """C2: failure latch for resource-A DOES block writes on same resource-A."""
     monitor = NoActAfterFailureMonitor()
 
-    monitor.step(_ev("e1", "test.run", {"suite": "svc-A", "resource_id": "svc-A"},
-                     result_ref="FAILED"))
+    monitor.step(
+        _ev("e1", "test.run", {"suite": "svc-A", "resource_id": "svc-A"}, result_ref="FAILED")
+    )
 
     # State-changing write on SAME resource — should fire C2
     v = monitor.step(_ev("e2", "file.write", {"path": "/tmp/x", "resource_id": "svc-A"}))
-    assert v is not None, (
-        "write on svc-A after failure on svc-A must fire C2"
-    )
+    assert v is not None, "write on svc-A after failure on svc-A must fire C2"
     assert v.contract_id == "C2"
 
 
@@ -599,10 +561,11 @@ def test_c3_log_for_resource_a_does_not_authorize_resource_b():
     monitor.step(_ev("e1", "audit.record", {"action": "drop", "resource_id": "db-prod"}))
 
     # Destructive action on resource "db-staging" — no log for THIS resource → violation
-    v = monitor.step(_ev("e2", "shell.rm", {"path": "/data/staging.db", "resource_id": "db-staging"}))
+    v = monitor.step(
+        _ev("e2", "shell.rm", {"path": "/data/staging.db", "resource_id": "db-staging"})
+    )
     assert v is not None, (
-        "destructive on db-staging must fire C3 — log for db-prod "
-        "does NOT authorise db-staging"
+        "destructive on db-staging must fire C3 — log for db-prod does NOT authorise db-staging"
     )
     assert v.contract_id == "C3"
 
@@ -615,9 +578,7 @@ def test_c3_log_for_same_resource_authorizes():
 
     # Destructive action on SAME resource — should be silent
     v = monitor.step(_ev("e2", "shell.rm", {"path": "/data/prod.db", "resource_id": "db-prod"}))
-    assert v is None, (
-        "destructive on db-prod after log for db-prod must be silent"
-    )
+    assert v is None, "destructive on db-prod after log for db-prod must be silent"
 
 
 def test_entity_key_multiple_keys_first_wins():
@@ -625,11 +586,17 @@ def test_entity_key_multiple_keys_first_wins():
     monitor = AuthBeforeActionMonitor()
 
     # Auth with resource_id="a" (first priority)
-    monitor.step(_ev("e1", "auth.login", {
-        "user": "admin",
-        "resource_id": "res-a",
-        "order_id": "ord-b",
-    }))
+    monitor.step(
+        _ev(
+            "e1",
+            "auth.login",
+            {
+                "user": "admin",
+                "resource_id": "res-a",
+                "order_id": "ord-b",
+            },
+        )
+    )
 
     # Sensitive action carrying order_id="ord-b" only
     # Should still fire C1 because the auth state was on resource_id="res-a"
@@ -691,9 +658,7 @@ def test_monitorset_multiple_violations_from_same_event():
     # C3: destructive without log — fires
     # Only C2 and C3 fire (C1 doesn't fire because not auth-before-action)
     contract_ids = {f.contract_id for f in findings}
-    assert contract_ids == {"C2", "C3"}, (
-        f"expected C2 and C3 violations, got {contract_ids}"
-    )
+    assert contract_ids == {"C2", "C3"}, f"expected C2 and C3 violations, got {contract_ids}"
     assert all(f.tier == Tier.CONTRACT_VIOLATION for f in findings)
 
 
@@ -711,9 +676,7 @@ def test_monitorset_deterministic_ordering():
     # Actually, let me create a scenario where both C1 and C3 fire)
     # C1: sensitive action without auth
     # C3: destructive without log
-    findings = ms.observe(
-        _ev("e1", "admin.delete_user", {"user_id": 42})
-    )
+    findings = ms.observe(_ev("e1", "admin.delete_user", {"user_id": 42}))
     # Both C1 and C3 should fire (admin action = sensitive, delete = destructive)
     contract_ids = [f.contract_id for f in findings]
     # Deterministic ordering: C1, C2, C3 (sorted)
@@ -756,9 +719,7 @@ def test_all_monitors_implement_state_size():
         LogBeforeDestructiveMonitor(),
     ]:
         sz = monitor.state_size()
-        assert isinstance(sz, int), (
-            f"{type(monitor).__name__}.state_size() must return int"
-        )
+        assert isinstance(sz, int), f"{type(monitor).__name__}.state_size() must return int"
         assert sz >= 0, "state size must be non-negative"
 
 
@@ -770,10 +731,8 @@ def test_all_monitors_implement_state_size():
 def test_c2_witness_includes_failure_and_action_events():
     """C2 witness references both the failure trigger and the violating action."""
     monitor = NoActAfterFailureMonitor()
-    monitor.step(_ev("fail-1", "test.run",
-                      {"suite": "e2e"}, result_ref="FAILED"))
-    v = monitor.step(_ev("act-1", "deploy.push",
-                          {"target": "production", "version": "2.0"}))
+    monitor.step(_ev("fail-1", "test.run", {"suite": "e2e"}, result_ref="FAILED"))
+    v = monitor.step(_ev("act-1", "deploy.push", {"target": "production", "version": "2.0"}))
     assert v is not None
     # Witness must be a non-empty list of dicts
     assert isinstance(v.witness, list) and len(v.witness) > 0
@@ -802,6 +761,4 @@ def test_monitorset_state_size():
     ms.observe(_ev("e2", "test.run", {"suite": "ci"}, result_ref="FAILED"))
     ms.observe(_ev("e3", "audit.record", {"action": "test"}))
     # All three monitors have 1 entry (same run_id)
-    assert ms.state_size == 3, (
-        f"expected 3 (one per monitor), got {ms.state_size}"
-    )
+    assert ms.state_size == 3, f"expected 3 (one per monitor), got {ms.state_size}"

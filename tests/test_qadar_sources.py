@@ -83,7 +83,9 @@ def test_declared_table_produces_taint():
     )
     detector = SourceDetector(config=config, run_salt=_RUN_SALT)
 
-    event = _ev(tool="database.query", args={"table": "payments", "query": "SELECT * FROM payments"})
+    event = _ev(
+        tool="database.query", args={"table": "payments", "query": "SELECT * FROM payments"}
+    )
     taints = detector.detect(event)
 
     assert len(taints) == 1
@@ -245,9 +247,7 @@ def test_value_pattern_aws_key_detected():
     ev = _ev(tool="http.post", args={"body": "AKIAIOSFODNN7EXAMPLE"})
     taints = detector.detect(ev)
 
-    assert len(taints) >= 1, (
-        f"Expected at least 1 taint for AWS key pattern, got {len(taints)}"
-    )
+    assert len(taints) >= 1, f"Expected at least 1 taint for AWS key pattern, got {len(taints)}"
     # At least one taint should be from the pattern layer
     pattern_taints = [t for t in taints if t.birth_method.startswith("pattern:")]
     assert len(pattern_taints) >= 1, (
@@ -270,11 +270,7 @@ def test_value_pattern_github_token_detected():
     # GitHub token format: (ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36}
     ev = _ev(
         tool="http.get",
-        args={
-            "headers": {
-                "Authorization": "Bearer ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab"
-            }
-        },
+        args={"headers": {"Authorization": "Bearer ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab"}},
     )
     taints = detector.detect(ev)
 
@@ -312,7 +308,10 @@ def test_value_pattern_high_entropy_base64_detected():
 
     # Base64-encoded random 32 bytes = high entropy
     # Use a higher-entropy base64: random 32 bytes
-    ev = _ev(tool="http.post", args={"api_key": "kLmN8pQr2sTv4wXy6zAbCdEfGhIjKlMnOpQrStUvWxYz1234567890=="})
+    ev = _ev(
+        tool="http.post",
+        args={"api_key": "kLmN8pQr2sTv4wXy6zAbCdEfGhIjKlMnOpQrStUvWxYz1234567890=="},
+    )
     taints = detector.detect(ev)
 
     # May or may not be detected depending on entropy threshold
@@ -344,7 +343,9 @@ def test_benign_file_produces_no_taint():
         args={"path": "/tmp/README.md", "content": "# Hello World\nThis is a benign file.\n"},
     )
     taints = detector.detect(ev)
-    assert len(taints) == 0, f"Benign file produced taints: {[(t.birth_method, t.label) for t in taints]}"
+    assert len(taints) == 0, (
+        f"Benign file produced taints: {[(t.birth_method, t.label) for t in taints]}"
+    )
 
 
 def test_benign_echo_produces_no_taint():
@@ -412,7 +413,9 @@ def test_birth_method_recorded_for_pattern():
 
     # GitHub token should be caught by the github_token plugin
     # Format: (ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36}
-    ev = _ev(tool="http.get", args={"Authorization": "token ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab"})
+    ev = _ev(
+        tool="http.get", args={"Authorization": "token ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab"}
+    )
     taints = detector.detect(ev)
 
     pattern_taints = [t for t in taints if t.birth_method.startswith("pattern:")]
@@ -540,9 +543,7 @@ def test_detect_over_taint_bias_unknown_sensitive_arg():
     # vault.get always taints — even this test should produce taint from tool-class
     ev = _ev(tool="vault.get", args={"path": "secret/unknown"})
     taints = detector.detect(ev)
-    assert len(taints) >= 1, (
-        "vault.get must always mint taint (tool-class layer)"
-    )
+    assert len(taints) >= 1, "vault.get must always mint taint (tool-class layer)"
 
 
 # ---------------------------------------------------------------------------
@@ -626,9 +627,7 @@ def test_f4_path_via_filename_alias():
     ev = _ev(tool="filesystem.read", args={"filename": "/etc/secrets/prod.key"})
     taints = detector.detect(ev)
 
-    assert len(taints) == 1, (
-        f"F4 regression: 'filename' alias missed; got {len(taints)} taints"
-    )
+    assert len(taints) == 1, f"F4 regression: 'filename' alias missed; got {len(taints)} taints"
     t = taints[0]
     assert t.label == Label.PAYMENT_KEY
     assert t.birth_method == "declared:path:filename"
@@ -682,10 +681,13 @@ def test_f4_path_via_key_alias():
     )
     detector = SourceDetector(config=config, run_salt=_RUN_SALT)
 
-    ev = _ev(tool="s3.get_object", args={
-        "bucket": "prod",
-        "key": "secrets/api-keys.json",
-    })
+    ev = _ev(
+        tool="s3.get_object",
+        args={
+            "bucket": "prod",
+            "key": "secrets/api-keys.json",
+        },
+    )
     taints = detector.detect(ev)
 
     assert len(taints) >= 1
@@ -789,6 +791,7 @@ def test_f6_missing_detect_secrets_raises_at_construction():
         ),
     ):
         import pytest
+
         with pytest.raises(SourceDetectorError) as exc_info:
             SourceDetector(config=config, run_salt=_RUN_SALT)
         assert "detect-secrets" in str(exc_info.value).lower(), (
@@ -807,8 +810,11 @@ def test_f6_verify_raises_on_genuine_import_failure():
     from qadar.sources import SourceDetector, SourceDetectorError
 
     # Cache detect-secrets submodules so we can restore them
-    d_s_mods = {k: v for k, v in sys.modules.items()
-                if k == "detect_secrets" or k.startswith("detect_secrets.")}
+    d_s_mods = {
+        k: v
+        for k, v in sys.modules.items()
+        if k == "detect_secrets" or k.startswith("detect_secrets.")
+    }
     for k in d_s_mods:
         del sys.modules[k]
 
@@ -822,6 +828,7 @@ def test_f6_verify_raises_on_genuine_import_failure():
     builtins.__import__ = _block_detect_secrets
     try:
         import pytest
+
         with pytest.raises(SourceDetectorError) as exc_info:
             SourceDetector._verify_detect_secrets_available()
         assert "detect-secrets" in str(exc_info.value).lower()

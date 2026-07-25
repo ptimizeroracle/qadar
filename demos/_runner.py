@@ -185,6 +185,7 @@ def print_ledger(session: QadarSession) -> None:
 
 # ── Replay / determinism verification ──────────────────────────────────
 
+
 def run_stream(
     session: QadarSession,
     events: Sequence[ToolCallEvent],
@@ -260,6 +261,7 @@ def replay(
 
 # ── Timing ──────────────────────────────────────────────────────────────
 
+
 class Timer:
     """Context manager that prints elapsed time."""
 
@@ -276,6 +278,7 @@ class Timer:
 
 
 # ── Main entrypoint helper ──────────────────────────────────────────────
+
 
 def demo_main(title: str, subtitle: str, fn: Any) -> None:
     """Standard demo entrypoint: banner, run, check exit code."""

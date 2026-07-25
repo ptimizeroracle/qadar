@@ -20,7 +20,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install ruff
+      # Pinned, and kept in lockstep with .pre-commit-config.yaml. An
+      # unpinned `pip install ruff` drifts to whatever is newest, so CI and the
+      # local hook enforced different rule sets AND different formatting —
+      # they could each reject what the other produced.
+      - run: pip install ruff==0.16.0
       - run: ruff check .
       - run: ruff format --check .
 

@@ -25,7 +25,7 @@ repos:
 
   # ── Ruff (lint + format) ───────────────────────────────────────────────
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.5.0
+    rev: v0.16.0  # keep in lockstep with .github/workflows/ci.yml
     hooks:
       - id: ruff
         args: [--fix]

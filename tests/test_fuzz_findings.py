@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -26,7 +25,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from toolguard._decision import DecisionAction, Decision
+from toolguard._decision import Decision, DecisionAction
 
 # ────────────────────────────────────────────────────────────────────────────
 # Helpers
@@ -628,4 +627,4 @@ def test_anti_hollow_destructive_would_fail_with_blinded_classifier(tool_call):
 
 
 # Helper to import RiskClass for the anti-hollow test
-from toolguard._models import RiskClass  # noqa: E402
+from toolguard._models import RiskClass

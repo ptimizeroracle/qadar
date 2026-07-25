@@ -12,10 +12,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import pytest
-
 from qadar.declass import DeclassPolicy
-from qadar.domain import Finding, Label, ProofRecord, Taint, Tier, ToolCallEvent
+from qadar.domain import Finding, Label, Taint, Tier, ToolCallEvent
 from qadar.engine import (
     TaintEngine,
     _canonical_str,
@@ -3466,7 +3464,7 @@ class TestFinalMonitorSurvivors:
         # Should be silent — run B has no failure
         result = m.step(ev_b)
         assert result is None, (
-            f"Cross-key isolation broken: run-B action triggered C2 violation from run-A's failure"
+            "Cross-key isolation broken: run-B action triggered C2 violation from run-A's failure"
         )
 
     def test_c2_witness_has_reason_key(self):
@@ -3562,7 +3560,7 @@ class TestFinalBuilderSurvivors:
         _normalize_evidence produces [] and the explicit-default is
         reached for some reason, the result is still a list.
         """
-        from qadar.builder import FindingBuilder, _normalize_evidence
+        from qadar.builder import FindingBuilder
 
         b = FindingBuilder(run_id="test-run")
         # Build with evidence that lacks provenance_path entirely
@@ -3657,8 +3655,8 @@ class TestFinalGraphSurvivors:
 
         Kills: add_event mutmut_2,4,6
         """
+
         from qadar.graph import ProvenanceGraph
-        import networkx as nx
 
         g = ProvenanceGraph()
         ev = _ev("ev-42", "echo", {"msg": "hello"})
@@ -3962,7 +3960,7 @@ class TestHarden1cMonitorKillable:
         result = m.step(_ev("ev-act", "write.config", {"path": "/etc/x"}))
         assert result is not None
         violating = [w for w in result.witness if w.get("role") == "violating-action"]
-        assert "tool" in violating[0], f"violating-action witness missing 'tool' key"
+        assert "tool" in violating[0], "violating-action witness missing 'tool' key"
         assert violating[0]["tool"] == "write.config"
 
     def test_c2_violation_description_contains_tool_and_failure(self):

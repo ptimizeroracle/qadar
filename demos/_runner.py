@@ -16,14 +16,15 @@ from __future__ import annotations
 
 import sys
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import Any
 
 from qadar.declass import DeclassPolicy
 from qadar.domain import Finding, Label, Tier, ToolCallEvent
 from qadar.engine import TaintEngine
 from qadar.monitor import MonitorSet
-from qadar.session import FindingLedger, QadarSession
+from qadar.session import QadarSession
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import SourceDetector, SourceDetectorConfig
 
@@ -268,7 +269,7 @@ class Timer:
     def __init__(self) -> None:
         self._start = 0.0
 
-    def __enter__(self) -> "Timer":
+    def __enter__(self) -> Timer:
         self._start = time.perf_counter()
         return self
 

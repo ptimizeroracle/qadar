@@ -17,7 +17,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from qadar.declass import DeclassPolicy
-from qadar.domain import Finding, Label, Tier, ToolCallEvent
+from qadar.domain import Label, Tier, ToolCallEvent
 from qadar.engine import TaintEngine
 from qadar.monitor import MonitorSet
 from qadar.session import QadarSession
@@ -481,7 +481,7 @@ def test_s6_ordering_violation_contract_violation():
 
     f = c1[0]
     assert "refund.process" in str(f.evidence.get("description", "")), (
-        f"S6: violation description must mention refund.process"
+        "S6: violation description must mention refund.process"
     )
     witness = f.evidence.get("witness", [])
     assert len(witness) >= 1, "S6: witness trace must be non-empty"

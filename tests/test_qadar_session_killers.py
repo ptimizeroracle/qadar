@@ -15,13 +15,10 @@ import json
 import os
 from datetime import datetime, timezone
 
-import pytest
-
 from qadar.declass import DeclassPolicy
 from qadar.domain import Finding, Label, Tier, ToolCallEvent
-from qadar.engine import TaintEngine, _make_commitment
+from qadar.engine import TaintEngine
 from qadar.monitor import MonitorSet
-from qadar.proof import ProofEmitter
 from qadar.session import (
     GENESIS,
     FindingLedger,
@@ -201,7 +198,6 @@ class TestFindingLedgerInMemory:
         # records returns list(self._records) — a shallow copy.
         # Dicts inside are still the same objects, so modifying dict
         # contents affects the original.  The list itself is independent.
-        import copy
 
         r1_shallow = list(r1)
         assert len(r1_shallow) == 1

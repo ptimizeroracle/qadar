@@ -15,8 +15,6 @@ import asyncio
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from toolguard._decision import DecisionAction
 from toolguard._models import RiskClass
 from toolguard.ledger import Ledger
@@ -334,8 +332,8 @@ def test_policy_default_deny_when_no_rule_matches():
     v1.0.x returned ALLOW when no rule matched — a critical fail-open.
     v1.1 must return DENY.  This is the default-deny contract.
     """
-    from toolguard.policy import evaluate as policy_evaluate
     from toolguard.normalize import NormalizedCall
+    from toolguard.policy import evaluate as policy_evaluate
 
     nc = NormalizedCall(
         tool_name="shell",
@@ -360,8 +358,8 @@ def test_policy_default_deny_custom_ruleset_no_read_only_match():
 
     The default-deny posture applies to ALL risk classes, not just destructive.
     """
-    from toolguard.policy import evaluate as policy_evaluate
     from toolguard.normalize import NormalizedCall
+    from toolguard.policy import evaluate as policy_evaluate
 
     nc = NormalizedCall(
         tool_name="shell",

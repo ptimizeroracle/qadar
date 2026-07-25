@@ -13,16 +13,15 @@ byte-identical findings + identical ledger root (INV4 determinism).
 from __future__ import annotations
 
 from demos._runner import (
-    DEMO_SALT,
+    BOLD,
+    GREEN,
+    RESET,
     demo_main,
     ev,
     make_session,
     print_ledger,
     replay,
     run_stream,
-    GREEN,
-    BOLD,
-    RESET,
 )
 
 

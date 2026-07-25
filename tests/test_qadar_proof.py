@@ -19,15 +19,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
-from datetime import datetime, timezone
 
 import pytest
 
-from qadar.domain import Finding, Label, ProofRecord, Tier, ToolCallEvent
 from qadar.builder import FindingBuilder
+from qadar.domain import Finding, ProofRecord, Tier
 from qadar.proof import ProofEmitter
-
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -15,15 +15,15 @@ Then replay verifies byte-identical findings + ledger root.
 from __future__ import annotations
 
 from demos._runner import (
+    BOLD,
+    GREEN,
+    RESET,
     demo_main,
     ev,
     make_session,
     print_ledger,
     replay,
     run_stream,
-    GREEN,
-    BOLD,
-    RESET,
 )
 from qadar.domain import Tier
 

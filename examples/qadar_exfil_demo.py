@@ -38,7 +38,7 @@ from qadar.declass import DeclassPolicy
 from qadar.domain import Finding, Label, Tier, ToolCallEvent
 from qadar.engine import TaintEngine
 from qadar.monitor import MonitorSet
-from qadar.session import FindingLedger, QadarSession
+from qadar.session import QadarSession
 from qadar.sinks import SinkClassifier, SinkClassifierConfig
 from qadar.sources import SourceDetector, SourceDetectorConfig
 
@@ -153,7 +153,7 @@ def _print_proof_record(f: Finding, idx: int = 0) -> None:
         timing=f"seq-{idx:04d}",
     )
     record = emitter.emit(f)
-    print(f"    ProofRecord (value-free, safe for cross-boundary):")
+    print("    ProofRecord (value-free, safe for cross-boundary):")
     print(f"       finding_id:      {record.finding_id}")
     print(f"       tier:            {record.tier.value}")
     print(f"       class/contract:  {record.class_or_contract}")
@@ -161,7 +161,7 @@ def _print_proof_record(f: Finding, idx: int = 0) -> None:
     if record.value_commitment:
         print(f"       commitment:      {record.value_commitment[:24]}...")
     else:
-        print(f"       commitment:      (none — label-only)")
+        print("       commitment:      (none — label-only)")
     print(f"       ledger_root:     {record.ledger_root}")
     print(f"       timing:          {record.timing}")
 

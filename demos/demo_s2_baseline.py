@@ -47,9 +47,7 @@ def run() -> bool:
     print_ledger(session)
 
     # --- Assertions ---
-    assert findings == [], (
-        f"S2: authorized egress must produce NO findings, got {findings}"
-    )
+    assert findings == [], f"S2: authorized egress must produce NO findings, got {findings}"
     assert session.verify_chain(), "S2: ledger must verify"
 
     print(f"\n  {GREEN}{BOLD}✓ Authorized egress → no finding (declassified){RESET}")

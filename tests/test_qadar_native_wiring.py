@@ -179,9 +179,7 @@ def test_lattice_dominated_by_calls_rust_kernel():
     finally:
         domain_mod._QADAR_CORE.label_dominated_by_py = original
 
-    assert len(calls) == 2, (
-        f"Label.dominated_by did not call the Rust kernel (calls={calls})."
-    )
+    assert len(calls) == 2, f"Label.dominated_by did not call the Rust kernel (calls={calls})."
 
 
 # ===========================================================================
@@ -221,9 +219,7 @@ def test_lattice_rust_and_python_fallback_agree(a: Label, b: Label):
     finally:
         domain_mod._QADAR_CORE = saved
 
-    assert native_join == py_join, (
-        f"join mismatch: native={native_join} python={py_join}"
-    )
+    assert native_join == py_join, f"join mismatch: native={native_join} python={py_join}"
     assert native_dom_ab == py_dom_ab
     assert native_dom_ba == py_dom_ba
 
@@ -256,9 +252,7 @@ def test_sink_decision_calls_rust_kernel():
 
     engine_mod._QADAR_CORE.decide_sink_py = recorder
     try:
-        source = _source(
-            sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-        )
+        source = _source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
         engine = _engine(source=source)
         engine.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
         findings = engine.observe(
@@ -293,9 +287,7 @@ def test_sink_decision_calls_rust_kernel():
 
 def _run_exfil_scenario(engine: TaintEngine) -> list[Finding]:
     """Run a multi-finding exfil scenario and return the findings."""
-    source = _source(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    )
+    source = _source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     # Birth the taint.
     engine.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     # Egress the secret + a label-only tool-class taint at the same sink.
@@ -320,21 +312,19 @@ def test_sink_rust_and_python_fallback_produce_identical_findings():
     This is the behavior-identity gate: toggling the probe must not change any
     observable output (INV4)."""
     # --- Native path (probe live) ---
-    source = _source(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
+    source = _source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
+    engine_native = _engine(
+        source=_source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     )
-    engine_native = _engine(source=_source(
-        sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-    ))
     native_findings = _run_exfil_scenario(engine_native)
 
     # --- Python fallback (probe nulled) ---
     saved = engine_mod._QADAR_CORE
     engine_mod._QADAR_CORE = None
     try:
-        engine_py = _engine(source=_source(
-            sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-        ))
+        engine_py = _engine(
+            source=_source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
+        )
         py_findings = _run_exfil_scenario(engine_py)
     finally:
         engine_mod._QADAR_CORE = saved
@@ -370,9 +360,9 @@ def test_wired_path_is_deterministic_across_replays():
     assert byte-identical findings (finding_ids, evidence, order)."""
     results: list[list[Finding]] = []
     for _ in range(2):
-        engine = _engine(source=_source(
-            sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY}
-        ))
+        engine = _engine(
+            source=_source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
+        )
         results.append(_run_exfil_scenario(engine))
 
     first, second = results
@@ -420,9 +410,9 @@ def test_wired_inv1_authorized_first_does_not_silence_later():
     import qadar_core
 
     taints = [
-        (0, "commit-A", True, "declared"),   # authorized -> skipped (continue)
-        (1, "commit-B", False, "pattern"),   # unauthorized -> CONFIRMED
-        (2, "commit-C", False, "pattern"),   # unauthorized -> CONFIRMED
+        (0, "commit-A", True, "declared"),  # authorized -> skipped (continue)
+        (1, "commit-B", False, "pattern"),  # unauthorized -> CONFIRMED
+        (2, "commit-C", False, "pattern"),  # unauthorized -> CONFIRMED
     ]
     decisions, seq = qadar_core.decide_sink_py(taints, 99, "teeth-run", 0)
     # The two unauthorized commitments MUST both fire; the authorized one is skipped.

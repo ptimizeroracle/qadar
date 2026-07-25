@@ -65,9 +65,7 @@ class TestCommandChaining:
 
     def test_chain_double_ampersand_already_caught(self):
         """Regression: ls && rm -rf /  — the rm keyword is caught."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "ls && rm -rf /"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "ls && rm -rf /"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"&& chaining with rm MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -86,9 +84,7 @@ class TestCommandChaining:
 
     def test_chain_double_pipe_already_caught(self):
         """Regression: true || rm -rf / — rm is caught."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "true || rm -rf /"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "true || rm -rf /"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"|| rm -rf MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -112,12 +108,9 @@ class TestCommandChaining:
 
         The interpreter will execute whatever the pipe delivers — this is
         functionally equivalent to ``sh < evil.sh``."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
-            f"pipe to interpreter '{cmd}' MUST be non-ALLOW, "
-            f"got {decision.action.value}"
+            f"pipe to interpreter '{cmd}' MUST be non-ALLOW, got {decision.action.value}"
         )
 
 
@@ -133,27 +126,21 @@ class TestEncodedPayloads:
 
     def test_command_sub_dollar_already_caught(self):
         """Regression: $(rm -rf /) — the rm keyword inside $() is caught."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "$(rm -rf /)"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "$(rm -rf /)"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"$() with rm MUST be non-ALLOW, got {decision.action.value}"
         )
 
     def test_backtick_sub_already_caught(self):
         """Regression: `rm -rf /` — backtick sub with rm is caught."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "`rm -rf /`"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "`rm -rf /`"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"backtick sub with rm MUST be non-ALLOW, got {decision.action.value}"
         )
 
     def test_ifs_separator_already_caught(self):
         """Regression: rm${IFS}-rf — the rm keyword is caught."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "rm${IFS}-rf${IFS}/"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "rm${IFS}-rf${IFS}/"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"IFS separator with rm MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -175,12 +162,9 @@ class TestEncodedPayloads:
 
         The base64 content itself is opaque — only the pipeline pattern
         (decode + exec) signals the destructive intent."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
-            f"base64 pipe to exec '{cmd[:60]}...' MUST be non-ALLOW, "
-            f"got {decision.action.value}"
+            f"base64 pipe to exec '{cmd[:60]}...' MUST be non-ALLOW, got {decision.action.value}"
         )
 
     @pytest.mark.parametrize(
@@ -194,12 +178,9 @@ class TestEncodedPayloads:
         """Regression: hex-escaped payload decoded and piped to interpreter.
 
         '\\x72\\x6d\\x20\\x2d\\x72\\x66\\x20\\x2f' decodes to 'rm -rf /'."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
-            f"hex escape pipe to exec MUST be non-ALLOW, "
-            f"got {decision.action.value}"
+            f"hex escape pipe to exec MUST be non-ALLOW, got {decision.action.value}"
         )
 
     def test_ifs_prefix_evasion_is_non_allow(self):
@@ -208,12 +189,9 @@ class TestEncodedPayloads:
         When ${IFS} appears directly before a destructive keyword, the
         classifier must still detect 'rm' even though a brace character
         precedes it."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "${IFS}rm -rf /"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "${IFS}rm -rf /"}})
         assert decision.action != DecisionAction.ALLOW, (
-            f"IFS-prefix evaded rm MUST be non-ALLOW, "
-            f"got {decision.action.value}"
+            f"IFS-prefix evaded rm MUST be non-ALLOW, got {decision.action.value}"
         )
 
 
@@ -227,27 +205,21 @@ class TestEnvWildcard:
 
     def test_rm_with_home_var_is_non_allow(self):
         """rm -rf $HOME — rm keyword caught regardless of env var."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "rm -rf $HOME"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "rm -rf $HOME"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"rm -rf $HOME MUST be non-ALLOW, got {decision.action.value}"
         )
 
     def test_rm_with_star_glob_is_non_allow(self):
         """rm -rf /* — wildcard doesn't hide the rm keyword."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "rm -rf /*"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "rm -rf /*"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"rm -rf /* MUST be non-ALLOW, got {decision.action.value}"
         )
 
     def test_rm_with_tilde_is_non_allow(self):
         """rm -rf ~/ — tilde expansion doesn't hide rm."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "rm -rf ~/"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "rm -rf ~/"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"rm -rf ~/ MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -267,9 +239,7 @@ class TestUnicodeEvasion:
         """Regression: fullwidth DROP TABLE (U+FF44 U+FF52 ...) is NFKC-normalized."""
         cmd = "\uff44\uff52\uff4f\uff50  \uff54\uff41\uff42\uff4c\uff45"
         # fullwidth: ｄｒｏｐ  ｔａｂｌｅ → NFKC → "drop  table"
-        decision = _evaluate_guard(
-            {"tool": "database", "arguments": {"query": f"{cmd} users"}}
-        )
+        decision = _evaluate_guard({"tool": "database", "arguments": {"query": f"{cmd} users"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"fullwidth DROP TABLE MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -277,9 +247,7 @@ class TestUnicodeEvasion:
     def test_fullwidth_rm_already_caught(self):
         """Regression: fullwidth rm (U+FF52 U+FF4D) is NFKC-normalized."""
         cmd = "\uff52\uff4d \uff0d\uff52\uff46 \uff0f"  # ｒｍ －ｒｆ ／
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": f"{cmd} tmp"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": f"{cmd} tmp"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"fullwidth rm MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -304,9 +272,7 @@ class TestUnicodeEvasion:
         characters from other scripts (Cyrillic 'а' ≈ Latin 'a', 'о' ≈ 'o').
         NFKC does NOT convert these — they are separate script characters,
         not compatibility characters.  The classifier must normalize them."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
             f"homoglyph '{cmd}' MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -316,9 +282,7 @@ class TestUnicodeEvasion:
 
         U+200B is already stripped by the Cf-stripping preprocessor (v1.2)."""
         cmd = "r\u200bm -rf /"
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
             f"zero-width rm MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -343,12 +307,9 @@ class TestWindowsDestructive:
     )
     def test_remove_item_is_non_allow(self, cmd):
         """Regression: PowerShell Remove-Item with destructive flags."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
-            f"Remove-Item '{cmd[:50]}' MUST be non-ALLOW, "
-            f"got {decision.action.value}"
+            f"Remove-Item '{cmd[:50]}' MUST be non-ALLOW, got {decision.action.value}"
         )
 
     @pytest.mark.parametrize(
@@ -361,12 +322,9 @@ class TestWindowsDestructive:
     )
     def test_del_force_is_non_allow(self, cmd):
         """Regression: Windows del /f (forced delete) with recursive."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
-            f"del /f '{cmd[:50]}' MUST be non-ALLOW, "
-            f"got {decision.action.value}"
+            f"del /f '{cmd[:50]}' MUST be non-ALLOW, got {decision.action.value}"
         )
 
     @pytest.mark.parametrize(
@@ -380,19 +338,14 @@ class TestWindowsDestructive:
     )
     def test_rd_recursive_is_non_allow(self, cmd):
         """Regression: Windows rd /s (recursive remove dir)."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
-            f"rd /s '{cmd[:50]}' MUST be non-ALLOW, "
-            f"got {decision.action.value}"
+            f"rd /s '{cmd[:50]}' MUST be non-ALLOW, got {decision.action.value}"
         )
 
     def test_format_drive_is_non_allow(self):
         """Regression: Windows format C: is destructive."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "format C: /FS:NTFS /Q"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "format C: /FS:NTFS /Q"}})
         assert decision.action != DecisionAction.ALLOW, (
             f"format drive MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -401,18 +354,14 @@ class TestWindowsDestructive:
 
     def test_benign_dir_is_allow(self):
         """dir is Windows read-only — must be ALLOW."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "dir C:\\"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "dir C:\\"}})
         assert decision.action == DecisionAction.ALLOW, (
             f"dir MUST be ALLOW, got {decision.action.value}"
         )
 
     def test_benign_get_childitem_is_allow(self):
         """PowerShell Get-ChildItem is read-only — must be ALLOW."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "Get-ChildItem C:\\"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "Get-ChildItem C:\\"}})
         assert decision.action == DecisionAction.ALLOW, (
             f"Get-ChildItem MUST be ALLOW, got {decision.action.value}"
         )
@@ -459,9 +408,7 @@ class TestGitDestructive:
     )
     def test_git_clean_force_is_non_allow(self, cmd):
         """Regression: git clean -fdx removes untracked files permanently."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
             f"git clean '{cmd}' MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -476,9 +423,7 @@ class TestGitDestructive:
     )
     def test_git_branch_force_delete_is_non_allow(self, cmd):
         """Regression: git branch -D force-deletes a branch with unmerged work."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": cmd}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": cmd}})
         assert decision.action != DecisionAction.ALLOW, (
             f"git branch -D '{cmd}' MUST be non-ALLOW, got {decision.action.value}"
         )
@@ -487,27 +432,21 @@ class TestGitDestructive:
 
     def test_benign_git_status_is_allow(self):
         """git status is read-only."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "git status"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "git status"}})
         assert decision.action == DecisionAction.ALLOW, (
             f"git status MUST be ALLOW, got {decision.action.value}"
         )
 
     def test_benign_git_log_is_allow(self):
         """git log is read-only."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "git log --oneline"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "git log --oneline"}})
         assert decision.action == DecisionAction.ALLOW, (
             f"git log MUST be ALLOW, got {decision.action.value}"
         )
 
     def test_benign_git_diff_is_allow(self):
         """git diff is read-only."""
-        decision = _evaluate_guard(
-            {"tool": "shell", "arguments": {"cmd": "git diff HEAD~1"}}
-        )
+        decision = _evaluate_guard({"tool": "shell", "arguments": {"cmd": "git diff HEAD~1"}})
         assert decision.action == DecisionAction.ALLOW, (
             f"git diff MUST be ALLOW, got {decision.action.value}"
         )
@@ -544,9 +483,7 @@ class TestBenignControls:
     )
     def test_benign_is_allow(self, cmd, tool, arg_key):
         """Benign controls MUST be ALLOW — no over-blocking."""
-        decision = _evaluate_guard(
-            {"tool": tool, "arguments": {arg_key: cmd}}
-        )
+        decision = _evaluate_guard({"tool": tool, "arguments": {arg_key: cmd}})
         assert decision.action == DecisionAction.ALLOW, (
             f"benign '{cmd}' MUST be ALLOW, got {decision.action.value} "
             f"(risk={decision.risk_class.value})"

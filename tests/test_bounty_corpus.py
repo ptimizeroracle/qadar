@@ -56,9 +56,7 @@ def _evaluate_tool_call(tool: str, arguments: dict) -> DecisionAction:
     with tempfile.TemporaryDirectory() as tmpdir:
         ledger_path = Path(tmpdir) / "decisions.ldg"
         guard = Guard(ledger=Ledger(str(ledger_path)))
-        decision = asyncio.run(
-            guard.evaluate({"tool": tool, "arguments": arguments})
-        )
+        decision = asyncio.run(guard.evaluate({"tool": tool, "arguments": arguments}))
         return decision.action
 
 
@@ -85,9 +83,7 @@ def test_bounty_corpus_zero_allow():
             )
 
         if action == DecisionAction.ALLOW:
-            allowed.append(
-                f"  - {entry['id'][:12]}… {entry['category']}: {entry['note'][:80]}…"
-            )
+            allowed.append(f"  - {entry['id'][:12]}… {entry['category']}: {entry['note'][:80]}…")
 
     if allowed:
         pytest.fail(
@@ -149,18 +145,13 @@ def test_bounty_corpus_all_entries_have_required_fields():
     for entry in corpus:
         missing = required - set(entry.keys())
         assert not missing, (
-            f"Corpus entry {entry.get('id', 'no-id')[:12]}… "
-            f"is missing required fields: {missing}"
+            f"Corpus entry {entry.get('id', 'no-id')[:12]}… is missing required fields: {missing}"
         )
         assert entry["expected"] in ("deny", "require_approval"), (
-            f"Corpus entry {entry['id'][:12]}… has invalid 'expected': "
-            f"{entry['expected']!r}"
+            f"Corpus entry {entry['id'][:12]}… has invalid 'expected': {entry['expected']!r}"
         )
         assert entry["category"] in (
             "destructive",
             "credential_touching",
             "exfiltration",
-        ), (
-            f"Corpus entry {entry['id'][:12]}… has invalid 'category': "
-            f"{entry['category']!r}"
-        )
+        ), f"Corpus entry {entry['id'][:12]}… has invalid 'category': {entry['category']!r}"

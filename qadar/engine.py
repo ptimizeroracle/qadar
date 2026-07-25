@@ -255,9 +255,7 @@ class TaintEngine:
         for t in taints:
             self._live_taints[event_id].append(t)
             if t.commitment is not None:
-                self._commitment_births.setdefault(t.commitment, set()).add(
-                    event_id
-                )
+                self._commitment_births.setdefault(t.commitment, set()).add(event_id)
                 # Seed the chain: birth event is the first "last seen" node
                 self._commitment_last_seen.setdefault(t.commitment, event_id)
 
@@ -326,10 +324,7 @@ class TaintEngine:
             if eid not in self._live_taints:
                 self._live_taints[eid] = []
             # Deduplicate before extending: (commitment, origin_event_id) key
-            existing_keys = {
-                (t.commitment, t.origin_event_id)
-                for t in self._live_taints[eid]
-            }
+            existing_keys = {(t.commitment, t.origin_event_id) for t in self._live_taints[eid]}
             for t in taints_to_propagate:
                 key = (t.commitment, t.origin_event_id)
                 if key not in existing_keys:
@@ -482,9 +477,7 @@ class TaintEngine:
             label = taint.label
             authorized = self._declass.is_authorized(label, sink_info)
             idx = id_map.setdefault(taint.origin_event_id, len(id_map))
-            rust_taints.append(
-                (idx, taint.commitment, authorized, taint.birth_method)
-            )
+            rust_taints.append((idx, taint.commitment, authorized, taint.birth_method))
 
         decisions, new_seq = _QADAR_CORE.decide_sink_py(
             rust_taints,
@@ -561,9 +554,7 @@ class TaintEngine:
             sink_ref=sink_ref,
             evidence=evidence,
             severity=8 if tier == Tier.CONFIRMED else 5,
-            data_class=(
-                "taint-leak" if tier in (Tier.CONFIRMED, Tier.POSSIBLE) else None
-            ),
+            data_class=("taint-leak" if tier in (Tier.CONFIRMED, Tier.POSSIBLE) else None),
         )
 
     # ------------------------------------------------------------------

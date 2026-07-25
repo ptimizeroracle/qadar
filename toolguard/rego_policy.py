@@ -84,9 +84,7 @@ class RegoPolicy:
         self._source = self._policy_path.read_text(encoding="utf-8")
 
         # Resolve engine and pre-parse for the built-in path.
-        self._backend, self._rule_table = _resolve_engine(
-            engine, self._source, self._policy_path
-        )
+        self._backend, self._rule_table = _resolve_engine(engine, self._source, self._policy_path)
 
     @property
     def backend(self) -> str:
@@ -181,10 +179,7 @@ def _resolve_engine(
             "zero-dep parser.  The built-in parser must be chosen explicitly."
         )
 
-    raise ValueError(
-        f"Unknown engine '{requested}'. "
-        "Use 'auto', 'opa', 'regorus', or 'builtin'."
-    )
+    raise ValueError(f"Unknown engine '{requested}'. Use 'auto', 'opa', 'regorus', or 'builtin'.")
 
 
 # ---------------------------------------------------------------------------

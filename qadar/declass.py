@@ -81,9 +81,7 @@ class DeclassPolicy:
 
         _path = Path(policy_path) if policy_path else _DEFAULT_POLICY_PATH
         if not _path.is_file():
-            raise FileNotFoundError(
-                f"Declass policy file not found: {_path}"
-            )
+            raise FileNotFoundError(f"Declass policy file not found: {_path}")
 
         self._policy_path = _path
         self._engine = engine
@@ -197,8 +195,7 @@ class DeclassPolicy:
             import logging
 
             logging.getLogger(__name__).debug(
-                "DeclassPolicy: OPA subprocess failed (%s); "
-                "failing closed (deny)",
+                "DeclassPolicy: OPA subprocess failed (%s); failing closed (deny)",
                 exc,
             )
             return False
@@ -242,7 +239,4 @@ class DeclassPolicy:
             )
 
     def __repr__(self) -> str:
-        return (
-            f"DeclassPolicy(engine='{self._engine}', "
-            f"policy='{self._policy_path.name}')"
-        )
+        return f"DeclassPolicy(engine='{self._engine}', policy='{self._policy_path.name}')"

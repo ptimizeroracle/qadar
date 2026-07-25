@@ -88,9 +88,7 @@ def test_build_confirmed_finding_id_deterministic():
     builder._finding_seq = 0
     f2 = builder.build_confirmed("ev-a", "ev-a", ev)
 
-    assert f1.finding_id == f2.finding_id, (
-        "deterministic finding_id required for audit replay"
-    )
+    assert f1.finding_id == f2.finding_id, "deterministic finding_id required for audit replay"
 
 
 def test_build_confirmed_finding_ids_increment():
@@ -178,8 +176,12 @@ def test_build_contract_violation_with_witness():
 
     witness = [
         {"event_id": "ev-1", "role": "failure-trigger"},
-        {"event_id": "ev-5", "tool": "file.write", "role": "violating-action",
-         "reason": "state-changing action after unrecovered failure"},
+        {
+            "event_id": "ev-5",
+            "tool": "file.write",
+            "role": "violating-action",
+            "reason": "state-changing action after unrecovered failure",
+        },
     ]
 
     finding = builder.build_contract_violation(

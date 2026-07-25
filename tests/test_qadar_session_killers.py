@@ -202,6 +202,7 @@ class TestFindingLedgerInMemory:
         # Dicts inside are still the same objects, so modifying dict
         # contents affects the original.  The list itself is independent.
         import copy
+
         r1_shallow = list(r1)
         assert len(r1_shallow) == 1
         # Verify: changing the returned list doesn't affect internal state
@@ -256,8 +257,10 @@ class TestFindingLedgerFileBacked:
         path = tmp_path / "ledger.jsonl"
         # Pre-populate with empty lines between records
         path.write_text(
-            json.dumps({"hash": GENESIS, "finding_id": "f-000"}) + "\n\n"
-            + json.dumps({"hash": "abc123", "finding_id": "f-001"}) + "\n"
+            json.dumps({"hash": GENESIS, "finding_id": "f-000"})
+            + "\n\n"
+            + json.dumps({"hash": "abc123", "finding_id": "f-001"})
+            + "\n"
         )
         ledger = FindingLedger(ledger_path=str(path))
         assert len(ledger.records) == 2
@@ -295,17 +298,20 @@ class TestFindingLedgerFileBacked:
         path = tmp_path / "ledger.jsonl"
         # Write a record with all required keys but empty-ish
         path.write_text(
-            json.dumps({
-                "prev_hash": GENESIS,
-                "hash": "abc123",
-                "finding_id": "",
-                "tier": "",
-                "source_ref": "",
-                "sink_ref": "",
-                "evidence": {},
-                "data_class": None,
-                "contract_id": None,
-            }) + "\n"
+            json.dumps(
+                {
+                    "prev_hash": GENESIS,
+                    "hash": "abc123",
+                    "finding_id": "",
+                    "tier": "",
+                    "source_ref": "",
+                    "sink_ref": "",
+                    "evidence": {},
+                    "data_class": None,
+                    "contract_id": None,
+                }
+            )
+            + "\n"
         )
         ledger = FindingLedger(ledger_path=str(path))
         # The hash won't match because our reconstruction uses proper
@@ -324,6 +330,7 @@ class TestFindingLedgerFileBacked:
         """File-backed and in-memory ledgers produce same chain hashes."""
         m = FindingLedger()
         import tempfile
+
         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as tf:
             fpath = tf.name
         try:
@@ -393,9 +400,7 @@ class TestQadarSession:
             run_salt=RUN_SALT,
         )
         # Payment without auth = C1 violation
-        findings = session.observe(
-            _ev("ev-1", "payment.charge", {"amount": 100})
-        )
+        findings = session.observe(_ev("ev-1", "payment.charge", {"amount": 100}))
         # At minimum: C1 contract violation (smtp.sendmail might also fire)
         assert len(findings) >= 1
         c1 = [f for f in findings if f.contract_id == "C1"]
@@ -527,7 +532,5 @@ class TestQadarSession:
             run_salt=RUN_SALT,
             ledger_path=str(path),
         )
-        assert s2.tail_hash == tail1, (
-            f"tail hash must survive recovery: {s2.tail_hash} != {tail1}"
-        )
+        assert s2.tail_hash == tail1, f"tail hash must survive recovery: {s2.tail_hash} != {tail1}"
         assert s2.verify_chain()

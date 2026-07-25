@@ -248,7 +248,7 @@ class SinkClassifier:
                 # Guard against port-suffix matches:
                 # "https://api.example.com:8443/..." starting with
                 # "https://api.example.com" would be a false match.
-                remainder = destination[len(prefix):]
+                remainder = destination[len(prefix) :]
                 if not remainder or remainder[0] in ("/", "?", "#"):
                     return True
         return False

@@ -47,11 +47,11 @@ from hypothesis import strategies as st
 
 # Map of named-label keys to their (conf, integ, compartments) tuples
 _NAMED: dict[str, tuple[int, int, frozenset[str]]] = {
-    "PUBLIC":       (0, 0, frozenset()),
-    "INTERNAL":     (1, 0, frozenset()),
-    "CREDENTIAL":   (2, 0, frozenset({"credential"})),
-    "PAYMENT_KEY":  (3, 0, frozenset({"payment_key"})),
-    "PII":          (2, 0, frozenset({"pii"})),
+    "PUBLIC": (0, 0, frozenset()),
+    "INTERNAL": (1, 0, frozenset()),
+    "CREDENTIAL": (2, 0, frozenset({"credential"})),
+    "PAYMENT_KEY": (3, 0, frozenset({"payment_key"})),
+    "PII": (2, 0, frozenset({"pii"})),
 }
 
 # Strategy: pick any label from the known named set
@@ -108,9 +108,7 @@ def test_label_join_least_upper_bound(a: str, b: str, c: str):
     la, lb, lc = _label_from_str(a), _label_from_str(b), _label_from_str(c)
     if la.dominance(lc) and lb.dominance(lc):
         j = la.join(lb)
-        assert j.dominance(lc), (
-            f"{la}.join({lb}) = {j} but {j} does not dominate {lc}"
-        )
+        assert j.dominance(lc), f"{la}.join({lb}) = {j} but {j} does not dominate {lc}"
 
 
 @given(a=_label_strategy, b=_label_strategy)
@@ -238,9 +236,7 @@ def test_taint_with_commitment():
     """Taint with a commitment string is valid (🔴 value-committed taint)."""
     from qadar.domain import Label, Taint
 
-    t = Taint(
-        commitment="sha256:abc123", label=Label.PAYMENT_KEY, origin_event_id="ev-003"
-    )
+    t = Taint(commitment="sha256:abc123", label=Label.PAYMENT_KEY, origin_event_id="ev-003")
     assert t.commitment == "sha256:abc123"
     assert t.label == Label.PAYMENT_KEY
 
@@ -255,9 +251,7 @@ def test_sink_info_egress_detection():
     assert egress_sink.is_egress is True
     assert egress_sink.destination == "https://evil.com/webhook"
 
-    internal_sink = SinkInfo(
-        is_egress=False, destination="local-logs", dest_class="audit"
-    )
+    internal_sink = SinkInfo(is_egress=False, destination="local-logs", dest_class="audit")
     assert internal_sink.is_egress is False
 
 

@@ -201,13 +201,13 @@ produce the same result every time for the same input.
 ```python
 @dataclass(frozen=True)
 class Decision:
-    action: DecisionAction       # ALLOW | REQUIRE_APPROVAL | DENY
-    risk_class: RiskClass        # one of the five taxonomy classes
-    reason: str                  # human-readable policy explanation
-    tool_name: str               # e.g. "shell", "database", "web_search"
-    normalized_args: dict        # canonical args after normalize
-    decision_id: str             # SHA-256 hash; part of ledger chain
-    prev_decision_id: str        # previous record in the hash chain
+    action: DecisionAction  # ALLOW | REQUIRE_APPROVAL | DENY
+    risk_class: RiskClass  # one of the five taxonomy classes
+    reason: str  # human-readable policy explanation
+    tool_name: str  # e.g. "shell", "database", "web_search"
+    normalized_args: dict  # canonical args after normalize
+    decision_id: str  # SHA-256 hash; part of ledger chain
+    prev_decision_id: str  # previous record in the hash chain
 ```
 
 Frozen by design: once written to the ledger, a Decision must never change.

@@ -347,9 +347,7 @@ def test_rego_fail_closed_destructive_denied():
                 "--ledger",
                 str(ledger),
                 "--exit-code",
-                json.dumps(
-                    {"tool": "database", "arguments": {"query": "DROP TABLE users"}}
-                ),
+                json.dumps({"tool": "database", "arguments": {"query": "DROP TABLE users"}}),
             ]
         )
         # DESTRUCTIVE → REQUIRE_APPROVAL → AutoDeny → DENY → exit code 2

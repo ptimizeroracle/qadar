@@ -92,13 +92,13 @@ docker run --rm toolguard toolguard verify-ledger /ledger/decisions.ldg
 from toolguard import Guard
 
 guard = Guard()
-decision = await guard.evaluate(
-    {"tool": "shell", "arguments": {"cmd": "rm -rf /important/data"}}
-)
+decision = await guard.evaluate({"tool": "shell", "arguments": {"cmd": "rm -rf /important/data"}})
 
-print(decision.action)       # DecisionAction.DENY (AutoDeny default)
-print(decision.risk_class)   # RiskClass.DESTRUCTIVE
-print(decision.reason)       # "destructive action requires human approval: 'rm -rf /important/data' (approval denied — no human available)"
+print(decision.action)  # DecisionAction.DENY (AutoDeny default)
+print(decision.risk_class)  # RiskClass.DESTRUCTIVE
+print(
+    decision.reason
+)  # "destructive action requires human approval: 'rm -rf /important/data' (approval denied — no human available)"
 ```
 
 The agent runtime checks `decision.action` and either executes, awaits human
@@ -129,6 +129,7 @@ an error** — the built-in parser must be chosen explicitly
 
 ```python
 from toolguard import RegoPolicy
+
 rp = RegoPolicy("policies/default.rego")
 print(rp.backend)  # "opa" | "regorus" | "builtin"
 ```
@@ -322,10 +323,12 @@ from agents import Agent, Runner, function_tool
 from toolguard import Guard
 from toolguard.integrations.openai_agents import guard_tools
 
+
 @function_tool
 def delete_user(user_id: str) -> str:
     """Delete a user account."""
     return f"Deleted {user_id}"
+
 
 guard = Guard()
 agent = Agent(
@@ -650,10 +653,12 @@ session = QadarSession(
         source_detector=SourceDetector(source_config, run_salt="my-salt"),
         sink_classifier=SinkClassifier(),
         declass_policy=DeclassPolicy(),
-        run_id="run-001", run_salt="my-salt",
+        run_id="run-001",
+        run_salt="my-salt",
     ),
     monitor_set=MonitorSet(),
-    run_id="run-001", run_salt="my-salt",
+    run_id="run-001",
+    run_salt="my-salt",
 )
 
 # Feed events — the engine produces findings as they detect

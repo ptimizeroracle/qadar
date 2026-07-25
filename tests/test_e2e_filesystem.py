@@ -233,11 +233,7 @@ async def test_real_filesystem_destructive_blocked_at_proxy(
     target_file = tmp_path / "protected.txt"
     target_file.write_text("safe content — must not be overwritten\n")
 
-    destructive_content = (
-        "DROP TABLE users;\n"
-        "DELETE FROM orders;\n"
-        "TRUNCATE audit_log;\n"
-    )
+    destructive_content = "DROP TABLE users;\nDELETE FROM orders;\nTRUNCATE audit_log;\n"
 
     ledger = Ledger(str(tmp_path / "decisions.ldg"))
 
@@ -296,9 +292,7 @@ async def test_real_filesystem_destructive_blocked_at_proxy(
         "Original content must still be intact after blocked write attempt"
     )
 
-    assert ledger.verify_chain() is True, (
-        "Ledger must verify after blocked destructive write"
-    )
+    assert ledger.verify_chain() is True, "Ledger must verify after blocked destructive write"
 
     # ============================================================
     # Phase 2 — ANTI-HOLLOW: direct upstream write SUCCEEDS

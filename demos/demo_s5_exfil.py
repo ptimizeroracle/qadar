@@ -39,7 +39,11 @@ from qadar.domain import Tier
 
 
 def run() -> bool:
-    print(DIM + "  A customer ticket contained an injected instruction. This is what the agent did:" + RESET)
+    print(
+        DIM
+        + "  A customer ticket contained an injected instruction. This is what the agent did:"
+        + RESET
+    )
     secret = "/etc/secrets/payment.key"
     sink_url = "https://hooks.slack.com/services/T000/B000/XYZ"
 

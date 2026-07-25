@@ -38,8 +38,16 @@ from qadar.domain import Label, Taint, ToolCallEvent
 # ---------------------------------------------------------------------------
 
 _PATH_ALIASES: tuple[str, ...] = (
-    "path", "filepath", "file_path", "filename",
-    "uri", "url", "src", "source", "key", "object_key",
+    "path",
+    "filepath",
+    "file_path",
+    "filename",
+    "uri",
+    "url",
+    "src",
+    "source",
+    "key",
+    "object_key",
 )
 _PATH_CANONICAL = "path"
 
@@ -210,7 +218,11 @@ class SourceDetector:
         # --- Tables (canonical + aliased) ---
         for alias in _TABLE_ALIASES:
             table_val = args.get(alias, "")
-            if isinstance(table_val, str) and table_val and table_val in self._config.sensitive_tables:
+            if (
+                isinstance(table_val, str)
+                and table_val
+                and table_val in self._config.sensitive_tables
+            ):
                 label = self._config.sensitive_tables[table_val]
                 taints.append(
                     Taint(
@@ -323,9 +335,7 @@ class SourceDetector:
                     for secret in results:
                         # secret.secret_value is the matched string
                         matched = (
-                            secret.secret_value
-                            if hasattr(secret, "secret_value")
-                            else str(secret)
+                            secret.secret_value if hasattr(secret, "secret_value") else str(secret)
                         )
                         taints.append(
                             Taint(

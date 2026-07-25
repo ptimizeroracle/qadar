@@ -19,11 +19,13 @@ def pytest_ignore_collect(collection_path: Path, config) -> bool | None:
     while preserving normal pytest behavior.
     Returns True to skip, None to let pytest decide normally.
     """
-    _REGOPOLICY_FILES = frozenset({
-        "test_differential.py",
-        "test_cli.py",
-        "test_init.py",
-    })
+    _REGOPOLICY_FILES = frozenset(
+        {
+            "test_differential.py",
+            "test_cli.py",
+            "test_init.py",
+        }
+    )
     if collection_path.name in _REGOPOLICY_FILES:
         policy_path = collection_path.parent.parent / "policies" / "default.rego"
         if not policy_path.exists():

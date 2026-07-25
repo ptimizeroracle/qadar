@@ -9,11 +9,20 @@ plugin needed) to keep the dependency footprint minimal.
 from __future__ import annotations
 
 import asyncio
+import os
+import stat
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from toolguard._decision import Decision, DecisionAction
 from toolguard._models import RiskClass
+from toolguard.cli_approval import (
+    ChannelDirInsecureError,
+    CliApproval,
+    _default_channel_dir,
+)
 from toolguard.normalize import NormalizedCall
 from toolguard.protocols import ApprovalBroker, ApprovalOutcome
 
@@ -333,3 +342,74 @@ def test_guard_with_cli_approval_deny_flows_through():
             assert "approval denied" in decision.reason.lower()
 
     asyncio.run(_run())
+
+
+# ===========================================================================
+# Control-channel directory hardening (Bandit B108 / forgeable-approval)
+# ===========================================================================
+#
+# The control-channel directory holds the ``<decision_id>.response`` files
+# that decide whether a REQUIRE_APPROVAL tool-call proceeds.  If another
+# local user can write there, they can drop a file containing "approve" and
+# forge a human approval — defeating the HITL gate entirely.  The old default
+# was a shared, world-writable ``/tmp/toolguard-approvals`` created with
+# ``mkdir(exist_ok=True)`` and no mode, so a pre-created directory was
+# accepted silently.  These tests are the regression gate for that.
+
+
+def test_channel_dir_created_owner_only():
+    """A freshly created channel directory is 0o700 — no group/other access."""
+    with tempfile.TemporaryDirectory() as parent:
+        chdir = Path(parent) / "channel"
+        CliApproval(channel_dir=str(chdir), timeout_s=1, poll_interval_s=0.05)
+
+        mode = chdir.stat().st_mode & 0o777
+        assert mode == 0o700, f"Channel dir must be 0o700, got {mode:o}"
+
+
+def test_preexisting_world_writable_dir_is_tightened_or_rejected():
+    """A pre-created group/world-accessible directory must not be used as-is.
+
+    We own it in this test, so the broker is allowed to tighten it in place;
+    what must never happen is silently proceeding while others can write.
+    """
+    with tempfile.TemporaryDirectory() as parent:
+        chdir = Path(parent) / "channel"
+        chdir.mkdir(mode=0o777)
+        os.chmod(chdir, 0o777)  # defeat umask
+
+        try:
+            CliApproval(channel_dir=str(chdir), timeout_s=1, poll_interval_s=0.05)
+        except ChannelDirInsecureError:
+            return  # rejecting outright is an acceptable fail-closed outcome
+
+        mode = chdir.stat().st_mode & 0o777
+        assert not mode & (stat.S_IRWXG | stat.S_IRWXO), (
+            f"Channel dir left accessible to other users (mode {mode:o}) — "
+            "approvals would be forgeable"
+        )
+
+
+def test_dir_owned_by_another_user_is_rejected(monkeypatch):
+    """A channel directory owned by a different uid is refused, not reused."""
+    with tempfile.TemporaryDirectory() as parent:
+        chdir = Path(parent) / "channel"
+        chdir.mkdir(mode=0o700)
+
+        real_uid = os.getuid()
+        monkeypatch.setattr(os, "getuid", lambda: real_uid + 1)
+
+        with pytest.raises(ChannelDirInsecureError):
+            CliApproval(channel_dir=str(chdir), timeout_s=1, poll_interval_s=0.05)
+
+
+def test_default_channel_dir_is_not_a_shared_path():
+    """The default path must not be the old shared, predictable /tmp dir."""
+    default = _default_channel_dir()
+    assert str(default) != "/tmp/toolguard-approvals", (
+        "Default channel dir reverted to the shared world-writable path"
+    )
+    # Either XDG_RUNTIME_DIR (already per-user) or a uid-scoped temp path.
+    assert str(os.getuid()) in default.name or "XDG_RUNTIME_DIR" in os.environ, (
+        f"Default channel dir {default} is not scoped to the current user"
+    )

@@ -54,6 +54,20 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev,mcp]"
+      # A real Rego engine is required: RegoPolicy(engine='auto') refuses to fall
+      # back to the zero-dep builtin parser silently (the builtin must be chosen
+      # explicitly), so tests/test_differential.py errors at collection without
+      # one. That refusal is correct fail-closed design — provision the engine
+      # rather than weaken it.
+      # Pinned to the version the policies are verified against locally. Must
+      # stay on 1.x: policies/*.rego use Rego v1 syntax (bare `if`), which OPA
+      # 0.x rejects unless every file adds `import rego.v1`.
+      - name: Install OPA (Rego engine)
+        run: |
+          curl -sSL -o /usr/local/bin/opa \
+            https://openpolicyagent.org/downloads/v1.18.2/opa_linux_amd64_static
+          chmod +x /usr/local/bin/opa
+          opa version
       # The native Rust kernel (qadar-core) MUST be built: tests/test_qadar_native_wiring.py
       # is a deliberate gate that FAILS when the module is absent — it proves the
       # Kani-proven lattice/sink kernel is load-bearing in the live Python path,
@@ -140,8 +154,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install cyclonedx-bom
-      - run: cyclonedx-py --format json -o sbom.json
+      - run: pip install -e ".[dev,mcp]" cyclonedx-bom
+      # cyclonedx-bom v4 replaced the flat `--format` flag with per-source
+      # subcommands (environment/requirements/poetry/...). `environment` is the
+      # right one here: it reports what is actually installed, not what a
+      # manifest claims.
+      - run: cyclonedx-py environment --output-format json --output-file sbom.json
       - uses: actions/upload-artifact@v4
         with:
           name: sbom

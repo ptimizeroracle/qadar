@@ -618,7 +618,6 @@ class TestDeclassPolicyFailClosed:
         """
         import subprocess as _sp
 
-
         policy = self._make_policy_with_fake_opa("/usr/bin/true")
 
         def _fake_run(*args, **kwargs):

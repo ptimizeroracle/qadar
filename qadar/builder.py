@@ -258,9 +258,9 @@ def _normalize_evidence(raw: dict[str, Any]) -> dict[str, Any]:
     normalized: dict[str, Any] = dict(raw)
 
     # Ensure provenance_path is a list (or empty list if missing/None)
-    if normalized.get("provenance_path") is None:
-        normalized["provenance_path"] = []
-    elif not isinstance(normalized.get("provenance_path"), list):
+    if normalized.get("provenance_path") is None or not isinstance(
+        normalized.get("provenance_path"), list
+    ):
         normalized["provenance_path"] = []
 
     return normalized

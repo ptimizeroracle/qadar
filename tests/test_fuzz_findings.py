@@ -26,6 +26,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from toolguard._decision import Decision, DecisionAction
+from toolguard._models import RiskClass
 
 # ────────────────────────────────────────────────────────────────────────────
 # Helpers
@@ -624,7 +625,3 @@ def test_anti_hollow_destructive_would_fail_with_blinded_classifier(tool_call):
         )
     finally:
         risk_mod.classify = original_classify
-
-
-# Helper to import RiskClass for the anti-hollow test
-from toolguard._models import RiskClass

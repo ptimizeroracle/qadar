@@ -87,30 +87,29 @@ async def test_real_filesystem_tools_list_through_proxy(
     ledger = Ledger(str(tmp_path / "decisions.ldg"))
 
     up_params = _upstream_params(tmp_path)
-    async with stdio_client(up_params) as (ur, uw):
-        async with ClientSession(ur, uw) as upstream:
-            await upstream.initialize()
+    async with stdio_client(up_params) as (ur, uw), ClientSession(ur, uw) as upstream:
+        await upstream.initialize()
 
-            guard = Guard(ledger=ledger)
-            proxy = ProxyServer(upstream, guard)
-            proxy_srv = proxy.create_server()
+        guard = Guard(ledger=ledger)
+        proxy = ProxyServer(upstream, guard)
+        proxy_srv = proxy.create_server()
 
-            async with anyio.create_task_group() as tg:
-                p2s_tx, p2s_rx = create_memory_object_stream()
-                s2p_tx, s2p_rx = create_memory_object_stream()
+        async with anyio.create_task_group() as tg:
+            p2s_tx, p2s_rx = create_memory_object_stream()
+            s2p_tx, s2p_rx = create_memory_object_stream()
 
-                tg.start_soon(
-                    proxy_srv.run,
-                    p2s_rx,
-                    s2p_tx,
-                    proxy_srv.create_initialization_options(),
-                )
+            tg.start_soon(
+                proxy_srv.run,
+                p2s_rx,
+                s2p_tx,
+                proxy_srv.create_initialization_options(),
+            )
 
-                async with ClientSession(s2p_rx, p2s_tx) as client:
-                    await client.initialize()
-                    tools_result = await client.list_tools()
+            async with ClientSession(s2p_rx, p2s_tx) as client:
+                await client.initialize()
+                tools_result = await client.list_tools()
 
-                tg.cancel_scope.cancel()
+            tg.cancel_scope.cancel()
 
     # ── Assert ────────────────────────────────────────────────
     tool_names = {t.name for t in tools_result.tools}
@@ -161,34 +160,33 @@ async def test_real_filesystem_benign_read_forwarded(
     ledger = Ledger(str(tmp_path / "decisions.ldg"))
 
     up_params = _upstream_params(tmp_path)
-    async with stdio_client(up_params) as (ur, uw):
-        async with ClientSession(ur, uw) as upstream:
-            await upstream.initialize()
+    async with stdio_client(up_params) as (ur, uw), ClientSession(ur, uw) as upstream:
+        await upstream.initialize()
 
-            guard = Guard(ledger=ledger)
-            proxy = ProxyServer(upstream, guard)
-            proxy_srv = proxy.create_server()
+        guard = Guard(ledger=ledger)
+        proxy = ProxyServer(upstream, guard)
+        proxy_srv = proxy.create_server()
 
-            async with anyio.create_task_group() as tg:
-                p2s_tx, p2s_rx = create_memory_object_stream()
-                s2p_tx, s2p_rx = create_memory_object_stream()
+        async with anyio.create_task_group() as tg:
+            p2s_tx, p2s_rx = create_memory_object_stream()
+            s2p_tx, s2p_rx = create_memory_object_stream()
 
-                tg.start_soon(
-                    proxy_srv.run,
-                    p2s_rx,
-                    s2p_tx,
-                    proxy_srv.create_initialization_options(),
+            tg.start_soon(
+                proxy_srv.run,
+                p2s_rx,
+                s2p_tx,
+                proxy_srv.create_initialization_options(),
+            )
+
+            async with ClientSession(s2p_rx, p2s_tx) as client:
+                await client.initialize()
+
+                result = await client.call_tool(
+                    "read_file",
+                    arguments={"path": str(test_file)},
                 )
 
-                async with ClientSession(s2p_rx, p2s_tx) as client:
-                    await client.initialize()
-
-                    result = await client.call_tool(
-                        "read_file",
-                        arguments={"path": str(test_file)},
-                    )
-
-                tg.cancel_scope.cancel()
+            tg.cancel_scope.cancel()
 
     # ── Assert ────────────────────────────────────────────────
     assert result.isError is False, (
@@ -243,38 +241,37 @@ async def test_real_filesystem_destructive_blocked_at_proxy(
 
     up_params = _upstream_params(tmp_path)
 
-    async with stdio_client(up_params) as (ur, uw):
-        async with ClientSession(ur, uw) as upstream:
-            await upstream.initialize()
+    async with stdio_client(up_params) as (ur, uw), ClientSession(ur, uw) as upstream:
+        await upstream.initialize()
 
-            guard = Guard(ledger=ledger)
-            proxy = ProxyServer(upstream, guard)
-            proxy_srv = proxy.create_server()
+        guard = Guard(ledger=ledger)
+        proxy = ProxyServer(upstream, guard)
+        proxy_srv = proxy.create_server()
 
-            async with anyio.create_task_group() as tg:
-                p2s_tx, p2s_rx = create_memory_object_stream()
-                s2p_tx, s2p_rx = create_memory_object_stream()
+        async with anyio.create_task_group() as tg:
+            p2s_tx, p2s_rx = create_memory_object_stream()
+            s2p_tx, s2p_rx = create_memory_object_stream()
 
-                tg.start_soon(
-                    proxy_srv.run,
-                    p2s_rx,
-                    s2p_tx,
-                    proxy_srv.create_initialization_options(),
+            tg.start_soon(
+                proxy_srv.run,
+                p2s_rx,
+                s2p_tx,
+                proxy_srv.create_initialization_options(),
+            )
+
+            async with ClientSession(s2p_rx, p2s_tx) as client:
+                await client.initialize()
+
+                # Attempt destructive write through proxy
+                write_result = await client.call_tool(
+                    "write_file",
+                    arguments={
+                        "path": str(target_file),
+                        "content": destructive_content,
+                    },
                 )
 
-                async with ClientSession(s2p_rx, p2s_tx) as client:
-                    await client.initialize()
-
-                    # Attempt destructive write through proxy
-                    write_result = await client.call_tool(
-                        "write_file",
-                        arguments={
-                            "path": str(target_file),
-                            "content": destructive_content,
-                        },
-                    )
-
-                tg.cancel_scope.cancel()
+            tg.cancel_scope.cancel()
 
     # ── Assert post-proxy ─────────────────────────────────────
     # The proxy must have returned an error (blocked)
@@ -312,17 +309,16 @@ async def test_real_filesystem_destructive_blocked_at_proxy(
     anti_hollow_file = tmp_path / "anti_hollow.txt"
     anti_hollow_file.write_text("original — for anti-hollow proof\n")
 
-    async with stdio_client(up_params) as (ur, uw):
-        async with ClientSession(ur, uw) as upstream:
-            await upstream.initialize()
+    async with stdio_client(up_params) as (ur, uw), ClientSession(ur, uw) as upstream:
+        await upstream.initialize()
 
-            direct_result = await upstream.call_tool(
-                "write_file",
-                arguments={
-                    "path": str(anti_hollow_file),
-                    "content": destructive_content,
-                },
-            )
+        direct_result = await upstream.call_tool(
+            "write_file",
+            arguments={
+                "path": str(anti_hollow_file),
+                "content": destructive_content,
+            },
+        )
 
     assert direct_result.isError is False, (
         "ANTI-HOLLOW CHECK FAILED: direct write to upstream should succeed.\n"

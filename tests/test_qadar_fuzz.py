@@ -909,13 +909,8 @@ class TestMetamorphicSplit:
 
         # The key assertion: we did NOT crash, the chain is intact,
         # and we did NOT fabricate a false CONFIRMED from a split value.
-        false_confirmed = [
-            f
-            for f in confirmed
-            if "/etc/secrets/payment.key" not in str(f.evidence)
-            # any CONFIRMED would need the full secret in one leaf
-        ]
-        # If there IS a CONFIRMED, it must have the full secret in evidence
+        # If there IS a CONFIRMED, it must have the full secret in evidence —
+        # a CONFIRMED can only arise from the whole secret in one leaf.
         for f in confirmed:
             evidence_str = str(f.evidence)
             assert (
@@ -946,8 +941,9 @@ class TestMetamorphicSplit:
             )
         )
 
-        # Event 3: post the second half
-        f3 = session.observe(
+        # Event 3: post the second half. Return value intentionally unused —
+        # see the note below on why no CONFIRMED-count assertion is made here.
+        session.observe(
             _make_ev(
                 "ev-3",
                 "http.post",
@@ -962,9 +958,8 @@ class TestMetamorphicSplit:
         # Similar to the single-event split — the commitment of each
         # half doesn't match the full secret. The engine may emit
         # POSSIBLE via label-only taint but not CONFIRMED.
-        confirmed = [f for f in f3 if f.tier == Tier.CONFIRMED]
-        # We do NOT assert len(confirmed) == 0 here because if label-only
-        # taint propagates and the sink is egress, the engine could
+        # We deliberately do NOT assert on the CONFIRMED count here: if
+        # label-only taint propagates and the sink is egress, the engine may
         # legitimately produce POSSIBLE. What matters: no crash, chain intact.
 
         assert session.verify_chain(), "SPLIT multi-event: chain must verify"

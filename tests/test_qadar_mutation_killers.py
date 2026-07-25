@@ -10,6 +10,7 @@ regression — the specific mutant(s) it kills.
 
 from __future__ import annotations
 
+import itertools
 from datetime import datetime, timezone
 
 from qadar.declass import DeclassPolicy
@@ -599,7 +600,7 @@ class TestCheckSink:
         # Verify deterministic ordering
         tiers = [f.tier for f in findings]
         # CONFIRMED (value=1) before POSSIBLE (value=2)
-        assert all(a.value <= b.value for a, b in zip(tiers, tiers[1:])), (
+        assert all(a.value <= b.value for a, b in itertools.pairwise(tiers)), (
             f"tiers not sorted: {tiers}"
         )
 
@@ -2562,7 +2563,7 @@ class TestBuilderSurvivors:
         from qadar.builder import FindingBuilder
 
         b = FindingBuilder(run_id="test-run")
-        f1 = b.build_possible("ev-a", "ev-b", {"taint_label": "CREDENTIAL"})
+        b.build_possible("ev-a", "ev-b", {"taint_label": "CREDENTIAL"})
         f2 = b.build_possible("ev-c", "ev-d", {"taint_label": "PII"})
         assert f2.finding_id == "test-run-0002"
 
@@ -3481,7 +3482,7 @@ class TestFinalMonitorSurvivors:
         assert len(action_witness) == 1
         w = action_witness[0]
         assert "reason" in w, f"'reason' key missing from witness dict. Keys: {list(w.keys())}"
-        assert "state-changing action after unrecovered failure" == w["reason"]
+        assert w["reason"] == "state-changing action after unrecovered failure"
 
     def test_c2_failure_latch_isolated_by_key(self):
         """C2 latch is per-key: failure on key A, action on key B is OK.

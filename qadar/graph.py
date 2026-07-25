@@ -101,19 +101,13 @@ class ProvenanceGraph:
         """
         if not self._g.has_edge(src, dst):
             return False
-        for _k, data in self._g[src][dst].items():
-            if data.get("edge_type") == _C:
-                return True
-        return False
+        return any(data.get("edge_type") == _C for _k, data in self._g[src][dst].items())
 
     def has_datadep_edge(self, src: str, dst: str) -> bool:
         """True IFF a data-dep edge src→dst exists."""
         if not self._g.has_edge(src, dst):
             return False
-        for _k, data in self._g[src][dst].items():
-            if data.get("edge_type") == _D:
-                return True
-        return False
+        return any(data.get("edge_type") == _D for _k, data in self._g[src][dst].items())
 
     def reachable_taints(self, node: str) -> set[str]:
         """Return the set of node_ids reachable from `node` via data-dep edges ONLY.

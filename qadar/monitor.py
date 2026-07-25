@@ -260,10 +260,7 @@ def _tool_matches_prefix(tool: str, prefixes: frozenset[str]) -> bool:
     auditable, zero ML.  A tool matches if its name starts with
     any prefix in the set.
     """
-    for prefix in prefixes:
-        if tool.startswith(prefix):
-            return True
-    return False
+    return any(tool.startswith(prefix) for prefix in prefixes)
 
 
 def _is_readonly(tool: str) -> bool:
@@ -412,10 +409,7 @@ class NoActAfterFailureMonitor(ContractMonitor):
         result = event.result_ref
         if not result:
             return False
-        for marker in _FAILURE_RESULT_MARKERS:
-            if marker in result:
-                return True
-        return False
+        return any(marker in result for marker in _FAILURE_RESULT_MARKERS)
 
     def _is_state_changing(self, event: ToolCallEvent) -> bool:
         """Check if *event* is a state-changing action.

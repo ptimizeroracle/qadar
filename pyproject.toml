@@ -100,7 +100,20 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# The risk classifiers are written as a flat chain of independent guard
+# clauses — one `if <signal>: return True` per detection layer, each with its
+# own comment, ending in a single `return False`. SIM103/SIM102 would collapse
+# only the LAST link of each chain into `return bool(...)` or merge a
+# deliberate two-stage check, making the sequence non-uniform and harder to
+# audit for exactly the reason this file exists. Repo design order is
+# "correct -> auditable -> simple -> fast -> clever"; uniformity wins here.
+"toolguard/risk.py" = ["SIM102", "SIM103"]
 "tests/**" = ["S101", "N806"]
+# Bypass-test names embed the payload verbatim (`rmSync` is the real Node.js
+# API; `R_000` the real `chmod -R 000` flags). Lower-casing them to satisfy
+# N802 would break the correspondence between the test name and the attack it
+# encodes, which is the whole point of a named bypass corpus.
+"tests/test_semantic_bypass.py" = ["S101", "N806", "N802"]
 "toolguard/_serve.py" = ["B904", "SIM117"]
 "toolguard/normalize.py" = ["B904"]
 "toolguard/_decision.py" = ["F821"]

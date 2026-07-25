@@ -14,6 +14,7 @@ import pytest
 
 from toolguard._decision import Decision, DecisionAction
 from toolguard._models import RiskClass
+from toolguard.ledger import Ledger
 from toolguard.normalize import NormalizedCall
 from toolguard.protocols import (
     ApprovalBroker,
@@ -558,12 +559,6 @@ def test_public_api_exports_new_types():
     assert toolguard.BuiltinPolicy is not None
     assert toolguard.AutoDeny is not None
 
-
-# ---------------------------------------------------------------------------
-# Local helper — avoid tripping our own import checks
-# ---------------------------------------------------------------------------
-
-from toolguard.ledger import Ledger
 
 # ===========================================================================
 # Tests for internal helper functions (coverage of _guard.py internals)

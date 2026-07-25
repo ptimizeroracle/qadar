@@ -143,7 +143,7 @@ def _resolve_engine(
     # Check availability
     opa_available = shutil.which("opa") is not None
     regorus_available = _regorus_is_available()
-    builtin_available = True  # always available
+    # The builtin parser needs no availability check — it is always present.
 
     if requested == "opa":
         if not opa_available:
@@ -578,10 +578,10 @@ def _check_protocol() -> None:
         try:
             if not isinstance(RegoPolicy(default_path, engine="builtin"), PolicyEngine):
                 raise TypeError("RegoPolicy does not satisfy PolicyEngine protocol")
-        except RuntimeError:
+        except RuntimeError as exc:
             # No real Rego engine — that's ok for builtin mode
             if not isinstance(RegoPolicy(default_path, engine="builtin"), PolicyEngine):
-                raise TypeError("RegoPolicy does not satisfy PolicyEngine protocol")
+                raise TypeError("RegoPolicy does not satisfy PolicyEngine protocol") from exc
 
 
 _check_protocol()

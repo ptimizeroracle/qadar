@@ -15,6 +15,9 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import stat
+import tempfile
 from pathlib import Path
 
 from toolguard._decision import Decision
@@ -23,8 +26,33 @@ from toolguard.protocols import ApprovalOutcome
 
 logger = logging.getLogger(__name__)
 
-# Default control channel directory.
-_DEFAULT_CHANNEL_DIR = "/tmp/toolguard-approvals"
+# Owner-only permissions for the control channel (rwx------).
+_CHANNEL_DIR_MODE = 0o700
+
+
+class ChannelDirInsecureError(RuntimeError):
+    """The approval control-channel directory is not safe to use.
+
+    Raised instead of silently continuing: this directory carries the
+    ``.response`` files that decide whether a REQUIRE_APPROVAL tool-call
+    proceeds.  A directory another local user can write to is a forgeable
+    approval channel — refusing to start is the fail-closed behaviour.
+    """
+
+
+def _default_channel_dir() -> Path:
+    """Per-user control-channel path.
+
+    Prefers ``$XDG_RUNTIME_DIR`` (already owner-only on systemd hosts) and
+    falls back to a uid-scoped directory under the system temp dir.  The uid
+    suffix keeps two users on the same host from colliding on one path, which
+    the old shared ``/tmp/toolguard-approvals`` default did not.
+    """
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime_dir:
+        return Path(runtime_dir) / "toolguard-approvals"
+    uid = getattr(os, "getuid", lambda: "nouid")()
+    return Path(tempfile.gettempdir()) / f"toolguard-approvals-{uid}"
 
 
 class CliApproval:
@@ -50,8 +78,12 @@ class CliApproval:
     Parameters
     ----------
     channel_dir:
-        Directory for request/response files.  Created if it doesn't exist.
-        Defaults to ``/tmp/toolguard-approvals``.
+        Directory for request/response files.  Created 0o700 if it doesn't
+        exist.  Defaults to a per-user path (``$XDG_RUNTIME_DIR`` when set,
+        otherwise a uid-scoped directory in the system temp dir).  Raises
+        :class:`ChannelDirInsecureError` if the directory is owned by another
+        user or is readable/writable by group or other — such a channel would
+        let a local attacker forge approvals.
     timeout_s:
         Maximum time in seconds to wait for a response file.  Default 30s.
     poll_interval_s:
@@ -64,15 +96,46 @@ class CliApproval:
         timeout_s: float = 30.0,
         poll_interval_s: float = 1.0,
     ) -> None:
-        self._channel_dir: Path = Path(
-            channel_dir if channel_dir is not None else _DEFAULT_CHANNEL_DIR
+        self._channel_dir: Path = (
+            Path(channel_dir) if channel_dir is not None else _default_channel_dir()
         )
         self._timeout_s: float = timeout_s
         self._poll_interval_s: float = poll_interval_s
 
         # Create the channel directory eagerly so the first request()
         # call doesn't fail on a missing directory.
-        self._channel_dir.mkdir(parents=True, exist_ok=True)
+        self._channel_dir.mkdir(parents=True, exist_ok=True, mode=_CHANNEL_DIR_MODE)
+        self._assert_channel_dir_secure()
+
+    def _assert_channel_dir_secure(self) -> None:
+        """Refuse a control-channel directory another local user can write to.
+
+        ``mkdir(exist_ok=True)`` silently accepts a pre-existing directory, and
+        ``mode`` is ignored when the directory already exists.  Since an
+        attacker who controls this directory can drop a ``<decision_id>.response``
+        file containing ``approve`` and forge a human approval, a pre-created
+        or group/world-writable directory must be rejected rather than used.
+        """
+        info = self._channel_dir.stat()
+
+        current_uid = getattr(os, "getuid", lambda: None)()
+        if current_uid is not None and info.st_uid != current_uid:
+            raise ChannelDirInsecureError(
+                f"Approval channel {self._channel_dir} is owned by uid "
+                f"{info.st_uid}, not {current_uid}. Refusing to use a control "
+                "channel owned by another user — approvals would be forgeable."
+            )
+
+        if info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            # Tighten in place when we own it; only give up if that fails.
+            try:
+                self._channel_dir.chmod(_CHANNEL_DIR_MODE)
+            except OSError as exc:
+                raise ChannelDirInsecureError(
+                    f"Approval channel {self._channel_dir} is accessible to other "
+                    f"users (mode {info.st_mode & 0o777:o}) and could not be "
+                    f"restricted: {exc}"
+                ) from exc
 
     async def request(
         self,

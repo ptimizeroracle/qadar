@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, ClassVar
 
 # ---------------------------------------------------------------------------
 # Native qadar_core probe (Rust + PyO3). When present, the lattice algebra
@@ -86,6 +86,17 @@ class Label:
     confidentiality: int
     integrity: int
     compartments: frozenset[str]
+
+    # Named lattice points, bound below the class body (a Label cannot be
+    # constructed until the class exists). Declared ClassVar so they are not
+    # dataclass fields and so the assignments below type-check — the previous
+    # `setattr(Label, "PUBLIC", ...)` form existed only to hide those
+    # assignments from mypy, which is a workaround, not a declaration.
+    PUBLIC: ClassVar[Label]
+    INTERNAL: ClassVar[Label]
+    CREDENTIAL: ClassVar[Label]
+    PAYMENT_KEY: ClassVar[Label]
+    PII: ClassVar[Label]
 
     # --- lattice operations ---
 
@@ -168,19 +179,11 @@ class Label:
 # Named Label constants — the common data classes
 # ---------------------------------------------------------------------------
 
-setattr(Label, "PUBLIC", Label(confidentiality=0, integrity=0, compartments=frozenset()))
-setattr(Label, "INTERNAL", Label(confidentiality=1, integrity=0, compartments=frozenset()))
-setattr(
-    Label,
-    "CREDENTIAL",
-    Label(confidentiality=2, integrity=0, compartments=frozenset({"credential"})),
-)
-setattr(
-    Label,
-    "PAYMENT_KEY",
-    Label(confidentiality=3, integrity=0, compartments=frozenset({"payment_key"})),
-)
-setattr(Label, "PII", Label(confidentiality=2, integrity=0, compartments=frozenset({"pii"})))
+Label.PUBLIC = Label(confidentiality=0, integrity=0, compartments=frozenset())
+Label.INTERNAL = Label(confidentiality=1, integrity=0, compartments=frozenset())
+Label.CREDENTIAL = Label(confidentiality=2, integrity=0, compartments=frozenset({"credential"}))
+Label.PAYMENT_KEY = Label(confidentiality=3, integrity=0, compartments=frozenset({"payment_key"}))
+Label.PII = Label(confidentiality=2, integrity=0, compartments=frozenset({"pii"}))
 
 
 # ---------------------------------------------------------------------------

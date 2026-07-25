@@ -206,8 +206,10 @@ class SinkClassifier:
         path, bucket) and returns the first non-empty string value.
         Returns empty string if no destination field is found.
         """
-        for field in _DESTINATION_FIELDS:
-            val = args.get(field, "")
+        # `field_name`, not `field`: the module imports dataclasses.field at
+        # the top, and a loop variable named `field` shadows it (F402).
+        for field_name in _DESTINATION_FIELDS:
+            val = args.get(field_name, "")
             if isinstance(val, str) and val:
                 return val
         return ""
@@ -255,7 +257,4 @@ class SinkClassifier:
 
     def _is_external_path(self, path: str) -> bool:
         """Check if a filesystem path starts with any external prefix."""
-        for prefix in self._config.external_path_prefixes:
-            if path.startswith(prefix):
-                return True
-        return False
+        return any(path.startswith(prefix) for prefix in self._config.external_path_prefixes)

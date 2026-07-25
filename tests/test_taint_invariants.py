@@ -241,7 +241,7 @@ def test_inv2_value_in_args_but_not_committed_no_propagation():
     or partial hash collision), it creates false data-dep edges.
     """
     source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
-    engine = _engine(source=source)
+    _engine(source=source)
 
     # Birth via tool-class (commitment=None — label-only taint)
     source2 = _source_detector(sensitive_tool_classes={"vault.get": Label.CREDENTIAL})
@@ -408,7 +408,7 @@ def test_inv4_identical_runs_produce_identical_findings():
 
     Same findings, same finding_ids, same evidence, same order.
     """
-    source = _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
+    _source_detector(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
 
     def run():
         engine = _engine(
@@ -434,7 +434,7 @@ def test_inv4_identical_runs_produce_identical_findings():
     run2 = run()
 
     assert len(run1) == len(run2), "finding count must be identical"
-    for f1, f2 in zip(run1, run2):
+    for f1, f2 in zip(run1, run2, strict=True):
         assert f1.finding_id == f2.finding_id, (
             f"finding_id differs: {f1.finding_id} vs {f2.finding_id}"
         )
@@ -735,7 +735,7 @@ def test_property_inv4_deterministic_replay():
     r2 = run()
 
     assert len(r1) == len(r2), f"finding count differs: {len(r1)} vs {len(r2)}"
-    for f1, f2 in zip(r1, r2):
+    for f1, f2 in zip(r1, r2, strict=True):
         assert f1.finding_id == f2.finding_id
         assert f1.tier == f2.tier
         assert f1.evidence == f2.evidence

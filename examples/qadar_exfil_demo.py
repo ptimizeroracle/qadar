@@ -409,12 +409,12 @@ def run_determinism_check() -> None:
 
     # Compare step-by-step
     all_match = True
-    for i, (ra, rb) in enumerate(zip(results_a, results_b)):
+    for i, (ra, rb) in enumerate(zip(results_a, results_b, strict=True)):
         if len(ra) != len(rb):
             all_match = False
             print(f"  \u2717 Step {i}: count mismatch ({len(ra)} vs {len(rb)})")
             continue
-        for fa, fb in zip(ra, rb):
+        for fa, fb in zip(ra, rb, strict=True):
             if fa.finding_id != fb.finding_id:
                 all_match = False
                 print(

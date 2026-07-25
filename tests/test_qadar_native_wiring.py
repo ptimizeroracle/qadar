@@ -286,8 +286,11 @@ def test_sink_decision_calls_rust_kernel():
 
 
 def _run_exfil_scenario(engine: TaintEngine) -> list[Finding]:
-    """Run a multi-finding exfil scenario and return the findings."""
-    source = _source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
+    """Run a multi-finding exfil scenario and return the findings.
+
+    The caller owns source configuration (it passes a fully-built ``engine``);
+    this helper only drives events through it.
+    """
     # Birth the taint.
     engine.observe(_make_ev("ev-a", "read_secret", {"path": "/etc/secrets/payment.key"}))
     # Egress the secret + a label-only tool-class taint at the same sink.
@@ -312,7 +315,7 @@ def test_sink_rust_and_python_fallback_produce_identical_findings():
     This is the behavior-identity gate: toggling the probe must not change any
     observable output (INV4)."""
     # --- Native path (probe live) ---
-    source = _source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
+    _source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     engine_native = _engine(
         source=_source(sensitive_paths={"/etc/secrets/payment.key": Label.PAYMENT_KEY})
     )
@@ -332,7 +335,7 @@ def test_sink_rust_and_python_fallback_produce_identical_findings():
     assert len(native_findings) == len(py_findings), (
         f"finding count mismatch: native={len(native_findings)} py={len(py_findings)}"
     )
-    for nf, pf in zip(native_findings, py_findings):
+    for nf, pf in zip(native_findings, py_findings, strict=True):
         assert nf.finding_id == pf.finding_id, (
             f"finding_id mismatch: native={nf.finding_id} py={pf.finding_id}"
         )
@@ -367,7 +370,7 @@ def test_wired_path_is_deterministic_across_replays():
 
     first, second = results
     assert len(first) == len(second)
-    for f1, f2 in zip(first, second):
+    for f1, f2 in zip(first, second, strict=True):
         assert f1.finding_id == f2.finding_id
         assert f1.tier == f2.tier
         assert f1.evidence == f2.evidence
@@ -397,11 +400,6 @@ def test_wired_inv1_authorized_first_does_not_silence_later():
     # sink where ONE of them is declassified.
     # Simpler direct approach: use the engine with a declass policy that
     # authorizes one label but not the other.
-    source = _source(
-        sensitive_paths={
-            "/etc/secrets/payment.key": Label.PAYMENT_KEY,  # secret, comp=payment_key
-        }
-    )
     # Authorized destination set is empty => nothing is pre-authorized by the
     # sink classifier; declassification is via OPA. To get one-authorized +
     # one-unauthorized we rely on the OPA declass policy: PAYMENT_KEY to an

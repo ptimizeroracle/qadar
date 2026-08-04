@@ -29,6 +29,26 @@ and makes a deterministic policy decision **before the tool server ever receives
 the call**. Enforcement is out-of-process, **fail-closed by default**, and every
 decision is written to a hash-chained, tamper-evident append-only ledger.
 
+## Agent calls in motion
+
+![Agent requests allowed, blocked by ToolGuard, and correlated by Qadar](docs/assets/toolguard-qadar-live-catch.gif)
+
+This 12-second replay was rendered from engine-produced outcomes and mirrors
+the executable [Guard integration scenarios](tests/test_guard.py) and Qadar's
+[five-hop BDD scenario](tests/test_qadar_bdd.py):
+
+- a read-only inspection is **allowed** and reaches the tool;
+- a destructive shell call is **denied before MCP** by the default fail-closed
+  approval path;
+- Qadar correlates a recorded five-event session and emits a
+  **CONFIRMED, severity-8 finding** with the complete provenance path.
+
+The distinction matters: ToolGuard is the inline prevention boundary. Qadar is
+the evidence and correlation layer; the third lane is deliberately shown as a
+session replay, not as a second inline blocker. A compact
+[MP4 version](docs/assets/toolguard-qadar-live-catch.mp4) is available for
+presentations.
+
 ## System overview
 
 ![ToolGuard execution-governance path and Qadar evidence path](docs/assets/toolguard-qadar-overview.png)

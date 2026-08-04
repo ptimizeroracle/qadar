@@ -1,11 +1,15 @@
+<p align="center">
+  <img src="docs/assets/toolguard-logo.png" alt="ToolGuard shield and execution-gate logo" width="190">
+</p>
+
 # ToolGuard
 
 > **"Text guardrails didn't fail — execution governance was missing."**
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-465%20passed-brightgreen)](https://github.com/ptimizeroracle/toolguard/actions)
-[![Status](https://img.shields.io/badge/status-security%20preview-orange)](https://github.com/ptimizeroracle/toolguard/blob/main/CHANGELOG.md)
+[![CI](https://github.com/ptimizeroracle/toolguard/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/ptimizeroracle/toolguard/actions/workflows/ci.yml)
+[![Status](https://img.shields.io/badge/status-security%20preview-orange)](CHANGELOG.md)
 
 **ToolGuard is a deterministic, out-of-process governance sidecar for AI agent tool-calls.**
 It sits between any agent runtime and its tool/MCP servers, intercepts each
@@ -24,6 +28,18 @@ tool will actually *do*. It normalizes arguments, strips obfuscation attempts,
 and makes a deterministic policy decision **before the tool server ever receives
 the call**. Enforcement is out-of-process, **fail-closed by default**, and every
 decision is written to a hash-chained, tamper-evident append-only ledger.
+
+## System overview
+
+![ToolGuard execution-governance path and Qadar evidence path](docs/assets/toolguard-qadar-overview.png)
+
+The solid path is the execution boundary: ToolGuard normalizes and classifies a
+structured tool call, evaluates policy, obtains approval where required, and
+records the decision before an allowed call can reach the tool server. The
+dotted path is evidence, not execution: Qadar consumes observable session events
+to reconstruct data-flow and ordering violations. Qadar remains a
+**security-preview** component and does not observe private model reasoning or
+memory-only transformations.
 
 ---
 
@@ -138,35 +154,9 @@ print(rp.backend)  # "opa" | "regorus" | "builtin"
 
 ## How It Works
 
-```
-tool_call (dict)
-     │
-     ▼
-┌──────────────┐
-│  normalize   │  Canonicalize arguments — strip SQL/shell comments,
-└──────┬───────┘  collapse whitespace, lowercase.  Supports MCP,
-       │          OpenAI, and Anthropic schemas.
-       ▼
-┌──────────────┐
-│    risk      │  Deterministic classification into exactly one of
-└──────┬───────┘  five risk classes.  No ML, no drift, no network calls.
-       │
-       ▼
-┌──────────────┐
-│   policy     │  Pluggable engine — Builtin (zero-dependency) or
-└──────┬───────┘  Rego (OPA).  Returns ALLOW / REQUIRE_APPROVAL / DENY.
-       │
-       ▼
-┌──────────────┐
-│  approval    │  Human-in-the-loop broker (only invoked for
-└──────┬───────┘  REQUIRE_APPROVAL decisions).  AutoDeny by default.
-       │
-       ▼
-┌──────────────┐
-│   ledger     │  Append-only JSONL with SHA-256 Merkle-Damgård
-└──────────────┘  hash chain.  Tamper-evident — mutating any record
-                  invalidates every subsequent hash.
-```
+The pipeline is deliberately deterministic: canonicalize the arguments,
+classify the highest applicable risk, evaluate a policy, resolve approval, and
+append the decision to the ledger. No LLM participates in this decision path.
 
 **Deep module design:** the caller sees one async method (`guard.evaluate()`).
 Five internal modules, a pluggable policy engine, three approval brokers, a
@@ -348,14 +338,7 @@ to the model as a tool-call error — the dangerous action never executes.
 ToolGuard acts as a transparent MCP proxy — your agent runtime connects to
 ToolGuard, and ToolGuard connects to the real MCP server:
 
-```
-Agent Runtime  ──►  ToolGuard (MCP proxy)  ──►  Real MCP Server
-                       │
-                       ├── normalize → classify → policy → ledger
-                       │
-                       ▼
-                   ALLOW / DENY
-```
+![Agent runtime routed through the ToolGuard MCP proxy](docs/assets/toolguard-mcp-proxy.png)
 
 ```bash
 toolguard serve --upstream 'python3 my_mcp_server.py'
@@ -673,30 +656,7 @@ print(f"Ledger intact: {session.verify_chain()}")
 
 ### Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│  QadarSession.observe(event)  —  THE single public surface          │
-│                                                                     │
-│  ┌─────────────────┐    ┌──────────────────┐                        │
-│  │  TaintEngine    │    │  MonitorSet      │                        │
-│  │  (Pillar 1)     │    │  (Pillar 2)      │                        │
-│  │                 │    │                  │                        │
-│  │  SourceDetector │    │  C1: auth-before │                        │
-│  │  ↓ birth        │    │  C2: no-act-     │                        │
-│  │  ProvenanceGraph│    │       after-fail │                        │
-│  │  ↓ data-dep     │    │  C3: log-before- │                        │
-│  │  SinkClassifier │    │       destructive│                        │
-│  │  ↓ egress check │    │                  │                        │
-│  │  DeclassPolicy  │    │  ptLTL monitors  │                        │
-│  └────────┬────────┘    └────────┬─────────┘                        │
-│           │                      │                                  │
-│           ▼                      ▼                                  │
-│  ┌─────────────────────────────────────────┐                        │
-│  │  FindingLedger (hash-chained, append-only)                       │
-│  │  ProofEmitter  (value-free boundary crossing)                    │
-│  └─────────────────────────────────────────┘                        │
-└─────────────────────────────────────────────────────────────────────┘
-```
+![Qadar deterministic data-flow and temporal-analysis architecture](docs/assets/qadar-forensic-engine.png)
 
 ### What Qadar Catches
 

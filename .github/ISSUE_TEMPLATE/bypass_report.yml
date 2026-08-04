@@ -8,7 +8,7 @@ body:
       value: |
         ## ToolGuard Bypass Bounty
 
-        Thank you for reporting a bypass!  See [BOUNTY.md](https://github.com/ptimizeroracle/toolguard/blob/main/BOUNTY.md) for the full rules.
+        Thank you for reporting a bypass!  See [BOUNTY.md](https://github.com/ptimizeroracle/toolguard/blob/master/BOUNTY.md) for the full rules.
 
         **ToolGuard NEVER executes the tool-call you submit.**  It only evaluates the structured
         arguments to classify the action — no real systems are touched.  Submitting is safe

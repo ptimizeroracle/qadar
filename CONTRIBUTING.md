@@ -63,31 +63,16 @@ python3 -m pytest -v --tb=short
 
 ### Test Organization
 
-```
-tests/
-├── test_normalize.py       # Multi-schema parsing and argument normalization
-├── test_risk.py            # Risk classification (all five classes)
-├── test_policy.py          # Policy rule evaluation (built-in)
-├── test_ledger.py          # Hash-chained ledger (append, verify, tamper)
-├── test_gateway.py         # evaluate() entry point
-├── test_guard.py           # Guard class (plugins, approval path)
-├── test_failclosed.py      # Fail-closed guarantee (edge cases)
-├── test_adversarial.py     # Adversarial normalization inputs
-├── test_schema_variants.py # Multi-schema recognition
-├── test_redteam.py         # Red-team corpus (DROP, rm -rf, etc.)
-├── test_property.py        # Property-based tests (Hypothesis)
-├── test_differential.py    # Builtin vs Rego equivalence
-├── test_cli.py             # CLI (check, serve, verify-ledger)
-├── test_cli_approval.py    # CLI approval broker
-├── test_webhook.py         # Webhook approval broker
-├── test_openai_agents.py   # OpenAI Agents SDK integration
-├── test_init.py            # Package exports
-├── mcp/
-│   ├── _fake_upstream.py   # Fake upstream MCP server for tests
-│   └── test_proxy.py       # MCP proxy tests
-└── data/
-    └── redteam_corpus.py   # Red-team test corpus
-```
+| Area | Test modules |
+|---|---|
+| Normalization and schemas | `test_normalize.py`, `test_schema_variants.py`, `test_adversarial.py` |
+| Risk and policy | `test_risk.py`, `test_policy.py`, `test_differential.py` |
+| Guard and fail-closed behavior | `test_gateway.py`, `test_guard.py`, `test_failclosed.py` |
+| Evidence integrity | `test_ledger.py` |
+| Security regression | `test_redteam.py`, `test_property.py`, `data/redteam_corpus.py` |
+| CLI and approvals | `test_cli.py`, `test_cli_approval.py`, `test_webhook.py` |
+| Integrations | `test_openai_agents.py`, `mcp/test_proxy.py`, `mcp/_fake_upstream.py` |
+| Package surface | `test_init.py` |
 
 ## Pull Request Process
 

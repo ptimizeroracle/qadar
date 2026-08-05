@@ -78,24 +78,11 @@ This is the information-hiding boundary: the volatile decisions (which
 policy rules, which approval mechanism) live behind stable interfaces.
 Swapping policy engines or approval backends requires zero changes to Guard.
 
-```
-┌──────────────────────────────────────────────────────────┐
-│                        Guard                              │
-│  ┌──────────────┐    ┌──────────────┐    ┌────────────┐ │
-│  │ PolicyEngine │    │ApprovalBroker│    │   Ledger   │ │
-│  │  (protocol)  │    │  (protocol)  │    │ (concrete) │ │
-│  └──────┬───────┘    └──────┬───────┘    └────────────┘ │
-│         │                   │                             │
-└─────────┼───────────────────┼─────────────────────────────┘
-          │                   │
-    ┌─────▼─────┐      ┌──────▼──────┐
-    │BuiltinPolicy│     │  AutoDeny   │
-    │ (default)  │     │  (default)  │
-    └────────────┘     └─────────────┘
-    │ RegoPolicy │     │ WebhookAppr │
-    │  (future)  │     │  (future)   │
-    └────────────┘     └─────────────┘
-```
+| Guard dependency | Stable boundary | Default implementation | Alternative |
+|---|---|---|---|
+| Policy decision | `PolicyEngine` protocol | `BuiltinPolicy` | `RegoPolicy` |
+| Approval resolution | `ApprovalBroker` protocol | `AutoDeny` | `WebhookApproval` |
+| Decision evidence | Concrete ledger interface | Hash-chained JSONL | Durable adapter planned |
 
 ### Plugin Protocols
 
@@ -122,46 +109,11 @@ entirely, keeping the fast path short (Ousterhout: "common case minimal").
 
 ## Six Modules + Two Plugins
 
-```
-tool_call (any)
-     │
-     ▼
-┌─────────────┐
-│  normalize  │   Canonicalize argument shapes.  Handles tool-specific
-└──────┬──────┘   quirks so downstream modules see a uniform schema.
-       │          Returns a NormalizedCall (or fail-closed flag).
-       ▼
-┌─────────────┐
-│    risk     │   Classify the action into exactly one RiskClass.
-└──────┬──────┘   Pure function: NormalizedCall → RiskClass.
-       │
-       ▼
-┌─────────────┐
-│  ┌───────┐  │
-│  │Policy  │  │   Plugin (PolicyEngine protocol).  BuiltinPolicy is
-│  │Engine  │  │   the default.  Swappable for RegoPolicy, Cedar, etc.
-│  └───┬───┘  │   Returns a Decision.  Pure, no I/O.
-└──────┼──────┘
-       │
-       ▼  (if REQUIRE_APPROVAL)
-┌─────────────┐
-│  ┌───────┐  │
-│  │Approval│  │   Plugin (ApprovalBroker protocol).  AutoDeny is the
-│  │Broker  │  │   default — fails closed.  Human-in-the-loop path.
-│  └───┬───┘  │   OFF the common case: ALLOW / DENY skip this entirely.
-└──────┼──────┘
-       │
-       ▼
-┌─────────────┐
-│   ledger    │   Append-only, tamper-evident decision log.
-└──────┬──────┘   Hash-chained JSON lines.  Write-only; never truncates.
-       │
-       ▼
-┌─────────────┐
-│  gateway    │   (v2) MCP proxy.  Sits in front of tool servers,
-└─────────────┘   intercepts streams, and calls Guard.evaluate()
-                  before forwarding.
-```
+![ToolGuard governance pipeline and Qadar evidence path](assets/toolguard-governance-pipeline.png)
+
+The solid paths above are execution decisions; the dashed paths are telemetry
+and evidence. `ALLOW` and `DENY` bypass the approval broker. Only
+`REQUIRE_APPROVAL` enters that plugin boundary.
 
 1. **normalize** — absorbs tool-specific argument schemas.  The upstream
    risk/policy modules work on canonical NormalizedCall objects.

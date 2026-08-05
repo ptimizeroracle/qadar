@@ -401,31 +401,23 @@ the agent says; ToolGuard filters what the agent **does**.
 
 ## Architecture
 
-```
-  ┌──────────────────────────────────────────────────────────┐
-  │  Guard.evaluate(tool_call)                                │
-  │                                                           │
-  │  ┌─────────┐  ┌──────┐  ┌────────┐  ┌──────────┐  ┌────┐ │
-  │  │normalize│─►│ risk │─►│ policy │─►│ approval │─►│ldgr│ │
-  │  └─────────┘  └──────┘  └────────┘  └──────────┘  └────┘ │
-  │       │           │          │             │          │   │
-  │   canonical    exactly    ALLOW /        broker     hash- │
-  │   form of       one of   REQUIRE_APPROVAL invoked  chain │
-  │   arguments   5 classes  / DENY       only for    append │
-  │                          (plugin)     APPROVAL           │
-  └──────────────────────────────────────────────────────────┘
-```
+![ToolGuard governance pipeline and Qadar evidence path](docs/assets/toolguard-governance-pipeline.png)
+
+Every request is normalized before deterministic risk classification. Policy
+then returns `ALLOW`, `REQUIRE_APPROVAL`, or `DENY`; only
+`REQUIRE_APPROVAL` invokes an approval broker. Every terminal decision is
+appended to the ledger, while Qadar correlates the surrounding session as a
+separate evidence path.
 
 ### Plugin Architecture
 
 The Guard depends only on two protocols — `PolicyEngine` and `ApprovalBroker` —
 never on concrete implementations:
 
-```
-toolguard.protocols
-    ├── PolicyEngine        ← BuiltinPolicy, RegoPolicy
-    └── ApprovalBroker      ← AutoDeny, WebhookApproval, CliApproval
-```
+| Stable protocol | Included implementations |
+|---|---|
+| `PolicyEngine` | `BuiltinPolicy`, `RegoPolicy` |
+| `ApprovalBroker` | `AutoDeny`, `WebhookApproval`, `CliApproval` |
 
 Add a new policy engine or approval channel by implementing the protocol and
 passing it to `Guard()`.

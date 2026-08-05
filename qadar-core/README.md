@@ -20,20 +20,20 @@ property level.
 
 ## Architecture (hexagonal — Rust is a swappable core adapter)
 
-```
-  Python (unchanged orchestration / policy / adapters / API)
-        │  PyO3 binding
-        ▼
-  qadar_core (cdylib → `import qadar_core`)
-        ├── lattice.rs   Label + join + dominates          [Kani-proven algebra]
-        ├── graph.rs     provenance DAG, data-dep-only reachability
-        ├── taint.rs     propagation + live-taint set (bounded)
-        ├── sink.rs      two-tier finding decision (CONFIRMED / POSSIBLE)
-        ├── commit.rs    canonical_str + HMAC-SHA256 commitments
-        ├── types.rs     FFI-safe domain structs
-        ├── lib.rs       #[pymodule] PyO3 surface (thin; no logic)
-        └── proofs/      Kani harnesses (cargo kani)
-```
+Python retains orchestration, policy, adapters, and the public API. A thin PyO3
+binding delegates pure operations to the `qadar_core` `cdylib`, importable as
+`qadar_core`.
+
+| Rust module | Responsibility |
+|---|---|
+| `lattice.rs` | Label, join, and dominance algebra verified with Kani |
+| `graph.rs` | Provenance DAG and data-dependency reachability |
+| `taint.rs` | Propagation and the bounded live-taint set |
+| `sink.rs` | Two-tier `CONFIRMED` / `POSSIBLE` finding decision |
+| `commit.rs` | Canonical serialization and HMAC-SHA256 commitments |
+| `types.rs` | FFI-safe domain structures |
+| `lib.rs` | Thin `#[pymodule]` PyO3 surface with no domain logic |
+| `proofs/` | Kani verification harnesses |
 
 `lib.rs` is a **thin** dict/list ↔ struct translation layer. ALL logic lives in
 the pure modules, which take/return plain Rust types and have ZERO PyO3

@@ -27,7 +27,8 @@ NeMo Guardrails and Llama Guard look at *text*. ToolGuard looks at what the
 tool will actually *do*. It normalizes arguments, strips obfuscation attempts,
 and makes a deterministic policy decision **before the tool server ever receives
 the call**. Enforcement is out-of-process, **fail-closed by default**, and every
-decision is written to a hash-chained, tamper-evident append-only ledger.
+decision is written to a hash-chained append-only ledger that detects partial
+edits ([integrity boundary](#ledger-integrity-what-the-chain-does-and-does-not-prove)).
 
 ## Agent calls in motion
 
@@ -505,6 +506,39 @@ ToolGuard's strongest guarantee is not its classifier — it's the combination o
 3. **Approval broker backstop** — REQUIRE_APPROVAL decisions become DENY until a human
    is explicitly wired in (AutoDeny default).
 
+### Ledger integrity: what the chain does and does not prove
+
+Every decision is appended to a SHA-256 hash chain, where each record's hash
+covers its predecessor's. We want to be precise about what that buys, because
+"tamper-evident" is often claimed more broadly than it is earned.
+
+**It detects partial mutation.** Edit, delete, insert, reorder, or rewrite the
+hash field of a record without recomputing everything after it, and
+`verify_chain()` fails. This covers accidental corruption and careless tampering.
+
+**It does not detect a consistent whole-file rewrite.** The chain is anchored at
+`GENESIS`, a public constant — not a secret, not an externally witnessed value.
+Records are not signed. An adversary with write access to the ledger file can
+drop the record they dislike, recompute the chain from `GENESIS`, and
+`verify_chain()` returns `True`. Nothing binds the file to the history that
+actually happened.
+
+```
+$ toolguard verify-ledger audit.jsonl
+Ledger chain intact: audit.jsonl
+  Note: this proves the chain is internally consistent, not that it is complete.
+```
+
+We pin this boundary with a regression test
+(`tests/test_ledger.py::test_whole_file_rewrite_is_not_detected`) so it cannot
+quietly become a false claim later.
+
+Closing the gap means binding the head to something the adversary does not
+control — an HMAC or signature per record, or publishing the head hash to an
+append-only external witness. That is [issue #15](../../issues/15). Until it
+lands, the ledger is tamper-evident *against partial edits*; treat filesystem
+permissions and off-box log shipping as load-bearing, not optional.
+
 ### Send us a bypass
 We treat bypass reports as the most valuable input.  If you find a destructive or
 exfiltration tool-call that ToolGuard classifies as ALLOW, please report it.
@@ -554,7 +588,9 @@ toolguard bounty add my_bypass.json
 an agent's tool-call trajectory.  Where ToolGuard blocks dangerous calls
 *before execution*, Qadar analyzes the *session trace after the fact* to
 surface where sensitive data could have leaked and where ordering contracts
-were violated — with cryptographic proof, on a tamper-evident ledger.
+were violated — with a cryptographic commitment for each finding, recorded on a
+hash-chained ledger
+([integrity boundary](#ledger-integrity-what-the-chain-does-and-does-not-prove)).
 
 ### Why Qadar
 

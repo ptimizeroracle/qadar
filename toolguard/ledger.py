@@ -33,12 +33,35 @@ invalidates every subsequent hash — the entire suffix of the chain fails
 verification.  This is the standard Merkle-Damgård construction applied
 to a linear log.
 
-Tamper detection
-----------------
+Tamper detection — and its boundary
+-----------------------------------
 ``verify_chain()`` re-reads the entire file, recomputes every ``hash``,
-and compares against the stored value.  Any mutation (edit, delete,
-insert, reorder, hash-field rewrite) causes at least one mismatch.
-An empty ledger (no records) is vacuously intact.
+and compares against the stored value.  An empty ledger (no records) is
+vacuously intact.
+
+**What this detects:** any *partial* mutation.  Editing, deleting,
+inserting, reordering, or rewriting the hash field of a record without
+recomputing every following record breaks the link and fails
+verification.  This covers the accidental-corruption and
+careless-tampering cases.
+
+**What this does NOT detect:** a *consistent whole-file rewrite*.  The
+chain is anchored at :data:`GENESIS`, a public constant — not at a
+secret or an externally witnessed value.  An adversary with write access
+to the ledger file can drop or alter records, recompute the whole chain
+from ``GENESIS``, and ``verify_chain()`` will return ``True``.  There is
+no signature and no external anchor, so nothing binds this file to the
+history that actually happened.
+
+Closing that gap requires binding the head hash to something the
+adversary does not control — an HMAC or signature over each record, or
+periodically publishing the head hash to an append-only external
+witness.  Tracked in issue #15.  Until then, treat the ledger as
+tamper-evident *against partial edits*, and rely on filesystem
+permissions and off-box log shipping for the rest.
+
+See ``tests/test_ledger.py::test_whole_file_rewrite_is_not_detected``,
+which pins this boundary so it cannot regress silently.
 """
 
 from __future__ import annotations
@@ -174,7 +197,7 @@ class Ledger:
         return decision
 
     def verify_chain(self) -> bool:
-        """Verify the integrity of every record in the ledger.
+        """Verify that the chain links are internally consistent.
 
         Re-reads the entire file, recomputes every chain hash, and
         compares against the stored value.  Returns ``True`` only if
@@ -184,11 +207,20 @@ class Ledger:
         An empty ledger (file does not exist or contains no records)
         is vacuously intact — there is nothing to tamper with.
 
+        .. warning::
+           ``True`` means *this file is internally consistent*, not
+           *this file is the history that happened*.  The chain is
+           anchored at the public :data:`GENESIS` constant, so an
+           adversary who can write the file may drop or alter records
+           and recompute the chain from scratch; that forgery verifies
+           as intact.  Detecting it requires a signature or an external
+           anchor — see the module docstring and issue #15.
+
         Returns
         -------
         bool
-            ``True`` if the chain is intact, ``False`` if any tampering
-            is detected.
+            ``True`` if the chain is internally consistent, ``False`` if
+            a partial mutation is detected.
         """
         if not os.path.exists(self._path):
             return True

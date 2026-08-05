@@ -332,7 +332,15 @@ def _cmd_verify_ledger(args) -> int:
     intact = ledger.verify_chain()
 
     if intact:
-        print(f"Ledger integrity OK: {args.ledger_path}")
+        print(f"Ledger chain intact: {args.ledger_path}")
+        print(
+            "  Note: this proves the chain is internally consistent, not that it is "
+            "complete.\n"
+            "  The chain is anchored at a public constant, and records are not signed, "
+            "so a\n"
+            "  whole-file rewrite by someone with write access verifies as intact. "
+            "See issue #15."
+        )
         return 0
     else:
         print(f"Ledger TAMPERED: {args.ledger_path}", file=sys.stderr)

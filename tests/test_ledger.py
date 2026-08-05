@@ -1,8 +1,13 @@
 """Tests for toolguard.ledger — append-only, hash-chained decision ledger.
 
-Every test verifies a specific tamper-evidence failure mode that, if
+Most tests verify a specific tamper-evidence failure mode that, if
 undetected, would allow an attacker to alter, delete, insert, or reorder
 decisions in the audit trail without detection.
+
+One test — ``test_whole_file_rewrite_is_not_detected`` — asserts the
+opposite: it pins the documented limit of the chain, which does not
+survive a consistent whole-file rewrite. See the README section
+"Ledger integrity: what the chain does and does not prove".
 """
 
 from __future__ import annotations
@@ -382,3 +387,70 @@ def test_same_input_produces_same_decision_id(ledger):
         assert d1.decision_id == d2.decision_id
     finally:
         os.unlink(path2)
+
+
+# ---------------------------------------------------------------------------
+# Integrity boundary: what the chain does NOT prove
+# ---------------------------------------------------------------------------
+
+
+def test_whole_file_rewrite_is_not_detected(ledger, ledger_path):
+    """Pins the documented limit of the hash chain.
+
+    This test asserts a WEAKNESS, not a feature. verify_chain() anchors at
+    the public GENESIS constant and records carry no signature, so an
+    adversary with write access can delete a record, recompute the chain
+    from GENESIS, and the result verifies as intact.
+
+    It exists so the boundary cannot silently become a false claim: if
+    signing or external anchoring lands (issue #15), this test starts
+    failing, and whoever fixes it must also update the README section
+    "Ledger integrity: what the chain does and does not prove" and the
+    ledger module docstring.
+    """
+    import hashlib
+
+    from toolguard.ledger import (
+        GENESIS,
+        Ledger,
+        _canonical_fields_json,
+        _compute_chain_hash,
+    )
+
+    ledger.append(_make_decision(action=DecisionAction.ALLOW), _make_tool_call())
+    ledger.append(
+        _make_decision(action=DecisionAction.DENY, reason="destructive rm -rf"),
+        _make_tool_call(arguments={"cmd": "rm -rf /"}),
+    )
+    ledger.append(_make_decision(action=DecisionAction.ALLOW), _make_tool_call())
+
+    assert ledger.verify_chain(), "honest ledger must verify"
+
+    with open(ledger_path) as fh:
+        records = [json.loads(line) for line in fh if line.strip()]
+    assert len(records) == 3
+
+    # Adversary drops the DENY and rechains the survivors from GENESIS.
+    survivors = [r for r in records if str(r["decision"]["action"]).lower() != "deny"]
+    prev = GENESIS
+    for record in survivors:
+        content_hash = hashlib.sha256(_canonical_fields_json(record["decision"])).hexdigest()
+        record["prev_hash"] = prev
+        record["hash"] = _compute_chain_hash(prev, content_hash)
+        prev = record["hash"]
+
+    with open(ledger_path, "w") as fh:
+        for record in survivors:
+            fh.write(json.dumps(record) + "\n")
+
+    forged = Ledger(ledger_path)
+
+    assert forged.verify_chain() is True, (
+        "Boundary changed: a whole-file rewrite is now detected. If signing or "
+        "external anchoring landed, update the README integrity section and the "
+        "ledger module docstring, then delete this test."
+    )
+    assert len(survivors) == 2
+    assert all(str(r["decision"]["action"]).lower() != "deny" for r in survivors), (
+        "the DENY record was erased and verification still passed"
+    )

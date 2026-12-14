@@ -3,18 +3,18 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "toolguard"
-version = "1.3.0"
-description = "Deterministic tool-call / MCP governance sidecar — out-of-process enforcement on tool-call arguments, not text guardrails."
+name = "qadar"
+version = "0.2.0.dev0"
+description = "Deterministic Past-Time FO-LTL temporal verifier for multi-step AI agent trajectories (Rust + Kani + PyO3)."
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
 license = { text = "Apache-2.0" }
 authors = [
-    { name = "ToolGuard Contributors" }
+    { name = "Qadar Contributors" },
 ]
-keywords = ["mcp", "tool-call", "governance", "policy", "opa", "rego", "security"]
+keywords = ["ai-agents", "temporal-logic", "ltl", "formal-verification", "kani", "rust", "security", "ci"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
@@ -23,51 +23,27 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
 ]
 
-dependencies = [
-    "networkx>=3.0",
-    "detect-secrets>=1.5.0",
-]
+dependencies = []
 
 [project.optional-dependencies]
-mcp = [
-    # ToolGuard currently targets the stable MCP Python SDK v1 low-level
-    # server API.  MCP v2 removes that decorator surface; keep the boundary
-    # explicit until the proxy is migrated and requalified against v2.
-    "mcp>=1.28,<2",
-]
-webhook = [
-    "aiohttp>=3.8",
-]
-rego = []
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
     "hypothesis>=6.100",
-    "mcp>=1.28,<2",
-    "detect-secrets>=1.5.0",
-]
-qadar = [
-    "detect-secrets>=1.5.0",
-    "networkx>=3.0",
+    "ruff==0.16.0",
+    "mypy>=1.10",
 ]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["toolguard*", "integrations*", "qadar*"]
-
-[project.scripts]
-toolguard = "toolguard.cli:main"
+include = ["qadar*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
 
 [tool.coverage.run]
-omit = [
-    "toolguard/_serve.py",
-    "toolguard/cli.py",
-    "toolguard/rego_policy.py",
-]
+source = ["qadar"]
 
 [tool.ruff]
 target-version = "py310"
@@ -75,50 +51,24 @@ line-length = 100
 
 [tool.ruff.lint]
 select = [
-    "E",      # pycodestyle errors
-    "F",      # pyflakes
-    "W",      # pycodestyle warnings
-    "I",      # isort
-    "N",      # pep8-naming
-    "B",      # flake8-bugbear
-    "C4",     # flake8-comprehensions
-    "SIM",    # flake8-simplify
-    "UP",     # pyupgrade
-    "RUF",    # ruff-specific
+    "E",
+    "F",
+    "W",
+    "I",
+    "N",
+    "B",
+    "C4",
+    "SIM",
+    "UP",
+    "RUF",
 ]
 ignore = [
-    "E501",   # line-too-long (handled by line-length above)
-    "B008",   # do not perform function calls in argument defaults
-    # Confusable/ambiguous Unicode is SUBJECT MATTER here, not a typo. This is
-    # a guardrail against unicode-evasion attacks, so Cyrillic homoglyphs and
-    # fullwidth forms appear deliberately in attack corpora, regression vectors
-    # and the docstrings describing the defence — e.g. the NFKC normalisation
-    # documented in toolguard/risk.py and the fullwidth `rm -rf /` vector in
-    # tests/test_categories.py. "Correcting" them to ASCII would silently
-    # delete the very inputs the tests exist to catch.
-    "RUF001", # ambiguous-unicode-character-string
-    "RUF002", # ambiguous-unicode-character-docstring
-    "RUF003", # ambiguous-unicode-character-comment
+    "E501",
+    "B008",
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# The risk classifiers are written as a flat chain of independent guard
-# clauses — one `if <signal>: return True` per detection layer, each with its
-# own comment, ending in a single `return False`. SIM103/SIM102 would collapse
-# only the LAST link of each chain into `return bool(...)` or merge a
-# deliberate two-stage check, making the sequence non-uniform and harder to
-# audit for exactly the reason this file exists. Repo design order is
-# "correct -> auditable -> simple -> fast -> clever"; uniformity wins here.
-"toolguard/risk.py" = ["SIM102", "SIM103"]
 "tests/**" = ["S101", "N806"]
-# Bypass-test names embed the payload verbatim (`rmSync` is the real Node.js
-# API; `R_000` the real `chmod -R 000` flags). Lower-casing them to satisfy
-# N802 would break the correspondence between the test name and the attack it
-# encodes, which is the whole point of a named bypass corpus.
-"tests/test_semantic_bypass.py" = ["S101", "N806", "N802"]
-"toolguard/_serve.py" = ["B904", "SIM117"]
-"toolguard/normalize.py" = ["B904"]
-"toolguard/_decision.py" = ["F821"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -129,40 +79,4 @@ strict = false
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
-exclude = ["build/", "dist/", ".venv/"]
-
-[tool.bandit]
-exclude_dirs = ["tests", ".venv", "build", "dist"]
-
-[tool.pip-audit]
-# pip-audit reads this section for pip-audit-specific config
-
-[tool.mutmut]
-source_paths = [
-    "qadar/engine.py",
-    "qadar/monitor.py",
-    "qadar/sources.py",
-    "qadar/declass.py",
-    "qadar/graph.py",
-    "qadar/proof.py",
-    "qadar/builder.py",
-    "qadar/session.py",
-    "policies/",
-]
-runner = 'python3 -m pytest tests -q -k "qadar or taint or mutation_killers" --tb=line -p no:cacheprovider'
-pytest_add_cli_args = ["-p", "no:cacheprovider"]
-pytest_add_cli_args_test_selection = [
-    "tests/test_qadar_bdd.py",
-    "tests/test_qadar_builder.py",
-    "tests/test_qadar_domain.py",
-    "tests/test_qadar_graph.py",
-    "tests/test_qadar_monitors.py",
-    "tests/test_qadar_proof.py",
-    "tests/test_qadar_session.py",
-    "tests/test_qadar_sinks.py",
-    "tests/test_qadar_sources.py",
-    "tests/test_taint_invariants.py",
-    "tests/test_qadar_mutation_killers.py",
-    "tests/test_qadar_session_killers.py",
-    "tests/test_qadar_harden1c_phase3.py",
-]
+exclude = ["build/", "dist/", ".venv/", "qadar-core/"]

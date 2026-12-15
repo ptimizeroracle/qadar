@@ -76,7 +76,7 @@ python examples/invert_boundary_demo.py
 
 ## Kani Formal Verification
 
-`qadar-core` is `#![forbid(unsafe_code)]` with a zero-allocation, fixed-capacity Past-Time FO-LTL kernel verified by [Kani](https://model-checking.github.io/kani/) CBMC bounded model checking (`cargo kani --manifest-path qadar-core/Cargo.toml`), alongside a 10,000-trace `proptest` differential suite:
+`qadar-core` is `#![forbid(unsafe_code)]` with a zero-allocation, fixed-capacity Past-Time FO-LTL kernel verified by [Kani](https://model-checking.github.io/kani/) CBMC bounded model checking (`cargo kani --manifest-path qadar-core/Cargo.toml`), alongside a 4,000-case `proptest` differential suite (2,000 random multi-entity traces per property):
 
 | Harness (`qadar-core/src/proofs/mod.rs`) | Property Proven | Unwind / Scope | Anti-Vacuity (`kani::cover!`) | Mutation Canary (Proof of Teeth) |
 |---|---|---|---|---|

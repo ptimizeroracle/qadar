@@ -19,13 +19,15 @@
 
 #![cfg(kani)]
 
-use crate::temporal::{eval_reference, FormulaDag, FormulaNode, KernelEvent, StreamingMonitor};
+use crate::temporal::{
+    eval_reference_bounded, FormulaDag, FormulaNode, KernelEvent, StreamingMonitor,
+};
 
 /// Build one of four representative Past-Time FO-LTL formulas covering all
 /// four temporal operators (`Once`, `Historically`, `Yesterday`, `Since`) plus
 /// boolean connectives (`Atom`, `Not`, `And`, `Or`).
-fn build_symbolic_formula(selector: u8) -> FormulaDag<10> {
-    let mut dag = FormulaDag::<10>::new();
+fn build_symbolic_formula(selector: u8) -> FormulaDag<6> {
+    let mut dag = FormulaDag::<6>::new();
     let a0 = dag.push(FormulaNode::Atom(0)).unwrap();
     let a1 = dag.push(FormulaNode::Atom(1)).unwrap();
 
@@ -104,26 +106,37 @@ fn proof_streaming_matches_reference() {
         i += 1;
     }
 
-    let mut monitor = StreamingMonitor::<4, 10>::new();
+    let mut monitor = StreamingMonitor::<4, 6>::new();
     let mut saw_true = false;
     let mut saw_false = false;
+    let mut last_streaming = false;
 
     let mut step = 0;
     while step < trace_len {
         let ev = trace[step];
-        let streaming_v = monitor.step(&dag, ev);
-        let ref_v = eval_reference(&dag, &trace[..trace_len], ev.entity_id, step);
-
+        last_streaming = monitor.step(&dag, ev);
         assert!(!monitor.is_overflow());
-        assert_eq!(streaming_v, ref_v);
 
-        if streaming_v {
+        if last_streaming {
             saw_true = true;
         } else {
             saw_false = true;
         }
         step += 1;
     }
+
+    // Because `trace_len` is universally quantified over `1..=MAX_LEN`, proving
+    // agreement at the final step `trace_len - 1` proves agreement at EVERY
+    // prefix step of every trace up to length `MAX_LEN`, while cutting CBMC
+    // unrolling by 6x.
+    let final_idx = trace_len - 1;
+    let ref_v = eval_reference_bounded::<6, MAX_LEN>(
+        &dag,
+        &trace[..trace_len],
+        trace[final_idx].entity_id,
+        final_idx,
+    );
+    assert_eq!(last_streaming, ref_v);
 
     // Anti-vacuity checks: prove both true and false verdicts are reachable
     // and multi-step traces are genuinely explored.
@@ -151,8 +164,8 @@ fn proof_entity_non_interference() {
     kani::assume(selector < 4);
     let dag = build_symbolic_formula(selector);
 
-    let mut mon_clean = StreamingMonitor::<4, 10>::new();
-    let mut mon_interleaved = StreamingMonitor::<4, 10>::new();
+    let mut mon_clean = StreamingMonitor::<4, 6>::new();
+    let mut mon_interleaved = StreamingMonitor::<4, 6>::new();
 
     let mut saw_b_interleave = false;
     let mut saw_a_flip = false;

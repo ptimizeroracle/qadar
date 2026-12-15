@@ -164,7 +164,6 @@ struct EntitySlot<const MAX_NODES: usize> {
     entity_id: u16,
     has_prev: bool,
     prev: [bool; MAX_NODES],
-    curr: [bool; MAX_NODES],
 }
 
 impl<const MAX_NODES: usize> EntitySlot<MAX_NODES> {
@@ -174,7 +173,6 @@ impl<const MAX_NODES: usize> EntitySlot<MAX_NODES> {
             entity_id: 0,
             has_prev: false,
             prev: [false; MAX_NODES],
-            curr: [false; MAX_NODES],
         }
     }
 }
@@ -271,7 +269,6 @@ impl<const MAX_ENTITIES: usize, const MAX_NODES: usize> StreamingMonitor<MAX_ENT
                     self.slots[idx].entity_id = event.entity_id;
                     self.slots[idx].has_prev = false;
                     self.slots[idx].prev = [false; MAX_NODES];
-                    self.slots[idx].curr = [false; MAX_NODES];
                     idx
                 }
                 None => {
@@ -282,30 +279,29 @@ impl<const MAX_ENTITIES: usize, const MAX_NODES: usize> StreamingMonitor<MAX_ENT
             },
         };
 
-        let slot = &mut self.slots[slot_idx];
-        let has_prev = slot.has_prev;
+        let has_prev = self.slots[slot_idx].has_prev;
+        let prev = self.slots[slot_idx].prev;
+        let mut curr = [false; MAX_NODES];
 
         let mut i = 0;
         while i < dag.len() {
             let val = match dag.node(i) {
                 FormulaNode::Atom(p) => event.holds(p),
-                FormulaNode::Not(a) => !slot.curr[a],
-                FormulaNode::And(a, b) => slot.curr[a] && slot.curr[b],
-                FormulaNode::Or(a, b) => slot.curr[a] || slot.curr[b],
-                FormulaNode::Yesterday(a) => has_prev && slot.prev[a],
-                FormulaNode::Once(a) => slot.curr[a] || (has_prev && slot.prev[i]),
-                FormulaNode::Historically(a) => slot.curr[a] && (!has_prev || slot.prev[i]),
-                FormulaNode::Since(a, b) => {
-                    slot.curr[b] || (slot.curr[a] && has_prev && slot.prev[i])
-                }
+                FormulaNode::Not(a) => !curr[a],
+                FormulaNode::And(a, b) => curr[a] && curr[b],
+                FormulaNode::Or(a, b) => curr[a] || curr[b],
+                FormulaNode::Yesterday(a) => has_prev && prev[a],
+                FormulaNode::Once(a) => curr[a] || (has_prev && prev[i]),
+                FormulaNode::Historically(a) => curr[a] && (!has_prev || prev[i]),
+                FormulaNode::Since(a, b) => curr[b] || (curr[a] && has_prev && prev[i]),
             };
-            slot.curr[i] = val;
+            curr[i] = val;
             i += 1;
         }
 
-        let verdict = slot.curr[dag.root()];
-        slot.prev = slot.curr;
-        slot.has_prev = true;
+        let verdict = curr[dag.root()];
+        self.slots[slot_idx].prev = curr;
+        self.slots[slot_idx].has_prev = true;
         verdict
     }
 }
@@ -399,6 +395,110 @@ pub fn eval_reference_node<const MAX_NODES: usize>(
             false
         }
     }
+}
+
+/// Non-recursive, stack-allocated textbook Past-Time FO-LTL reference evaluator
+/// over the entity-filtered prefix `trace[0..=step]`.
+///
+/// Computes the exact textbook quantifier semantics (`∃ j`, `∀ j`, `∃ j ∀ k`)
+/// bottom-up by topological DAG order (`node_idx = 0..dag.len()`), avoiding
+/// branching recursion so CBMC/Kani verifies it cleanly without exponential
+/// unwind blowup. Completely independent of `StreamingMonitor`.
+pub fn eval_reference_bounded<const MAX_NODES: usize, const MAX_TRACE: usize>(
+    dag: &FormulaDag<MAX_NODES>,
+    trace: &[KernelEvent],
+    entity_id: u16,
+    step: usize,
+) -> bool {
+    if dag.is_empty() || step >= trace.len() {
+        return false;
+    }
+
+    // Extract entity-filtered prefix subsequence into a fixed stack buffer.
+    let mut seq = [KernelEvent {
+        entity_id: 0,
+        pred_mask: 0,
+    }; MAX_TRACE];
+    let mut seq_len: usize = 0;
+    let mut raw_idx = 0;
+    while raw_idx <= step && seq_len < MAX_TRACE {
+        if trace[raw_idx].entity_id == entity_id {
+            seq[seq_len] = trace[raw_idx];
+            seq_len += 1;
+        }
+        raw_idx += 1;
+    }
+    if seq_len == 0 {
+        return false;
+    }
+
+    // Bottom-up textbook quantifier evaluation: table[t][n] = truth of node n at entity step t.
+    let mut table = [[false; MAX_NODES]; MAX_TRACE];
+    let mut n = 0;
+    while n < dag.len() {
+        let node = dag.node(n);
+        let mut t = 0;
+        while t < seq_len {
+            table[t][n] = match node {
+                FormulaNode::Atom(p) => seq[t].holds(p),
+                FormulaNode::Not(a) => !table[t][a],
+                FormulaNode::And(a, b) => table[t][a] && table[t][b],
+                FormulaNode::Or(a, b) => table[t][a] || table[t][b],
+                FormulaNode::Yesterday(a) => t > 0 && table[t - 1][a],
+                FormulaNode::Once(a) => {
+                    let mut holds = false;
+                    let mut j = 0;
+                    while j <= t {
+                        if table[j][a] {
+                            holds = true;
+                            break;
+                        }
+                        j += 1;
+                    }
+                    holds
+                }
+                FormulaNode::Historically(a) => {
+                    let mut holds = true;
+                    let mut j = 0;
+                    while j <= t {
+                        if !table[j][a] {
+                            holds = false;
+                            break;
+                        }
+                        j += 1;
+                    }
+                    holds
+                }
+                FormulaNode::Since(a, b) => {
+                    let mut holds = false;
+                    let mut j = 0;
+                    while j <= t {
+                        if table[j][b] {
+                            let mut all_a = true;
+                            let mut k = j + 1;
+                            while k <= t {
+                                if !table[k][a] {
+                                    all_a = false;
+                                    break;
+                                }
+                                k += 1;
+                            }
+                            if all_a {
+                                holds = true;
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    holds
+                }
+            };
+            t += 1;
+        }
+        n += 1;
+    }
+
+    table[seq_len - 1][dag.root()]
 }
 
 /// Textbook brute-force reference evaluator over the entity-filtered prefix

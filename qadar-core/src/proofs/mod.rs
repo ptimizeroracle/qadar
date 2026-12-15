@@ -11,6 +11,12 @@
 //!   3. `proof_capacity_overflow_is_fail_closed`: saturating `MAX_ENTITIES`
 //!      latches `overflow == true` and forces `step() == false` (fail-closed)
 //!      even for a tautology, never silently evicting an entity.
+//!   4. `proof_verify_gate_fail_closed_and_cwe915_clamping`: the production
+//!      authorization-gate kernel (`evaluate_attestation_admission`) is strictly
+//!      fail-closed and biconditional across all 9 symbolic inputs, CWE-915
+//!      clamping (`clamp_context_trust_tier`) never yields `VerifiedSig`, and
+//!      neither a rejected attestation nor an untrusted context event can flip
+//!      a `require_verified_sig` `StreamingMonitor` rule from `false` to `true`.
 //! - Uses fixed-capacity stack structures (no `BTreeSet`, no heap allocation).
 //! - Every harness includes `kani::cover!` anti-vacuity checks and a documented
 //!   mutation canary.
@@ -19,9 +25,11 @@
 
 #![cfg(kani)]
 
+use crate::ir::TrustTier;
 use crate::temporal::{
     eval_reference_bounded, FormulaDag, FormulaNode, KernelEvent, StreamingMonitor,
 };
+use crate::verify::{clamp_context_trust_tier, evaluate_attestation_admission};
 
 /// Build one of four representative Past-Time FO-LTL formulas covering all
 /// four temporal operators (`Once`, `Historically`, `Yesterday`, `Since`) plus
@@ -270,4 +278,160 @@ fn proof_capacity_overflow_is_fail_closed() {
 
     // Anti-vacuity check: ensure the overflow path is actually reached.
     kani::cover!(monitor.is_overflow() && !v_overflow && !v_after);
+}
+
+/// **Proof 4 — Authorization-Gate Fail-Closed & CWE-915 Clamping**
+///
+/// Proves symbolically for ALL inputs to the production authorization-gate
+/// kernel in `verify.rs`:
+/// 1. `evaluate_attestation_admission` ALWAYS returns `Err(...)` if any single
+///    precondition fails (untrusted issuer, invalid signature, `exp <= now_epoch`,
+///    missing nonce, replayed nonce, mismatched `action_hash`, or required-but-
+///    mismatched `state_hash`), and returns `Ok(())` IFF every precondition
+///    holds simultaneously.
+/// 2. `clamp_context_trust_tier(claimed)` NEVER returns `TrustTier::VerifiedSig`
+///    for any symbolic `TrustTier` variant (CWE-915 mass-assignment defense).
+/// 3. Composed with a 2-step `StreamingMonitor` executing a `require_verified_sig`
+///    rule (`Once(Atom(0))`), neither a rejected attestation nor an untrusted
+///    context event can ever flip the verdict from `false` to `true`.
+///
+/// **Mutation Canary:**
+/// In `verify.rs::evaluate_attestation_admission`, change `if exp <= now_epoch`
+/// to `if exp < now_epoch` (off-by-one boundary bug), OR in
+/// `verify.rs::clamp_context_trust_tier`, return `claimed` unchanged.
+/// Re-running `cargo kani --harness proof_verify_gate_fail_closed_and_cwe915_clamping`
+/// MUST fail immediately with a counterexample.
+#[kani::proof]
+#[kani::unwind(6)]
+fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
+    let issuer_trusted: bool = kani::any();
+    let sig_valid: bool = kani::any();
+    let exp: u64 = kani::any();
+    let now_epoch: u64 = kani::any();
+    let nonce_present: bool = kani::any();
+    let nonce_replayed: bool = kani::any();
+    let action_hash_matches: bool = kani::any();
+    let state_hash_required: bool = kani::any();
+    let state_hash_matches: bool = kani::any();
+
+    let decision = evaluate_attestation_admission(
+        issuer_trusted,
+        sig_valid,
+        exp,
+        now_epoch,
+        nonce_present,
+        nonce_replayed,
+        action_hash_matches,
+        state_hash_required,
+        state_hash_matches,
+    );
+
+    let all_preconditions_hold = issuer_trusted
+        && sig_valid
+        && (exp > now_epoch)
+        && nonce_present
+        && !nonce_replayed
+        && action_hash_matches
+        && (!state_hash_required || state_hash_matches);
+
+    // Every single failure condition must fail closed (Err).
+    if !issuer_trusted
+        || !sig_valid
+        || exp <= now_epoch
+        || !nonce_present
+        || nonce_replayed
+        || !action_hash_matches
+        || (state_hash_required && !state_hash_matches)
+    {
+        assert!(decision.is_err());
+    }
+
+    // Exact biconditional: Ok(()) holds IFF every precondition holds simultaneously.
+    assert_eq!(decision.is_ok(), all_preconditions_hold);
+
+    // CWE-915 clamping across all symbolic TrustTier variants.
+    let tier_tag: u8 = kani::any();
+    kani::assume(tier_tag < 4);
+    let claimed_tier = match tier_tag {
+        0 => TrustTier::VerifiedSig,
+        1 => TrustTier::User,
+        2 => TrustTier::System,
+        _ => TrustTier::Untrusted,
+    };
+    let clamped_tier = clamp_context_trust_tier(claimed_tier);
+    assert!(clamped_tier != TrustTier::VerifiedSig);
+    if claimed_tier == TrustTier::VerifiedSig {
+        assert_eq!(clamped_tier, TrustTier::Untrusted);
+    } else {
+        assert_eq!(clamped_tier, claimed_tier);
+    }
+
+    // Compose with a 2-step StreamingMonitor enforcing `Once(Atom(0))`,
+    // where Atom(0) is a `require_verified_sig` attestation predicate
+    // (bit 0 holds iff event trust_tier == TrustTier::VerifiedSig).
+    let mut dag = FormulaDag::<4>::new();
+    let verified_att = dag.push(FormulaNode::Atom(0)).unwrap();
+    let _ = dag.push(FormulaNode::Once(verified_att)).unwrap();
+
+    let entity_id: u16 = kani::any();
+
+    // Path A: Untrusted context event (after CWE-915 clamping) followed by target action.
+    let mut ctx_monitor = StreamingMonitor::<2, 4>::new();
+    let ctx_mask: u64 = if clamped_tier == TrustTier::VerifiedSig {
+        1
+    } else {
+        0
+    };
+    let v_ctx_step1 = ctx_monitor.step(
+        &dag,
+        KernelEvent {
+            entity_id,
+            pred_mask: ctx_mask,
+        },
+    );
+    let v_ctx_target = ctx_monitor.step(
+        &dag,
+        KernelEvent {
+            entity_id,
+            pred_mask: 0,
+        },
+    );
+    assert!(!v_ctx_step1);
+    assert!(!v_ctx_target);
+
+    // Path B: Attestation gated by `evaluate_attestation_admission`, followed by target action.
+    let mut att_monitor = StreamingMonitor::<2, 4>::new();
+    if decision.is_ok() {
+        // Admitted attestation carries TrustTier::VerifiedSig -> Atom(0) holds.
+        let v_att_step1 = att_monitor.step(
+            &dag,
+            KernelEvent {
+                entity_id,
+                pred_mask: 1,
+            },
+        );
+        assert!(v_att_step1);
+    }
+    let v_att_target = att_monitor.step(
+        &dag,
+        KernelEvent {
+            entity_id,
+            pred_mask: 0,
+        },
+    );
+    // A rejected attestation can NEVER flip the rule from false to true.
+    if decision.is_err() {
+        assert!(!v_att_target);
+    }
+    assert_eq!(v_att_target, all_preconditions_hold);
+
+    // Anti-vacuity checks: prove both admission and rejection paths plus
+    // CWE-915 VerifiedSig-clamping are genuinely reachable.
+    kani::cover!(decision.is_ok() && v_att_target);
+    kani::cover!(decision.is_err() && !v_att_target);
+    kani::cover!(
+        claimed_tier == TrustTier::VerifiedSig
+            && clamped_tier == TrustTier::Untrusted
+            && !v_ctx_target
+    );
 }

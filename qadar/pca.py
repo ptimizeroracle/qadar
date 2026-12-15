@@ -10,13 +10,17 @@ Implements the receiver-side zero-trust enforcement API from ``docs/PLAN.md`` §
 
 from __future__ import annotations
 
+import base64
+import binascii
 import copy
+import functools
+import inspect
 import json
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import qadar_core
 
@@ -54,6 +58,64 @@ class Verdict:
     violations: list[RuleViolation] = field(default_factory=list)
     rejected_attestations: list[RejectedAttestation] = field(default_factory=list)
     accepted_attestation_count: int = 0
+
+
+def _format_rejection_message(verdict: Verdict) -> str:
+    parts: list[str] = []
+    if verdict.violations:
+        viol_summary = "; ".join(
+            f"[{v.rule_id}] {v.message}" for v in verdict.violations
+        )
+        parts.append(f"violations: {viol_summary}")
+    if verdict.rejected_attestations:
+        rej_summary = "; ".join(
+            f"{r.issuer}/{r.predicate} ({r.reason})"
+            for r in verdict.rejected_attestations
+        )
+        parts.append(f"rejected attestations: {rej_summary}")
+    if not parts:
+        return "Action rejected by Qadar ActionGuard"
+    return f"Action rejected by Qadar ActionGuard — {' | '.join(parts)}"
+
+
+class ProofRejectedError(PermissionError):
+    """Raised when an :class:`ActionGuard` rejects a protected tool action."""
+
+    def __init__(self, verdict: Verdict, message: str | None = None) -> None:
+        self.verdict = verdict
+        super().__init__(
+            message if message is not None else _format_rejection_message(verdict)
+        )
+
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _build_field_resolver(
+    spec: Callable[..., str] | str,
+    proof_arg: str,
+) -> Callable[[tuple[Any, ...], dict[str, Any]], str]:
+    if not callable(spec):
+        static_val = str(spec)
+        return lambda _args, _kwargs: static_val
+
+    spec_sig = inspect.signature(spec)
+    accepts_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD
+        for p in spec_sig.parameters.values()
+    )
+    accepts_proof = proof_arg in spec_sig.parameters or accepts_var_kw
+
+    if accepts_proof:
+        return lambda args, kwargs: str(spec(*args, **kwargs))
+
+    def _filtered_resolver(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
+        if proof_arg in kwargs:
+            filtered_kwargs = {k: v for k, v in kwargs.items() if k != proof_arg}
+            return str(spec(*args, **filtered_kwargs))
+        return str(spec(*args, **kwargs))
+
+    return _filtered_resolver
 
 
 class AttestationIssuer:
@@ -137,6 +199,74 @@ class ProofBundle:
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         return iter(self.attestations)
+
+    def to_json(self) -> str:
+        """Serialize this proof bundle to compact JSON."""
+        return json.dumps(
+            {"attestations": self.attestations},
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+
+    @classmethod
+    def from_json(cls, raw: str) -> ProofBundle:
+        """Deserialize a proof bundle from JSON, failing closed on malformed input."""
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("ProofBundle JSON must be a non-empty string")
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise ValueError(f"Malformed ProofBundle JSON: {exc}") from exc
+
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                "Malformed ProofBundle JSON: expected a JSON object with an 'attestations' list"
+            )
+        attestations = parsed.get("attestations")
+        if not isinstance(attestations, list):
+            raise ValueError(
+                "Malformed ProofBundle JSON: 'attestations' must be a list"
+            )
+        for idx, item in enumerate(attestations):
+            if not isinstance(item, dict):
+                raise ValueError(
+                    f"Malformed ProofBundle JSON: attestation at index {idx} must be an object"
+                )
+        return cls(attestations)
+
+    def to_header(self) -> str:
+        """Encode this proof bundle as URL-safe base64 for an ``X-Qadar-Proof`` header."""
+        raw_bytes = self.to_json().encode("utf-8")
+        return base64.urlsafe_b64encode(raw_bytes).decode("ascii").rstrip("=")
+
+    @classmethod
+    def from_header(cls, header_val: str) -> ProofBundle:
+        """Decode a :class:`ProofBundle` from an ``X-Qadar-Proof`` HTTP header.
+
+        Accepts base64url-encoded JSON (from :meth:`to_header`) or compact JSON
+        directly. Fails closed with :class:`ValueError` on corrupt or empty input.
+        """
+        if not isinstance(header_val, str) or not header_val.strip():
+            raise ValueError("X-Qadar-Proof header must be a non-empty string")
+        stripped = header_val.strip()
+        if stripped.startswith("{"):
+            return cls.from_json(stripped)
+
+        padded = stripped + ("=" * (-len(stripped) % 4))
+        try:
+            standard_b64 = padded.replace("-", "+").replace("_", "/")
+            decoded_bytes = base64.b64decode(
+                standard_b64.encode("ascii"), validate=True
+            )
+            decoded_str = decoded_bytes.decode("utf-8")
+        except (
+            binascii.Error,
+            UnicodeEncodeError,
+            UnicodeDecodeError,
+            ValueError,
+        ) as exc:
+            raise ValueError(f"Malformed X-Qadar-Proof header: {exc}") from exc
+        return cls.from_json(decoded_str)
 
 
 class ActionGuard:
@@ -247,3 +377,114 @@ class ActionGuard:
             rejected_attestations=rejected,
             accepted_attestation_count=accepted_count,
         )
+
+    def require_proof(
+        self,
+        tool: str,
+        entity: Callable[..., str] | str,
+        state_hash: Callable[..., str] | str = "",
+        proof_arg: str = "proof",
+        now_epoch: Callable[[], int] | None = None,
+    ) -> Callable[[_F], _F]:
+        """Decorator enforcing proof-carrying verification before executing a tool.
+
+        Works on both synchronous (``def``) and asynchronous (``async def``)
+        functions. Extracts the proof from ``proof_arg`` (a :class:`ProofBundle`,
+        serialized JSON/header ``str``, or ``None``) and verifies it via
+        ``qadar_core`` before executing the wrapped callable. On missing,
+        malformed, or rejected proofs, raises :class:`ProofRejectedError` and
+        the wrapped callable never executes.
+        """
+
+        entity_resolver = _build_field_resolver(entity, proof_arg)
+        state_hash_resolver = _build_field_resolver(state_hash, proof_arg)
+
+        def decorator(fn: _F) -> _F:
+            sig = inspect.signature(fn)
+            fn_accepts_proof = proof_arg in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in sig.parameters.values()
+            )
+
+            def _extract_and_verify(
+                args: tuple[Any, ...], kwargs: dict[str, Any]
+            ) -> dict[str, Any]:
+                if proof_arg in kwargs:
+                    raw_proof = kwargs[proof_arg]
+                else:
+                    try:
+                        bound = sig.bind_partial(*args, **kwargs)
+                        bound.apply_defaults()
+                        raw_proof = bound.arguments.get(proof_arg, None)
+                    except TypeError:
+                        raw_proof = None
+
+                if fn_accepts_proof:
+                    call_kwargs = kwargs
+                else:
+                    call_kwargs = {k: v for k, v in kwargs.items() if k != proof_arg}
+
+                resolved_entity = entity_resolver(args, kwargs)
+                resolved_state_hash = state_hash_resolver(args, kwargs)
+
+                parsed_proof: ProofBundle | Sequence[Mapping[str, Any]] | None
+                if raw_proof is None:
+                    parsed_proof = None
+                elif isinstance(raw_proof, ProofBundle):
+                    parsed_proof = raw_proof
+                elif isinstance(raw_proof, str):
+                    try:
+                        parsed_proof = ProofBundle.from_header(raw_proof)
+                    except ValueError as exc:
+                        raise ProofRejectedError(
+                            Verdict(allowed=False),
+                            f"Malformed proof bundle: {exc}",
+                        ) from exc
+                elif isinstance(raw_proof, Sequence) and not isinstance(
+                    raw_proof, (bytes, bytearray)
+                ):
+                    if not all(isinstance(item, Mapping) for item in raw_proof):
+                        raise ProofRejectedError(
+                            Verdict(allowed=False),
+                            "Malformed proof bundle: sequence elements must be mappings",
+                        )
+                    parsed_proof = raw_proof
+                else:
+                    raise ProofRejectedError(
+                        Verdict(allowed=False),
+                        f"Malformed proof bundle: unsupported type {type(raw_proof).__name__}",
+                    )
+
+                verdict = self.verify(
+                    tool=tool,
+                    entity_key=resolved_entity,
+                    state_hash=resolved_state_hash,
+                    proof=parsed_proof,
+                    now_epoch=now_epoch() if now_epoch is not None else None,
+                )
+                if not verdict.allowed:
+                    raise ProofRejectedError(verdict)
+                if raw_proof is None:
+                    raise ProofRejectedError(
+                        Verdict(allowed=False),
+                        "Missing required proof bundle",
+                    )
+                return call_kwargs
+
+            if inspect.iscoroutinefunction(fn):
+
+                @functools.wraps(fn)
+                async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                    call_kwargs = _extract_and_verify(args, kwargs)
+                    return await fn(*args, **call_kwargs)
+
+                return async_wrapper  # type: ignore[return-value]
+
+            @functools.wraps(fn)
+            def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+                call_kwargs = _extract_and_verify(args, kwargs)
+                return fn(*args, **call_kwargs)
+
+            return sync_wrapper  # type: ignore[return-value]
+
+        return decorator

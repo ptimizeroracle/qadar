@@ -207,7 +207,12 @@ def parse_claude_jsonl(path: str | Path) -> list[CanonicalEvent]:
                     tool_result_errors[use_id] = bool(block.get("is_error", False))
 
     # Pass 2: emit canonical events in chronological transcript order.
+    # Claude Code streaming/progress assistant records can emit the same
+    # tool_use.id multiple times (e.g. an initial empty input={} chunk followed
+    # by the complete input). Track seen tool_use.ids to update in place while
+    # preserving original seq order.
     events: list[CanonicalEvent] = []
+    seen_tool_uses: dict[str, tuple[int, str, dict[str, Any]]] = {}
     seq = 0
     for idx, rec in enumerate(records):
         rec_type = rec.get("type", "")
@@ -263,14 +268,47 @@ def parse_claude_jsonl(path: str | Path) -> list[CanonicalEvent]:
             if block.get("type") != "tool_use":
                 continue
             raw_name = str(block.get("name", ""))
-            tool_input = block.get("input")
-            if not isinstance(tool_input, Mapping):
-                tool_input = {}
+            raw_input = block.get("input")
+            tool_input: dict[str, Any] = (
+                dict(raw_input) if isinstance(raw_input, Mapping) else {}
+            )
             tool_id = str(block.get("id") or f"{rec_uuid}-{block_idx}")
             is_error = tool_result_errors.get(tool_id, False)
             status = "error" if is_error else "ok"
-            normalized_tool = _normalize_claude_tool(raw_name, tool_input)
 
+            if tool_id in seen_tool_uses:
+                event_idx, prev_name, merged_input = seen_tool_uses[tool_id]
+                effective_name = raw_name or prev_name
+                updated = effective_name != prev_name
+                for key, val in tool_input.items():
+                    if key not in merged_input or (
+                        val not in (None, "", [], {}) and merged_input[key] != val
+                    ):
+                        merged_input[key] = val
+                        updated = True
+                if updated:
+                    seen_tool_uses[tool_id] = (event_idx, effective_name, merged_input)
+                    existing = events[event_idx]
+                    normalized_tool = _normalize_claude_tool(
+                        effective_name, merged_input
+                    )
+                    events[event_idx] = CanonicalEvent(
+                        seq=existing.seq,
+                        event_id=existing.event_id,
+                        run_id=existing.run_id,
+                        kind=existing.kind,
+                        tool=normalized_tool,
+                        entity_key=existing.entity_key,
+                        status=existing.status,
+                        state_hash=existing.state_hash,
+                        issuer=existing.issuer,
+                        trust_tier=existing.trust_tier,
+                        ts_epoch=existing.ts_epoch or ts_epoch,
+                    )
+                continue
+
+            normalized_tool = _normalize_claude_tool(raw_name, tool_input)
+            seen_tool_uses[tool_id] = (len(events), raw_name, tool_input)
             events.append(
                 CanonicalEvent(
                     seq=seq,

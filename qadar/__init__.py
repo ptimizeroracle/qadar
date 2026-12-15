@@ -22,6 +22,7 @@ from qadar.pca import (
     ActionGuard,
     AttestationIssuer,
     ProofBundle,
+    ProofRejectedError,
     RejectedAttestation,
     Verdict,
 )
@@ -41,6 +42,7 @@ __all__ = [
     "MonitorSet",
     "NoActAfterFailureMonitor",
     "ProofBundle",
+    "ProofRejectedError",
     "RejectedAttestation",
     "RuleViolation",
     "Tier",

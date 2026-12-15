@@ -82,6 +82,87 @@ pub struct VerifyOutcome {
     pub accepted_attestation_count: usize,
 }
 
+/// Allocation-free rejection reason returned by [`evaluate_attestation_admission`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionRejection {
+    UnknownIssuer,
+    EmptyNonce,
+    InvalidSignature,
+    Expired,
+    ReplayNonce,
+    ActionHashMismatch,
+    StateHashMismatch,
+}
+
+impl AdmissionRejection {
+    /// Stable machine-readable rejection reason string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownIssuer => "unknown_issuer",
+            Self::EmptyNonce => "empty_nonce",
+            Self::InvalidSignature => "invalid_signature",
+            Self::Expired => "expired",
+            Self::ReplayNonce => "replay_nonce",
+            Self::ActionHashMismatch => "action_hash_mismatch",
+            Self::StateHashMismatch => "state_hash_mismatch",
+        }
+    }
+}
+
+/// Pure, allocation-free authorization-gate kernel for attestation admission.
+///
+/// Strictly fail-closed: returns `Ok(())` if and only if every precondition
+/// holds simultaneously (trusted issuer, non-empty non-replayed nonce, valid
+/// signature, `exp > now_epoch`, matching `action_hash`, and matching
+/// `state_hash` whenever `state_hash_required` is `true`).
+#[allow(clippy::too_many_arguments)]
+pub const fn evaluate_attestation_admission(
+    issuer_trusted: bool,
+    sig_valid: bool,
+    exp: u64,
+    now_epoch: u64,
+    nonce_present: bool,
+    nonce_replayed: bool,
+    action_hash_matches: bool,
+    state_hash_required: bool,
+    state_hash_matches: bool,
+) -> Result<(), AdmissionRejection> {
+    if !issuer_trusted {
+        return Err(AdmissionRejection::UnknownIssuer);
+    }
+    if !nonce_present {
+        return Err(AdmissionRejection::EmptyNonce);
+    }
+    if !sig_valid {
+        return Err(AdmissionRejection::InvalidSignature);
+    }
+    if exp <= now_epoch {
+        return Err(AdmissionRejection::Expired);
+    }
+    if nonce_replayed {
+        return Err(AdmissionRejection::ReplayNonce);
+    }
+    if !action_hash_matches {
+        return Err(AdmissionRejection::ActionHashMismatch);
+    }
+    if state_hash_required && !state_hash_matches {
+        return Err(AdmissionRejection::StateHashMismatch);
+    }
+    Ok(())
+}
+
+/// Pure, allocation-free CWE-915 trust-tier clamping kernel for untrusted
+/// context events.
+///
+/// Any untrusted context event claiming `TrustTier::VerifiedSig` is clamped
+/// down to `TrustTier::Untrusted`.
+pub const fn clamp_context_trust_tier(claimed: TrustTier) -> TrustTier {
+    match claimed {
+        TrustTier::VerifiedSig => TrustTier::Untrusted,
+        other => other,
+    }
+}
+
 /// Verify a Proof-Carrying Action request (strictly fail-closed).
 pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
     let mut rejected_attestations = Vec::new();
@@ -93,36 +174,47 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
         let predicate = &att.payload.predicate;
         let nonce = &att.payload.nonce;
 
-        // 1. Issuer pinning check.
-        let Some(expected_pubkey_hex) = req.trusted_issuers.get(issuer) else {
-            rejected_attestations.push(RejectedAttestation {
-                index,
-                issuer: issuer.clone(),
-                predicate: predicate.clone(),
-                nonce: nonce.clone(),
-                reason: "unknown_issuer".to_string(),
-            });
-            continue;
+        let expected_pubkey_hex = req.trusted_issuers.get(issuer);
+        let issuer_trusted = expected_pubkey_hex.is_some();
+        let nonce_present = !nonce.trim().is_empty();
+
+        // Cryptographic signature verification (only invoked when issuer is
+        // pinned and nonce is non-empty; expiry is checked by the kernel gate).
+        let (sig_valid, crypto_error_detail) = if let Some(pk) = expected_pubkey_hex {
+            if nonce_present {
+                match verify_attestation(att, pk, req.now_epoch) {
+                    Ok(()) | Err(AttestationError::Expired { .. }) => (true, None),
+                    Err(AttestationError::SignatureVerificationFailed) => (false, None),
+                    Err(other) => (false, Some(other.to_string())),
+                }
+            } else {
+                (false, None)
+            }
+        } else {
+            (false, None)
         };
 
-        // 2. Non-empty nonce check.
-        if nonce.trim().is_empty() {
-            rejected_attestations.push(RejectedAttestation {
-                index,
-                issuer: issuer.clone(),
-                predicate: predicate.clone(),
-                nonce: nonce.clone(),
-                reason: "empty_nonce".to_string(),
-            });
-            continue;
-        }
+        let nonce_key = (issuer.clone(), nonce.clone());
+        let nonce_replayed = seen_nonces.contains(&nonce_key);
+        let action_hash_matches = att.payload.action_hash.is_empty()
+            || att.payload.action_hash == req.target_action.action_hash;
 
-        // 3. Cryptographic signature & expiry check.
-        if let Err(err) = verify_attestation(att, expected_pubkey_hex, req.now_epoch) {
-            let reason = match err {
-                AttestationError::Expired { .. } => "expired".to_string(),
-                AttestationError::SignatureVerificationFailed => "invalid_signature".to_string(),
-                other => other.to_string(),
+        if let Err(rej) = evaluate_attestation_admission(
+            issuer_trusted,
+            sig_valid,
+            att.payload.exp,
+            req.now_epoch,
+            nonce_present,
+            nonce_replayed,
+            action_hash_matches,
+            false,
+            true,
+        ) {
+            let reason = match rej {
+                AdmissionRejection::InvalidSignature => {
+                    crypto_error_detail.unwrap_or_else(|| rej.as_str().to_string())
+                }
+                other => other.as_str().to_string(),
             };
             rejected_attestations.push(RejectedAttestation {
                 index,
@@ -134,33 +226,7 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
             continue;
         }
 
-        // 4. Replay protection on (issuer, nonce).
-        let nonce_key = (issuer.clone(), nonce.clone());
-        if !seen_nonces.insert(nonce_key) {
-            rejected_attestations.push(RejectedAttestation {
-                index,
-                issuer: issuer.clone(),
-                predicate: predicate.clone(),
-                nonce: nonce.clone(),
-                reason: "replay_nonce".to_string(),
-            });
-            continue;
-        }
-
-        // 5. Optional action_hash binding: if an attestation binds to a specific
-        //    non-empty action_hash, it must match target_action.action_hash.
-        if !att.payload.action_hash.is_empty()
-            && att.payload.action_hash != req.target_action.action_hash
-        {
-            rejected_attestations.push(RejectedAttestation {
-                index,
-                issuer: issuer.clone(),
-                predicate: predicate.clone(),
-                nonce: nonce.clone(),
-                reason: "action_hash_mismatch".to_string(),
-            });
-            continue;
-        }
+        seen_nonces.insert(nonce_key);
 
         accepted_events.push(CanonicalEvent {
             seq: att.payload.seq,
@@ -186,9 +252,7 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
         .iter()
         .cloned()
         .map(|mut ev| {
-            if ev.trust_tier == TrustTier::VerifiedSig {
-                ev.trust_tier = TrustTier::Untrusted;
-            }
+            ev.trust_tier = clamp_context_trust_tier(ev.trust_tier);
             ev
         })
         .collect();
@@ -201,11 +265,22 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
         let mut trace: Vec<CanonicalEvent> = Vec::new();
 
         for ev in &accepted_events {
-            if rule.match_state_hash {
-                let target_sha = req.target_action.state_hash.as_str();
-                if target_sha.is_empty() || ev.state_hash != target_sha {
-                    continue;
-                }
+            let target_sha = req.target_action.state_hash.as_str();
+            let state_hash_matches = !target_sha.is_empty() && ev.state_hash == target_sha;
+            if evaluate_attestation_admission(
+                true,
+                true,
+                ev.ts_epoch,
+                req.now_epoch,
+                true,
+                false,
+                true,
+                rule.match_state_hash,
+                state_hash_matches,
+            )
+            .is_err()
+            {
+                continue;
             }
             trace.push(ev.clone());
         }

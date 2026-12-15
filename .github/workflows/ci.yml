@@ -49,6 +49,19 @@ jobs:
         working-directory: qadar-core
         run: cargo clippy --all-targets -- -D warnings
 
+  kani:
+    name: Kani formal verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install kani-verifier
+        run: cargo install --locked kani-verifier
+      - name: Setup Kani
+        run: cargo kani setup
+      - name: Run Kani proofs
+        run: cargo kani --manifest-path qadar-core/Cargo.toml --output-format terse
+
   test:
     name: Test — Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest

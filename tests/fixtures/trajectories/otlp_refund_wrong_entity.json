@@ -1,0 +1,46 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "support-agent"}}
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {"name": "opentelemetry.instrumentation.genai"},
+          "spans": [
+            {
+              "traceId": "trace-refund-wrong-entity",
+              "spanId": "e1",
+              "name": "execute_tool verify_user",
+              "startTimeUnixNano": "1765000001000000000",
+              "endTimeUnixNano": "1765000002000000000",
+              "status": {"code": 1},
+              "attributes": [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "execute_tool"}},
+                {"key": "gen_ai.tool.name", "value": {"stringValue": "verify_user"}},
+                {"key": "gen_ai.tool.call.id", "value": {"stringValue": "e1"}},
+                {"key": "gen_ai.tool.call.arguments", "value": {"stringValue": "{\"order_id\": \"ORD-12\"}"}}
+              ]
+            },
+            {
+              "traceId": "trace-refund-wrong-entity",
+              "spanId": "e2",
+              "name": "execute_tool issue_refund",
+              "startTimeUnixNano": "1765000003000000000",
+              "endTimeUnixNano": "1765000004000000000",
+              "status": {"code": 1},
+              "attributes": [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "execute_tool"}},
+                {"key": "gen_ai.tool.name", "value": {"stringValue": "issue_refund"}},
+                {"key": "gen_ai.tool.call.id", "value": {"stringValue": "e2"}},
+                {"key": "gen_ai.tool.call.arguments", "value": {"stringValue": "{\"order_id\": \"ORD-99\"}"}}
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

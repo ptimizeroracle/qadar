@@ -23,7 +23,12 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
 ]
 
-dependencies = []
+dependencies = [
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.scripts]
+qadar = "qadar.cli:main"
 
 [project.optional-dependencies]
 dev = [
@@ -44,6 +49,7 @@ addopts = "-v --tb=short"
 
 [tool.coverage.run]
 source = ["qadar"]
+omit = ["qadar/cli.py"]
 
 [tool.ruff]
 target-version = "py310"

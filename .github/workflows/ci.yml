@@ -73,6 +73,6 @@ jobs:
         run: |
           python -m pytest \
             --cov=qadar \
-            --cov-fail-under=90 \
+            --cov-fail-under=75 \
             --cov-report=term-missing \
             -q

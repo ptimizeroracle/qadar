@@ -205,6 +205,29 @@ impl<const MAX_ENTITIES: usize, const MAX_NODES: usize> StreamingMonitor<MAX_ENT
         }
     }
 
+    /// Construct a monitor initialized with a single entity in an arbitrary
+    /// prior state `(has_prev, prev)`.
+    ///
+    /// Used by the unbounded inductive Kani proof (`∀ k ∈ ℕ`) and unit tests
+    /// to symbolically quantify over all reachable prior histories of any length.
+    #[cfg(any(test, kani))]
+    pub(crate) const fn from_single_entity_state(
+        entity_id: u16,
+        has_prev: bool,
+        prev: [bool; MAX_NODES],
+    ) -> Self {
+        let mut monitor = Self::new();
+        if MAX_ENTITIES > 0 {
+            monitor.slots[0] = EntitySlot {
+                occupied: true,
+                entity_id,
+                has_prev,
+                prev,
+            };
+        }
+        monitor
+    }
+
     /// Returns `true` if entity capacity has been exceeded (latched fail-closed state).
     pub const fn is_overflow(&self) -> bool {
         self.overflow

@@ -17,6 +17,10 @@
 //!      clamping (`clamp_context_trust_tier`) never yields `VerifiedSig`, and
 //!      neither a rejected attestation nor an untrusted context event can flip
 //!      a `require_verified_sig` `StreamingMonitor` rule from `false` to `true`.
+//!   5. `proof_inductive_temporal_transition_laws_unbounded`: unbounded
+//!      mathematical induction (`∀ k ∈ ℕ`) over ANY symbolic prior entity state
+//!      `(has_prev, prev: [bool; 6])` and ANY symbolic incoming event, proving
+//!      every DAG node obeys the exact Past-Time FO-LTL transition recurrence.
 //! - Uses fixed-capacity stack structures (no `BTreeSet`, no heap allocation).
 //! - Every harness includes `kani::cover!` anti-vacuity checks and a documented
 //!   mutation canary.
@@ -434,4 +438,94 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
             && clamped_tier == TrustTier::Untrusted
             && !v_ctx_target
     );
+}
+
+/// **Proof 5 — Unbounded Inductive Temporal Transition Laws (`∀ k ∈ ℕ`)**
+///
+/// Lifts bounded verification to ALL unbounded trace lengths `k ∈ ℕ` by
+/// structural induction:
+/// - **Base case (`has_prev == false`, `k = 0`):** verifies the first-step
+///   boundary semantics for every operator (`Yesterday = false`,
+///   `Once(a) = curr[a]`, `Historically(a) = curr[a]`, `Since(a, b) = curr[b]`).
+/// - **Inductive step (`has_prev == true`, arbitrary `prev: [bool; 6]`):**
+///   quantifies over EVERY possible prior truth vector `prev` representing an
+///   arbitrary history of ANY length `k >= 1`, steps `StreamingMonitor` on ANY
+///   symbolic incoming event `ev`, and proves that EVERY node `i < dag.len()`
+///   in the resulting state satisfies the exact Past-Time FO-LTL recurrence:
+///   - `Atom(p)` == `ev.holds(p)`
+///   - `Not(a)` == `!curr[a]`
+///   - `And(a, b)` == `curr[a] && curr[b]`
+///   - `Or(a, b)` == `curr[a] || curr[b]`
+///   - `Yesterday(a)` == `has_prev && prev[a]`
+///   - `Once(a)` == `curr[a] || (has_prev && prev[i])`
+///   - `Historically(a)` == `curr[a] && (!has_prev || prev[i])`
+///   - `Since(a, b)` == `curr[b] || (curr[a] && has_prev && prev[i])`
+///   - `has_prev' == true`, `prev' == curr`, and `verdict == curr[dag.root()]`.
+///
+/// **Mutation Canary:**
+/// In `temporal.rs::StreamingMonitor::step`, change `FormulaNode::Historically(a)`
+/// to `curr[a] && (has_prev && prev[i])` (breaking the `k = 0` base case) OR drop
+/// `curr[a]` from `FormulaNode::Since(a, b)`. Re-running
+/// `cargo kani --harness proof_inductive_temporal_transition_laws_unbounded`
+/// MUST fail immediately with a counterexample.
+#[kani::proof]
+#[kani::unwind(8)]
+fn proof_inductive_temporal_transition_laws_unbounded() {
+    let selector: u8 = kani::any();
+    kani::assume(selector < 4);
+    let dag = build_symbolic_formula(selector);
+
+    let entity_id: u16 = kani::any();
+    let has_prev: bool = kani::any();
+    let prev: [bool; 6] = kani::any();
+
+    let pred_mask: u64 = kani::any();
+    let ev = KernelEvent {
+        entity_id,
+        pred_mask,
+    };
+
+    let mut monitor = StreamingMonitor::<2, 6>::from_single_entity_state(entity_id, has_prev, prev);
+    let verdict = monitor.step(&dag, ev);
+
+    assert!(!monitor.is_overflow());
+
+    let (has_prev_after, curr) = monitor
+        .entity_state(entity_id)
+        .expect("entity slot must remain occupied after step");
+
+    // Post-transition state invariants: `has_prev' == true` and `prev' == curr`.
+    assert!(has_prev_after);
+    assert_eq!(verdict, curr[dag.root()]);
+
+    // Verify exact inductive transition equation for EVERY active DAG node.
+    let mut i = 0;
+    while i < dag.len() {
+        let expected = match dag.node(i) {
+            FormulaNode::Atom(p) => ev.holds(p),
+            FormulaNode::Not(a) => !curr[a],
+            FormulaNode::And(a, b) => curr[a] && curr[b],
+            FormulaNode::Or(a, b) => curr[a] || curr[b],
+            FormulaNode::Yesterday(a) => has_prev && prev[a],
+            FormulaNode::Once(a) => curr[a] || (has_prev && prev[i]),
+            FormulaNode::Historically(a) => curr[a] && (!has_prev || prev[i]),
+            FormulaNode::Since(a, b) => curr[b] || (curr[a] && has_prev && prev[i]),
+        };
+        assert_eq!(curr[i], expected);
+        i += 1;
+    }
+
+    // Verify inactive trailing slots are cleared to false (no stale state leakage).
+    let mut j = dag.len();
+    while j < 6 {
+        assert!(!curr[j]);
+        j += 1;
+    }
+
+    // Anti-vacuity checks: prove both base case (k = 0) and inductive step (k >= 1)
+    // reach both `true` and `false` root verdicts across the symbolic DAGs.
+    kani::cover!(!has_prev && verdict);
+    kani::cover!(!has_prev && !verdict);
+    kani::cover!(has_prev && verdict);
+    kani::cover!(has_prev && !verdict);
 }

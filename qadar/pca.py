@@ -14,8 +14,10 @@ import base64
 import binascii
 import copy
 import functools
+import hashlib
 import inspect
 import json
+import secrets
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -27,6 +29,7 @@ import qadar_core
 from qadar.checker import RuleViolation
 from qadar.dsl import resolve_rules
 from qadar.ir import CanonicalEvent
+from qadar.store import InMemoryNonceStore, NonceStore
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,33 @@ class Verdict:
     violations: list[RuleViolation] = field(default_factory=list)
     rejected_attestations: list[RejectedAttestation] = field(default_factory=list)
     accepted_attestation_count: int = 0
+    receipt: dict[str, Any] | None = None
+
+
+def verify_receipt(
+    receipt: dict[str, Any],
+    receiver_pubkey_hex: str,
+) -> tuple[bool, str | None]:
+    """Verify a signed bilateral execution receipt via ``qadar_core.verify_receipt_json``.
+
+    Fail-closed: returns ``(True, None)`` only when the receipt parses as a
+    ``SignedExecutionReceipt`` and its Ed25519 signature strictly verifies
+    against ``receiver_pubkey_hex``; otherwise returns ``(False, error_message)``.
+    """
+    if not isinstance(receipt, Mapping):
+        return False, "receipt must be a dict"
+    if not isinstance(receiver_pubkey_hex, str) or not receiver_pubkey_hex.strip():
+        return False, "receiver_pubkey_hex must be a non-empty hex string"
+    try:
+        receipt_json = json.dumps(dict(receipt), separators=(",", ":"), sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        return False, f"invalid receipt JSON: {exc}"
+
+    raw_outcome = qadar_core.verify_receipt_json(receipt_json, receiver_pubkey_hex)
+    parsed = json.loads(raw_outcome)
+    valid = bool(parsed.get("valid", False))
+    error = parsed.get("error")
+    return valid, (None if error is None else str(error))
 
 
 def _format_rejection_message(verdict: Verdict) -> str:
@@ -149,6 +179,7 @@ class AttestationIssuer:
         nonce: str = "",
         status: str = "ok",
         action_hash: str = "",
+        kid: str = "",
     ) -> dict[str, Any]:
         """Mint an Ed25519-signed capability attestation envelope."""
         payload = {
@@ -168,6 +199,8 @@ class AttestationIssuer:
             json.dumps(payload),
         )
         envelope: dict[str, Any] = json.loads(signed_json)
+        if kid:
+            envelope["kid"] = kid
         return envelope
 
 
@@ -272,15 +305,102 @@ class ActionGuard:
         *,
         trusted_issuers: Mapping[str, str],
         rules: str | Path | list[dict[str, Any]],
+        nonce_store: NonceStore | None = None,
+        receiver_id: str = "",
+        receiver_signing_key: str = "",
     ) -> None:
         self.trusted_issuers: dict[str, str] = {str(k): str(v) for k, v in trusted_issuers.items()}
         self.rules: list[dict[str, Any]] = resolve_rules(rules)
-        self._consumed_nonces: set[tuple[str, str]] = set()
+        self._nonce_store: NonceStore = (
+            nonce_store if nonce_store is not None else InMemoryNonceStore()
+        )
+        self.receiver_id: str = str(receiver_id)
+        self._receiver_signing_key: str = str(receiver_signing_key)
+
+    @property
+    def nonce_store(self) -> NonceStore:
+        """Backing :class:`NonceStore` used for replay protection and receipt persistence."""
+        return self._nonce_store
 
     @property
     def consumed_nonces(self) -> frozenset[tuple[str, str]]:
         """Read-only view of consumed ``(issuer, nonce)`` pairs."""
-        return frozenset(self._consumed_nonces)
+        return frozenset(self._nonce_store.all_active(0))
+
+    def _mint_and_store_receipt(
+        self,
+        *,
+        tool: str,
+        entity_key: str,
+        state_hash: str,
+        action_hash: str,
+        executed_at: int,
+        attestations: list[dict[str, Any]],
+        allowed: bool,
+        violations: list[RuleViolation],
+        rejected: list[RejectedAttestation],
+        accepted_count: int,
+    ) -> dict[str, Any]:
+        canonical_bundle = json.dumps(
+            {"attestations": attestations},
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode("utf-8")
+        proof_bundle_hash = hashlib.sha256(canonical_bundle).hexdigest()
+
+        canonical_verdict = json.dumps(
+            {
+                "accepted_attestation_count": accepted_count,
+                "allowed": allowed,
+                "rejected_attestations": [
+                    {
+                        "index": r.index,
+                        "issuer": r.issuer,
+                        "nonce": r.nonce,
+                        "predicate": r.predicate,
+                        "reason": r.reason,
+                    }
+                    for r in rejected
+                ],
+                "violations": [
+                    {
+                        "entity_key": v.entity_key,
+                        "message": v.message,
+                        "rule_id": v.rule_id,
+                        "seq": v.seq,
+                        "violating_event_id": v.violating_event_id,
+                        "witness_event_ids": list(v.witness_event_ids),
+                    }
+                    for v in violations
+                ],
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode("utf-8")
+        verdict_hash = hashlib.sha256(canonical_verdict).hexdigest()
+
+        receipt_nonce = secrets.token_hex(16)
+        receipt_payload = {
+            "action_hash": action_hash,
+            "allowed": allowed,
+            "entity_key": entity_key,
+            "executed_at": executed_at,
+            "proof_bundle_hash": proof_bundle_hash,
+            "receipt_nonce": receipt_nonce,
+            "receiver_id": self.receiver_id,
+            "state_hash": state_hash,
+            "tool": tool,
+            "verdict_hash": verdict_hash,
+        }
+        signed_json = qadar_core.sign_receipt_json(
+            self._receiver_signing_key,
+            json.dumps(receipt_payload, separators=(",", ":"), sort_keys=True),
+        )
+        signed_receipt: dict[str, Any] = json.loads(signed_json)
+        self._nonce_store.store_receipt(receipt_nonce, signed_receipt, executed_at)
+        return signed_receipt
 
     def verify(
         self,
@@ -313,6 +433,7 @@ class ActionGuard:
                 else:
                     serialized_context.append(CanonicalEvent.from_dict(ev).to_dict())
 
+        active_nonces = self._nonce_store.all_active(effective_now)
         request = {
             "trusted_issuers": self.trusted_issuers,
             "attestations": attestations,
@@ -326,7 +447,7 @@ class ActionGuard:
             },
             "rules": self.rules,
             "now_epoch": effective_now,
-            "consumed_nonces": [[issuer, nonce] for issuer, nonce in sorted(self._consumed_nonces)],
+            "consumed_nonces": [[issuer, nonce] for issuer, nonce in active_nonces],
             "context_events": serialized_context,
         }
 
@@ -340,10 +461,12 @@ class ActionGuard:
         allowed = bool(parsed["allowed"])
         accepted_count = int(parsed.get("accepted_attestation_count", 0))
 
-        # Consume all accepted (issuer, nonce) pairs once the action is authorized
-        # so the same attestations can never be replayed on a subsequent call.
+        # Atomically record all accepted (issuer, nonce, exp) tuples once the
+        # action is authorized. If a concurrent thread or process already
+        # claimed a nonce, fail closed and reject the action.
         if allowed:
             rejected_indices = {r.index for r in rejected}
+            race_rejected: list[RejectedAttestation] = []
             for idx, att in enumerate(attestations):
                 if idx in rejected_indices:
                     continue
@@ -351,14 +474,66 @@ class ActionGuard:
                 if isinstance(payload, Mapping):
                     issuer = str(payload.get("issuer", ""))
                     nonce = str(payload.get("nonce", ""))
+                    predicate = str(payload.get("predicate", ""))
+                    exp = int(payload.get("exp", 0))
                     if issuer and nonce:
-                        self._consumed_nonces.add((issuer, nonce))
+                        recorded = self._nonce_store.record(
+                            issuer,
+                            nonce,
+                            exp,
+                            now_epoch=effective_now,
+                        )
+                        if not recorded:
+                            race_rejected.append(
+                                RejectedAttestation(
+                                    index=idx,
+                                    issuer=issuer,
+                                    predicate=predicate,
+                                    nonce=nonce,
+                                    reason="replay_nonce",
+                                )
+                            )
+                            break
+
+            if race_rejected:
+                allowed = False
+                rejected.extend(race_rejected)
+                accepted_count = max(0, accepted_count - len(race_rejected))
+                violations.append(
+                    RuleViolation(
+                        rule_id="replay_protection",
+                        entity_key=entity_key,
+                        violating_event_id=event_id,
+                        seq=0,
+                        message=(
+                            "Concurrent replay detected while committing consumed nonces; "
+                            "action rejected fail-closed"
+                        ),
+                        witness_event_ids=[f"att:{r.issuer}:{r.nonce}" for r in race_rejected],
+                    )
+                )
+
+        receipt: dict[str, Any] | None = None
+        if self._receiver_signing_key:
+            receipt = self._mint_and_store_receipt(
+                tool=tool,
+                entity_key=entity_key,
+                state_hash=state_hash,
+                action_hash=action_hash,
+                executed_at=effective_now,
+                attestations=attestations,
+                allowed=allowed,
+                violations=violations,
+                rejected=rejected,
+                accepted_count=accepted_count,
+            )
 
         return Verdict(
             allowed=allowed,
             violations=violations,
             rejected_attestations=rejected,
             accepted_attestation_count=accepted_count,
+            receipt=receipt,
         )
 
     def require_proof(

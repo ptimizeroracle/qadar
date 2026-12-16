@@ -1,8 +1,9 @@
 //! qadar-core crate root.
 //!
 //! Pure Rust temporal verification kernel (Past-Time FO-LTL over canonical
-//! agent trajectory events + Ed25519 Proof-Carrying Actions) exposed to Python
-//! via a minimal JSON-in/JSON-out PyO3 surface.
+//! agent trajectory events + Ed25519 / WebAuthn P-256 Proof-Carrying Actions +
+//! Signed Bilateral Execution Receipts) exposed to Python via a minimal
+//! JSON-in/JSON-out PyO3 surface and to JS/TS via wasm-bindgen.
 //!
 //! All domain logic lives in pure Rust modules with ZERO PyO3 dependency so
 //! Kani and proptest verify the engine directly without crossing FFI.
@@ -10,11 +11,16 @@
 
 pub mod attestation;
 pub mod ir;
+pub mod receipt;
 pub mod temporal;
 pub mod verify;
+pub mod webauthn;
 
 #[cfg(any(test, kani))]
 mod proofs;
+
+#[cfg(test)]
+mod fuzz_tests;
 
 #[cfg(any(feature = "python", feature = "wasm"))]
 use serde::Serialize;
@@ -25,19 +31,29 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 #[cfg(feature = "python")]
-use crate::attestation::{generate_keypair, sign_attestation, AttestationPayload};
+use crate::attestation::{
+    canonical_payload_bytes, generate_keypair, sign_attestation, AttestationPayload,
+};
 #[cfg(any(feature = "python", feature = "wasm"))]
 use crate::attestation::{verify_attestation, SignedAttestation};
 #[cfg(feature = "python")]
 use crate::ir::CanonicalEvent;
 #[cfg(feature = "python")]
+use crate::receipt::{sign_receipt, ExecutionReceiptPayload};
+#[cfg(any(feature = "python", feature = "wasm"))]
+use crate::receipt::{verify_receipt, SignedExecutionReceipt};
+#[cfg(feature = "python")]
 use crate::temporal::{evaluate_trace_rules, RuleSpec};
 #[cfg(feature = "python")]
 use crate::verify::{verify_action, VerifyActionRequest};
+#[cfg(feature = "python")]
+use crate::webauthn::payload_challenge_b64url;
+#[cfg(any(feature = "python", feature = "wasm"))]
+use crate::webauthn::{verify_webauthn_assertion, WebAuthnAssertion};
 
 #[cfg(any(feature = "python", feature = "wasm"))]
 #[derive(Serialize)]
-struct AttestationVerifyResponse {
+struct VerifyStatusResponse {
     valid: bool,
     error: Option<String>,
 }
@@ -47,21 +63,71 @@ fn verify_attestation_response(
     envelope_json: &str,
     pubkey_hex: &str,
     now_epoch: u64,
-) -> AttestationVerifyResponse {
+) -> VerifyStatusResponse {
     match serde_json::from_str::<SignedAttestation>(envelope_json) {
         Ok(envelope) => match verify_attestation(&envelope, pubkey_hex, now_epoch) {
-            Ok(()) => AttestationVerifyResponse {
+            Ok(()) => VerifyStatusResponse {
                 valid: true,
                 error: None,
             },
-            Err(err) => AttestationVerifyResponse {
+            Err(err) => VerifyStatusResponse {
                 valid: false,
                 error: Some(err.to_string()),
             },
         },
-        Err(err) => AttestationVerifyResponse {
+        Err(err) => VerifyStatusResponse {
             valid: false,
             error: Some(format!("invalid envelope_json: {err}")),
+        },
+    }
+}
+
+#[cfg(any(feature = "python", feature = "wasm"))]
+fn verify_webauthn_response(
+    assertion_json: &str,
+    pubkey_sec1_hex: &str,
+    expected_challenge_b64url: &str,
+    require_uv: bool,
+) -> VerifyStatusResponse {
+    match serde_json::from_str::<WebAuthnAssertion>(assertion_json) {
+        Ok(assertion) => match verify_webauthn_assertion(
+            &assertion,
+            pubkey_sec1_hex,
+            expected_challenge_b64url,
+            require_uv,
+        ) {
+            Ok(()) => VerifyStatusResponse {
+                valid: true,
+                error: None,
+            },
+            Err(err) => VerifyStatusResponse {
+                valid: false,
+                error: Some(err.to_string()),
+            },
+        },
+        Err(err) => VerifyStatusResponse {
+            valid: false,
+            error: Some(format!("invalid assertion_json: {err}")),
+        },
+    }
+}
+
+#[cfg(any(feature = "python", feature = "wasm"))]
+fn verify_receipt_response(receipt_json: &str, pubkey_hex: &str) -> VerifyStatusResponse {
+    match serde_json::from_str::<SignedExecutionReceipt>(receipt_json) {
+        Ok(receipt) => match verify_receipt(&receipt, pubkey_hex) {
+            Ok(()) => VerifyStatusResponse {
+                valid: true,
+                error: None,
+            },
+            Err(err) => VerifyStatusResponse {
+                valid: false,
+                error: Some(err.to_string()),
+            },
+        },
+        Err(err) => VerifyStatusResponse {
+            valid: false,
+            error: Some(format!("invalid receipt_json: {err}")),
         },
     }
 }
@@ -102,6 +168,65 @@ fn verify_attestation_json(
         .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
 }
 
+/// Verify a JSON-encoded `WebAuthnAssertion` against a SEC1 P-256 public key.
+///
+/// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+/// `{"valid": false, "error": "<reason>"}` on any parse/flag/crypto failure.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn verify_webauthn_json(
+    assertion_json: &str,
+    pubkey_sec1_hex: &str,
+    expected_challenge_b64url: &str,
+    require_uv: bool,
+) -> PyResult<String> {
+    let resp = verify_webauthn_response(
+        assertion_json,
+        pubkey_sec1_hex,
+        expected_challenge_b64url,
+        require_uv,
+    );
+    serde_json::to_string(&resp)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Compute the unpadded base64url SHA-256 WebAuthn challenge for a JSON-encoded
+/// `AttestationPayload` (canonicalized before hashing).
+#[cfg(feature = "python")]
+#[pyfunction]
+fn payload_challenge_b64url_py(payload_json: &str) -> PyResult<String> {
+    let payload: AttestationPayload = serde_json::from_str(payload_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid payload_json: {e}")))?;
+    let canonical = canonical_payload_bytes(&payload)
+        .map_err(|e| PyValueError::new_err(format!("canonicalization failed: {e}")))?;
+    Ok(payload_challenge_b64url(&canonical))
+}
+
+/// Sign a JSON-encoded `ExecutionReceiptPayload` with a 32-byte hex Ed25519 signing key.
+/// Returns a JSON-encoded `SignedExecutionReceipt`.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn sign_receipt_json(signing_key_hex: &str, payload_json: &str) -> PyResult<String> {
+    let payload: ExecutionReceiptPayload = serde_json::from_str(payload_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid payload_json: {e}")))?;
+    let signed = sign_receipt(signing_key_hex, &payload)
+        .map_err(|e| PyValueError::new_err(format!("receipt signing failed: {e}")))?;
+    serde_json::to_string(&signed)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Verify a JSON-encoded `SignedExecutionReceipt` against the receiver's Ed25519 pubkey hex.
+///
+/// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+/// `{"valid": false, "error": "<reason>"}` on any parse/crypto failure.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn verify_receipt_json(receipt_json: &str, pubkey_hex: &str) -> PyResult<String> {
+    let resp = verify_receipt_response(receipt_json, pubkey_hex);
+    serde_json::to_string(&resp)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
 /// Evaluate JSON-encoded `Vec<RuleSpec>` over JSON-encoded `Vec<CanonicalEvent>`.
 /// Returns JSON-encoded `TraceEvalResult`.
 #[cfg(feature = "python")]
@@ -137,6 +262,10 @@ fn qadar_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(keygen, m)?)?;
     m.add_function(wrap_pyfunction!(sign_attestation_json, m)?)?;
     m.add_function(wrap_pyfunction!(verify_attestation_json, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_webauthn_json, m)?)?;
+    m.add_function(wrap_pyfunction!(payload_challenge_b64url_py, m)?)?;
+    m.add_function(wrap_pyfunction!(sign_receipt_json, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_receipt_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_trace_json, m)?)?;
     m.add_function(wrap_pyfunction!(verify_action_json, m)?)?;
     Ok(())
@@ -150,7 +279,7 @@ pub mod wasm {
     use crate::ir::CanonicalEvent;
     use crate::temporal::{evaluate_trace_rules, RuleSpec};
     use crate::verify::{verify_action, VerifyActionRequest};
-    use crate::verify_attestation_response;
+    use crate::{verify_attestation_response, verify_receipt_response, verify_webauthn_response};
 
     /// Verify a JSON-encoded `VerifyActionRequest` (Proof-Carrying Action mode).
     /// Returns JSON-encoded `VerifyOutcome`.
@@ -195,6 +324,38 @@ pub mod wasm {
             .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
     }
 
+    /// Verify a JSON-encoded `WebAuthnAssertion` against a SEC1 P-256 public key.
+    ///
+    /// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+    /// `{"valid": false, "error": "<reason>"}` on any parse/flag/crypto failure.
+    #[wasm_bindgen]
+    pub fn wasm_verify_webauthn_json(
+        assertion_json: &str,
+        pubkey_sec1_hex: &str,
+        expected_challenge_b64url: &str,
+        require_uv: bool,
+    ) -> String {
+        let resp = verify_webauthn_response(
+            assertion_json,
+            pubkey_sec1_hex,
+            expected_challenge_b64url,
+            require_uv,
+        );
+        serde_json::to_string(&resp)
+            .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
+    }
+
+    /// Verify a JSON-encoded `SignedExecutionReceipt` against the receiver's Ed25519 pubkey hex.
+    ///
+    /// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+    /// `{"valid": false, "error": "<reason>"}` on any parse/crypto failure.
+    #[wasm_bindgen]
+    pub fn wasm_verify_receipt_json(receipt_json: &str, pubkey_hex: &str) -> String {
+        let resp = verify_receipt_response(receipt_json, pubkey_hex);
+        serde_json::to_string(&resp)
+            .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
+    }
+
     /// Return the `qadar-core` crate version string.
     #[wasm_bindgen]
     pub fn wasm_version() -> String {
@@ -232,5 +393,41 @@ mod tests {
         let verify_json =
             verify_attestation_json(&signed_json, &pk, 1_765_000_000).expect("verify");
         assert!(verify_json.contains("\"valid\":true"));
+
+        // Challenge helper + WebAuthn JSON verification round-trip.
+        let challenge = payload_challenge_b64url_py(payload_json).expect("challenge");
+        assert_eq!(challenge.len(), 43);
+        let p256_sk = "5555555555555555555555555555555555555555555555555555555555555555";
+        let p256_pk = crate::webauthn::p256_pubkey_sec1_hex_from_secret(p256_sk).expect("p256 pk");
+        let assertion = crate::webauthn::sign_webauthn_assertion(
+            p256_sk,
+            "qadar.local",
+            "https://qadar.local",
+            &challenge,
+            crate::webauthn::AUTH_DATA_FLAG_UP | crate::webauthn::AUTH_DATA_FLAG_UV,
+            1,
+            true,
+        )
+        .expect("wa sign");
+        let wa_json = serde_json::to_string(&assertion).expect("wa json");
+        let wa_verify = verify_webauthn_json(&wa_json, &p256_pk, &challenge, true).expect("wa ver");
+        assert!(wa_verify.contains("\"valid\":true"));
+
+        // Bilateral execution receipt round-trip.
+        let receipt_payload_json = r#"{
+            "action_hash": "a1",
+            "allowed": true,
+            "entity_key": "payments",
+            "executed_at": 1765000001,
+            "proof_bundle_hash": "b1",
+            "receipt_nonce": "rn1",
+            "receiver_id": "srv-eu1",
+            "state_hash": "sha:abc",
+            "tool": "deploy.prod",
+            "verdict_hash": "v1"
+        }"#;
+        let signed_rcpt = sign_receipt_json(&sk, receipt_payload_json).expect("sign receipt");
+        let verify_rcpt = verify_receipt_json(&signed_rcpt, &pk).expect("verify receipt");
+        assert!(verify_rcpt.contains("\"valid\":true"));
     }
 }

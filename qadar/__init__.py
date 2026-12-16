@@ -26,7 +26,10 @@ from qadar.pca import (
     ProofRejectedError,
     RejectedAttestation,
     Verdict,
+    verify_receipt,
 )
+from qadar.store import InMemoryNonceStore, NonceStore, SQLiteNonceStore
+from qadar.webauthn import WebAuthnApprovalServer, compute_webauthn_challenge
 
 __version__ = "0.2.0.dev0"
 
@@ -40,26 +43,32 @@ __all__ = [
     "CheckResult",
     "ContractMonitor",
     "Finding",
+    "InMemoryNonceStore",
     "LogBeforeDestructiveMonitor",
     "MonitorSet",
     "NoActAfterFailureMonitor",
+    "NonceStore",
     "ProofBundle",
     "ProofRejectedError",
     "RejectedAttestation",
     "RuleViolation",
+    "SQLiteNonceStore",
     "Tier",
     "ToolCallEvent",
     "TraceParseError",
     "Verdict",
     "Violation",
+    "WebAuthnApprovalServer",
     "__version__",
     "attest_command",
     "check_events",
     "check_file",
     "compile_rules_toml",
     "compute_git_tree_hash",
+    "compute_webauthn_challenge",
     "load_trace",
     "parse_claude_jsonl",
     "parse_otlp_json",
     "resolve_rules",
+    "verify_receipt",
 ]

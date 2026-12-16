@@ -174,7 +174,15 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
         let predicate = &att.payload.predicate;
         let nonce = &att.payload.nonce;
 
-        let expected_pubkey_hex = req.trusted_issuers.get(issuer);
+        // Key rotation lookup: if `att.kid` is non-empty, require an exact
+        // `<issuer>#<kid>` entry in `trusted_issuers` (never silently falling
+        // back to `<issuer>`). Fall back to `<issuer>` ONLY when `att.kid` is empty.
+        let lookup_key = if !att.kid.is_empty() {
+            format!("{issuer}#{}", att.kid)
+        } else {
+            issuer.clone()
+        };
+        let expected_pubkey_hex = req.trusted_issuers.get(&lookup_key);
         let issuer_trusted = expected_pubkey_hex.is_some();
         let nonce_present = !nonce.trim().is_empty();
 
@@ -623,5 +631,213 @@ mod tests {
         let out = verify_action(&req);
         assert!(!out.allowed);
         assert_eq!(out.violations.len(), 1);
+    }
+
+    #[test]
+    fn kid_key_rotation_and_no_silent_fallback() {
+        let (ci_sk_v1, ci_pk_v1) = generate_keypair();
+        let (ci_sk_v2, ci_pk_v2) = generate_keypair();
+        let (hu_sk, hu_pk) = generate_keypair();
+
+        let mut trusted = BTreeMap::new();
+        trusted.insert("ci-runner".to_string(), ci_pk_v1);
+        trusted.insert("ci-runner#2026-q4".to_string(), ci_pk_v2);
+        trusted.insert("human-approver".to_string(), hu_pk);
+
+        // 1. Valid rotated kid key succeeds.
+        let mut rotated_ci = mk_att(AttSpec {
+            sk: &ci_sk_v2,
+            issuer: "ci-runner",
+            predicate: "tests_passed",
+            entity_key: "payments",
+            state_hash: "sha:def456",
+            seq: 1,
+            exp: 2_000_000_000,
+            nonce: "n1",
+        });
+        rotated_ci.kid = "2026-q4".to_string();
+
+        let human = mk_att(AttSpec {
+            sk: &hu_sk,
+            issuer: "human-approver",
+            predicate: "human_approved",
+            entity_key: "payments",
+            state_hash: "sha:def456",
+            seq: 2,
+            exp: 2_000_000_000,
+            nonce: "n2",
+        });
+
+        let req_ok = VerifyActionRequest {
+            trusted_issuers: trusted.clone(),
+            attestations: vec![rotated_ci, human.clone()],
+            target_action: TargetAction {
+                tool: "deploy.prod".to_string(),
+                entity_key: "payments".to_string(),
+                state_hash: "sha:def456".to_string(),
+                run_id: "r1".to_string(),
+                event_id: "deploy-1".to_string(),
+                action_hash: String::new(),
+            },
+            rules: vec![deploy_rule()],
+            now_epoch: 1_765_000_000,
+            consumed_nonces: vec![],
+            context_events: vec![],
+        };
+        let out_ok = verify_action(&req_ok);
+        assert!(out_ok.allowed);
+        assert_eq!(out_ok.accepted_attestation_count, 2);
+
+        // 2. Explicit unknown `kid` MUST NOT silently fall back to `ci-runner` v1 key!
+        let mut unknown_kid_ci = mk_att(AttSpec {
+            sk: &ci_sk_v1,
+            issuer: "ci-runner",
+            predicate: "tests_passed",
+            entity_key: "payments",
+            state_hash: "sha:def456",
+            seq: 1,
+            exp: 2_000_000_000,
+            nonce: "n3",
+        });
+        unknown_kid_ci.kid = "revoked-2025".to_string();
+
+        let req_bad = VerifyActionRequest {
+            trusted_issuers: trusted,
+            attestations: vec![unknown_kid_ci, human],
+            target_action: TargetAction {
+                tool: "deploy.prod".to_string(),
+                entity_key: "payments".to_string(),
+                state_hash: "sha:def456".to_string(),
+                run_id: "r1".to_string(),
+                event_id: "deploy-2".to_string(),
+                action_hash: String::new(),
+            },
+            rules: vec![deploy_rule()],
+            now_epoch: 1_765_000_000,
+            consumed_nonces: vec![],
+            context_events: vec![],
+        };
+        let out_bad = verify_action(&req_bad);
+        assert!(!out_bad.allowed);
+        assert_eq!(out_bad.rejected_attestations.len(), 1);
+        assert_eq!(out_bad.rejected_attestations[0].reason, "unknown_issuer");
+    }
+
+    #[test]
+    fn webauthn_es256_hardware_passkey_approval_end_to_end() {
+        use crate::attestation::{canonical_payload_bytes, ALG_WEBAUTHN_ES256};
+        use crate::webauthn::{
+            p256_pubkey_sec1_hex_from_secret, payload_challenge_b64url, sign_webauthn_assertion,
+            AUTH_DATA_FLAG_UP, AUTH_DATA_FLAG_UV,
+        };
+
+        let (ci_sk, ci_pk) = generate_keypair();
+        let yubikey_sk = "3333333333333333333333333333333333333333333333333333333333333333";
+        let yubikey_pk = p256_pubkey_sec1_hex_from_secret(yubikey_sk).expect("p256 pk");
+
+        let mut trusted = BTreeMap::new();
+        trusted.insert("ci-runner".to_string(), ci_pk);
+        trusted.insert("human-approver#yubikey-1".to_string(), yubikey_pk);
+
+        let human_payload = AttestationPayload {
+            action_hash: String::new(),
+            entity_key: "payments".to_string(),
+            exp: 2_000_000_000,
+            issuer: "human-approver".to_string(),
+            nonce: "hw-n1".to_string(),
+            predicate: "human_approved".to_string(),
+            run_id: "r1".to_string(),
+            seq: 2,
+            state_hash: "sha:def456".to_string(),
+            status: EventStatus::Ok,
+        };
+        let canonical = canonical_payload_bytes(&human_payload).expect("canonical");
+        let challenge = payload_challenge_b64url(&canonical);
+        let assertion = sign_webauthn_assertion(
+            yubikey_sk,
+            "qadar.local",
+            "https://qadar.local",
+            &challenge,
+            AUTH_DATA_FLAG_UP | AUTH_DATA_FLAG_UV,
+            7,
+            true,
+        )
+        .expect("webauthn sign");
+
+        let hw_att = SignedAttestation {
+            payload: human_payload,
+            signature_hex: String::new(),
+            alg: ALG_WEBAUTHN_ES256.to_string(),
+            kid: "yubikey-1".to_string(),
+            webauthn: Some(assertion),
+        };
+
+        let req = VerifyActionRequest {
+            trusted_issuers: trusted.clone(),
+            attestations: vec![
+                mk_att(AttSpec {
+                    sk: &ci_sk,
+                    issuer: "ci-runner",
+                    predicate: "tests_passed",
+                    entity_key: "payments",
+                    state_hash: "sha:def456",
+                    seq: 1,
+                    exp: 2_000_000_000,
+                    nonce: "n1",
+                }),
+                hw_att.clone(),
+            ],
+            target_action: TargetAction {
+                tool: "deploy.prod".to_string(),
+                entity_key: "payments".to_string(),
+                state_hash: "sha:def456".to_string(),
+                run_id: "r1".to_string(),
+                event_id: "deploy-hw".to_string(),
+                action_hash: String::new(),
+            },
+            rules: vec![deploy_rule()],
+            now_epoch: 1_765_000_000,
+            consumed_nonces: vec![],
+            context_events: vec![],
+        };
+
+        let out = verify_action(&req);
+        assert!(out.allowed);
+        assert_eq!(out.accepted_attestation_count, 2);
+
+        // Tampering the payload invalidates the WebAuthn challenge binding -> denied!
+        let mut tampered_hw = hw_att;
+        tampered_hw.payload.entity_key = "billing".to_string();
+        let req_tampered = VerifyActionRequest {
+            trusted_issuers: trusted,
+            attestations: vec![
+                mk_att(AttSpec {
+                    sk: &ci_sk,
+                    issuer: "ci-runner",
+                    predicate: "tests_passed",
+                    entity_key: "payments",
+                    state_hash: "sha:def456",
+                    seq: 1,
+                    exp: 2_000_000_000,
+                    nonce: "n1",
+                }),
+                tampered_hw,
+            ],
+            target_action: TargetAction {
+                tool: "deploy.prod".to_string(),
+                entity_key: "payments".to_string(),
+                state_hash: "sha:def456".to_string(),
+                run_id: "r1".to_string(),
+                event_id: "deploy-hw-tampered".to_string(),
+                action_hash: String::new(),
+            },
+            rules: vec![deploy_rule()],
+            now_epoch: 1_765_000_000,
+            consumed_nonces: vec![],
+            context_events: vec![],
+        };
+        let out_tampered = verify_action(&req_tampered);
+        assert!(!out_tampered.allowed);
+        assert_eq!(out_tampered.rejected_attestations.len(), 1);
     }
 }

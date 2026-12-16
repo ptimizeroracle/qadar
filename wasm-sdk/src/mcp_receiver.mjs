@@ -1,0 +1,326 @@
+#!/usr/bin/env node
+/**
+ * Line-delimited JSON-RPC 2.0 MCP Receiver Server backed by qadar-core WASM.
+ *
+ * Exposes `deploy.prod` and verifies `params._meta.qadar_proof` per PCAA SPEC §3.2
+ * before executing any side effect. Rejects unauthorized calls with JSON-RPC
+ * error code `-32001` (`ProofRejected`).
+ *
+ * Configuration via environment variables:
+ * - `QADAR_TRUSTED_ISSUERS`: JSON object mapping issuer_id -> 64-char hex Ed25519 pubkey
+ * - `QADAR_NOW_EPOCH`: optional Unix epoch seconds override for deterministic testing
+ */
+import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+
+import { QadarWasmGuard, wasmVersion } from "./verifier.mjs";
+
+export const PROOF_REJECTED_CODE = -32001;
+
+export const DEPLOY_PROD_RULE = Object.freeze({
+  rule_id: "proof_carrying_deploy",
+  description:
+    "deploy.prod requires verified tests_passed (ci-runner) and human_approved (human-approver) for matching state_hash",
+  trigger: {
+    tool: "deploy.prod",
+  },
+  require: {
+    op: "and",
+    left: {
+      op: "once",
+      child: {
+        op: "atom",
+        matcher: {
+          kind: "attestation",
+          tool: "tests_passed",
+          status: "ok",
+          issuer: "ci-runner",
+          require_verified_sig: true,
+        },
+      },
+    },
+    right: {
+      op: "once",
+      child: {
+        op: "atom",
+        matcher: {
+          kind: "attestation",
+          tool: "human_approved",
+          status: "ok",
+          issuer: "human-approver",
+          require_verified_sig: true,
+        },
+      },
+    },
+  },
+  match_state_hash: true,
+});
+
+function formatRejectionSummary(verdict) {
+  const parts = [];
+  if (Array.isArray(verdict.violations) && verdict.violations.length > 0) {
+    parts.push(
+      `violations: ${verdict.violations.map((v) => `[${v.rule_id}] ${v.message}`).join("; ")}`,
+    );
+  }
+  if (Array.isArray(verdict.rejected_attestations) && verdict.rejected_attestations.length > 0) {
+    parts.push(
+      `rejected attestations: ${verdict.rejected_attestations
+        .map((r) => `${r.issuer}/${r.predicate} (${r.reason})`)
+        .join("; ")}`,
+    );
+  }
+  return parts.length > 0
+    ? `ProofRejected: ${parts.join(" | ")}`
+    : "ProofRejected: action rejected by QadarWasmGuard";
+}
+
+function makeError(id, code, message, data) {
+  const error = { code, message };
+  if (data !== undefined) {
+    error.data = data;
+  }
+  return { jsonrpc: "2.0", id: id ?? null, error };
+}
+
+function makeResult(id, result) {
+  return { jsonrpc: "2.0", id, result };
+}
+
+/**
+ * Create a stateless JSON-RPC request handler backed by a stateful QadarWasmGuard.
+ *
+ * @param {{ trustedIssuers: Record<string, string>, nowEpoch?: number | null, rules?: Array<Record<string, unknown>> }} config
+ */
+export function createMcpHandler({
+  trustedIssuers,
+  nowEpoch = null,
+  rules = [DEPLOY_PROD_RULE],
+}) {
+  const guard = new QadarWasmGuard({ trustedIssuers, rules });
+  const version = wasmVersion();
+
+  return function handleMessage(msg) {
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) {
+      return makeError(null, -32600, "Invalid Request: expected JSON-RPC object");
+    }
+
+    const { jsonrpc, id, method, params } = msg;
+    const isNotification = id === undefined;
+
+    if (jsonrpc !== "2.0" || typeof method !== "string") {
+      return isNotification
+        ? null
+        : makeError(id, -32600, "Invalid Request: expected jsonrpc '2.0' and string method");
+    }
+
+    // Notifications (no id) require no response per JSON-RPC 2.0.
+    if (method === "notifications/initialized" || method.startsWith("notifications/")) {
+      return null;
+    }
+
+    if (method === "initialize") {
+      return makeResult(id, {
+        protocolVersion: "2024-11-05",
+        capabilities: {
+          tools: {},
+        },
+        serverInfo: {
+          name: "qadar-wasm-mcp-receiver",
+          version,
+        },
+      });
+    }
+
+    if (method === "ping") {
+      return makeResult(id, {});
+    }
+
+    if (method === "tools/list") {
+      return makeResult(id, {
+        tools: [
+          {
+            name: "deploy.prod",
+            description:
+              "Deploy a service artifact to production. Requires a valid PCAA ProofBundle in params._meta.qadar_proof.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                service: {
+                  type: "string",
+                  description: "Target service entity key (e.g. 'payments')",
+                },
+                commit_sha: {
+                  type: "string",
+                  description: "Artifact/commit digest bound to attestations (e.g. 'sha:bbb222')",
+                },
+                run_id: {
+                  type: "string",
+                  description: "Optional trajectory or workflow run identifier",
+                },
+              },
+              required: ["service", "commit_sha"],
+            },
+          },
+        ],
+      });
+    }
+
+    if (method === "tools/call") {
+      if (typeof params !== "object" || params === null || Array.isArray(params)) {
+        return makeError(id, -32602, "Invalid params: expected object");
+      }
+
+      const toolName = params.name;
+      if (toolName !== "deploy.prod") {
+        return makeError(id, -32602, `Unknown tool: ${String(toolName)}`);
+      }
+
+      const args =
+        typeof params.arguments === "object" && params.arguments !== null && !Array.isArray(params.arguments)
+          ? params.arguments
+          : {};
+      const service = typeof args.service === "string" ? args.service : "";
+      const commitSha = typeof args.commit_sha === "string" ? args.commit_sha : "";
+      const runId = typeof args.run_id === "string" ? args.run_id : "";
+
+      if (!service || !commitSha) {
+        return makeError(
+          id,
+          -32602,
+          "Invalid params: deploy.prod requires non-empty string arguments 'service' and 'commit_sha'",
+        );
+      }
+
+      const meta =
+        typeof params._meta === "object" && params._meta !== null && !Array.isArray(params._meta)
+          ? params._meta
+          : {};
+      const hasProof = Object.prototype.hasOwnProperty.call(meta, "qadar_proof") && meta.qadar_proof !== null && meta.qadar_proof !== undefined;
+      const rawProof = hasProof ? meta.qadar_proof : null;
+      const contextEvents = Array.isArray(meta.context_events) ? meta.context_events : [];
+
+      const effectiveNow =
+        nowEpoch !== null && nowEpoch !== undefined
+          ? nowEpoch
+          : Math.floor(Date.now() / 1000);
+
+      const t0 = process.hrtime.bigint();
+      const verdict = guard.verify({
+        tool: "deploy.prod",
+        entityKey: service,
+        stateHash: commitSha,
+        proof: rawProof,
+        nowEpoch: effectiveNow,
+        runId,
+        contextEvents,
+      });
+      const verifyLatencyUs = Number(process.hrtime.bigint() - t0) / 1000;
+
+      // Fail closed if either proof was absent or verification denied the action.
+      if (!hasProof || verdict.allowed !== true) {
+        return makeError(id, PROOF_REJECTED_CODE, formatRejectionSummary(verdict), {
+          code: "ProofRejected",
+          allowed: false,
+          missing_proof: !hasProof,
+          violations: verdict.violations ?? [],
+          rejected_attestations: verdict.rejected_attestations ?? [],
+          accepted_attestation_count: verdict.accepted_attestation_count ?? 0,
+          verify_latency_us: verifyLatencyUs,
+        });
+      }
+
+      // Side effect executes ONLY when verdict.allowed === true.
+      const payload = {
+        deployed: true,
+        service,
+        commit_sha: commitSha,
+        run_id: runId,
+        accepted_attestation_count: verdict.accepted_attestation_count,
+        verify_latency_us: verifyLatencyUs,
+        kernel: "qadar-core-wasm",
+        kernel_version: version,
+      };
+
+      return makeResult(id, {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(payload),
+          },
+        ],
+        structuredContent: payload,
+        isError: false,
+      });
+    }
+
+    return isNotification ? null : makeError(id, -32601, `Method not found: ${method}`);
+  };
+}
+
+function parseTrustedIssuersFromEnv() {
+  const raw = process.env.QADAR_TRUSTED_ISSUERS;
+  if (!raw || raw.trim().length === 0) {
+    return {};
+  }
+  const parsed = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("QADAR_TRUSTED_ISSUERS must be a JSON object");
+  }
+  return parsed;
+}
+
+function parseNowEpochFromEnv() {
+  const raw = process.env.QADAR_NOW_EPOCH;
+  if (!raw || raw.trim().length === 0) {
+    return null;
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error("QADAR_NOW_EPOCH must be a non-negative integer");
+  }
+  return parsed;
+}
+
+function startStdioServer() {
+  let trustedIssuers;
+  let nowEpoch;
+  try {
+    trustedIssuers = parseTrustedIssuersFromEnv();
+    nowEpoch = parseNowEpochFromEnv();
+  } catch (err) {
+    process.stderr.write(`[qadar-wasm-mcp] startup error: ${err.message}\n`);
+    process.exit(1);
+  }
+
+  const handleMessage = createMcpHandler({ trustedIssuers, nowEpoch });
+  const rl = readline.createInterface({
+    input: process.stdin,
+    crlfDelay: Infinity,
+  });
+
+  rl.on("line", (line) => {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return;
+
+    let response;
+    try {
+      const msg = JSON.parse(trimmed);
+      response = handleMessage(msg);
+    } catch (err) {
+      response = makeError(null, -32700, `Parse error: ${err.message}`);
+    }
+
+    if (response !== null && response !== undefined) {
+      process.stdout.write(`${JSON.stringify(response)}\n`);
+    }
+  });
+}
+
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
+) {
+  startStdioServer();
+}

@@ -1,25 +1,35 @@
-"""Command-line interface for Qadar v0.2 trajectory auditing.
+"""Command-line interface for Qadar v0.2 trajectory auditing and command attestation.
 
 Usage::
 
     qadar check --rules builtin:coding-agent path/to/session.jsonl
     python -m qadar.cli check --rules builtin:support-agent path/to/otlp.json
+    qadar keygen --issuer ci-runner --out-dir ./keys
+    qadar attest-cmd --key ./keys/ci-runner.key --issuer ci-runner \\
+        --predicate tests_passed --entity payments --out proof.json -- pytest
 
 Exit codes:
-- ``0``: Trace passed all temporal policy rules.
-- ``1``: One or more policy violations detected.
-- ``2``: Parse error, unreadable file, invalid rules, or CLI usage error (fail-closed).
+- ``0``: Trace passed all temporal policy rules / keygen or attestation succeeded.
+- ``1``: Policy violation detected, or attested command failed / mutated working tree.
+- ``2``: Parse error, unreadable file, missing/invalid key, invalid rules, or CLI usage error.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import sys
 from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
+import qadar_core
+
+from qadar.attester import attest_command, load_issuer_from_key_file, save_keypair
 from qadar.checker import check_file
 from qadar.ir import TraceParseError
+from qadar.pca import ProofBundle
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -48,7 +58,232 @@ def _build_parser() -> argparse.ArgumentParser:
         "trace_path",
         help="Path to a Claude Code JSONL or OTLP gen_ai.* JSON trace file.",
     )
+
+    keygen_parser = subparsers.add_parser(
+        "keygen",
+        help="Generate an Ed25519 issuer keypair (<issuer>.key with 0600 perms and <issuer>.pub).",
+    )
+    keygen_parser.add_argument(
+        "--issuer",
+        required=True,
+        help="Issuer identifier (e.g. ci-runner, human-approver).",
+    )
+    keygen_parser.add_argument(
+        "--out-dir",
+        required=True,
+        help="Directory where <issuer>.key and <issuer>.pub will be written.",
+    )
+
+    attest_parser = subparsers.add_parser(
+        "attest-cmd",
+        help="Run a command and mint a state-bound Ed25519 attestation on clean pass.",
+    )
+    attest_parser.add_argument(
+        "--key",
+        required=True,
+        help="Path to the issuer Ed25519 signing key file (.key).",
+    )
+    attest_parser.add_argument(
+        "--issuer",
+        required=True,
+        help="Issuer identifier matching the signing key.",
+    )
+    attest_parser.add_argument(
+        "--predicate",
+        required=True,
+        help="Attestation predicate (e.g. tests_passed, lint_passed).",
+    )
+    attest_parser.add_argument(
+        "--entity",
+        required=True,
+        help="Entity key bound into the attestation (e.g. payments).",
+    )
+    attest_parser.add_argument(
+        "--repo",
+        default=".",
+        help="Repository working tree directory (default: current working directory).",
+    )
+    attest_parser.add_argument(
+        "--run-id",
+        default=None,
+        help="Run identifier embedded in the attestation (default: auto-generated).",
+    )
+    attest_parser.add_argument(
+        "--seq",
+        type=int,
+        default=1,
+        help="Logical sequence number for the attestation (default: 1).",
+    )
+    attest_parser.add_argument(
+        "--ttl",
+        type=int,
+        default=3600,
+        help="Attestation validity window in seconds (default: 3600).",
+    )
+    attest_parser.add_argument(
+        "--out",
+        default=None,
+        help="Path to write or append the attestation into a ProofBundle JSON file.",
+    )
+    attest_parser.add_argument(
+        "cmd",
+        nargs=argparse.REMAINDER,
+        help="Command to execute (separate from flags with --).",
+    )
+
     return parser
+
+
+def _write_attestation_bundle(out_path: Path, attestation: dict[str, Any]) -> None:
+    """Write or append ``attestation`` into a ProofBundle JSON file at ``out_path``."""
+    if out_path.exists():
+        raw = out_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            bundle = ProofBundle([attestation])
+        else:
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Existing --out file {out_path} is not valid JSON: {exc}"
+                ) from exc
+            if isinstance(parsed, dict) and "attestations" in parsed:
+                bundle = ProofBundle.from_json(raw)
+                bundle.add(attestation)
+            elif isinstance(parsed, dict) and "payload" in parsed and "signature_hex" in parsed:
+                bundle = ProofBundle([parsed, attestation])
+            else:
+                raise ValueError(
+                    f"Existing --out file {out_path} is neither a ProofBundle nor an attestation"
+                )
+    else:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        bundle = ProofBundle([attestation])
+
+    out_path.write_text(
+        json.dumps({"attestations": bundle.attestations}, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _handle_check(args: argparse.Namespace) -> int:
+    try:
+        result = check_file(args.trace_path, rules=args.rules)
+    except (TraceParseError, ValueError, OSError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        payload = {
+            "passed": result.passed,
+            "event_count": result.event_count,
+            "violations": [
+                {
+                    "rule_id": v.rule_id,
+                    "entity_key": v.entity_key,
+                    "violating_event_id": v.violating_event_id,
+                    "seq": v.seq,
+                    "message": v.message,
+                    "witness_event_ids": v.witness_event_ids,
+                }
+                for v in result.violations
+            ],
+        }
+        print(json.dumps(payload, indent=2))
+    elif result.passed:
+        print(f"PASS ({result.event_count} events checked, 0 violations)")
+    else:
+        print(f"FAIL ({result.event_count} events checked, {len(result.violations)} violation(s)):")
+        for v in result.violations:
+            witness = ", ".join(v.witness_event_ids)
+            print(
+                f"  - [{v.rule_id}] entity={v.entity_key} event={v.violating_event_id} "
+                f"witness=[{witness}]: {v.message}"
+            )
+
+    return 0 if result.passed else 1
+
+
+def _handle_keygen(args: argparse.Namespace) -> int:
+    try:
+        signing_key_hex, public_key_hex = qadar_core.keygen()
+        key_path, pub_path = save_keypair(
+            args.issuer,
+            signing_key_hex,
+            public_key_hex,
+            args.out_dir,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    summary = {
+        "issuer": args.issuer,
+        "key_path": str(key_path),
+        "public_key_hex": public_key_hex,
+        "public_key_path": str(pub_path),
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def _handle_attest_cmd(args: argparse.Namespace) -> int:
+    cmd = list(args.cmd)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        print("qadar: error: attest-cmd requires a command after --", file=sys.stderr)
+        return 2
+
+    run_id = args.run_id if args.run_id is not None else f"cli-{secrets.token_hex(8)}"
+
+    try:
+        issuer = load_issuer_from_key_file(args.issuer, args.key)
+        result = attest_command(
+            cmd,
+            issuer=issuer,
+            predicate=args.predicate,
+            entity_key=args.entity,
+            repo_dir=args.repo,
+            run_id=run_id,
+            seq=args.seq,
+            ttl_seconds=args.ttl,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    if not result.passed or result.attestation is None:
+        reasons: list[str] = []
+        if result.returncode != 0:
+            reasons.append(f"command exited with code {result.returncode}")
+        if result.mutated_during_run:
+            reasons.append(
+                f"working tree mutated during run ({result.tree_hash_before} -> {result.tree_hash_after})"
+            )
+        reason_text = "; ".join(reasons) if reasons else "attestation rejected"
+        print(f"qadar: attest-cmd failed: {reason_text}", file=sys.stderr)
+        return 1
+
+    if args.out is not None:
+        try:
+            _write_attestation_bundle(Path(args.out), result.attestation)
+        except (ValueError, OSError) as exc:
+            print(f"qadar: error: {exc}", file=sys.stderr)
+            return 2
+
+    summary: dict[str, Any] = {
+        "attestation": result.attestation,
+        "mutated_during_run": result.mutated_during_run,
+        "passed": result.passed,
+        "returncode": result.returncode,
+        "tree_hash_after": result.tree_hash_after,
+        "tree_hash_before": result.tree_hash_before,
+    }
+    if args.out is not None:
+        summary["out"] = str(Path(args.out))
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -61,43 +296,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return code
 
     if args.command == "check":
-        try:
-            result = check_file(args.trace_path, rules=args.rules)
-        except (TraceParseError, ValueError, OSError) as exc:
-            print(f"qadar: error: {exc}", file=sys.stderr)
-            return 2
-
-        if args.as_json:
-            payload = {
-                "passed": result.passed,
-                "event_count": result.event_count,
-                "violations": [
-                    {
-                        "rule_id": v.rule_id,
-                        "entity_key": v.entity_key,
-                        "violating_event_id": v.violating_event_id,
-                        "seq": v.seq,
-                        "message": v.message,
-                        "witness_event_ids": v.witness_event_ids,
-                    }
-                    for v in result.violations
-                ],
-            }
-            print(json.dumps(payload, indent=2))
-        elif result.passed:
-            print(f"PASS ({result.event_count} events checked, 0 violations)")
-        else:
-            print(
-                f"FAIL ({result.event_count} events checked, {len(result.violations)} violation(s)):"
-            )
-            for v in result.violations:
-                witness = ", ".join(v.witness_event_ids)
-                print(
-                    f"  - [{v.rule_id}] entity={v.entity_key} event={v.violating_event_id} "
-                    f"witness=[{witness}]: {v.message}"
-                )
-
-        return 0 if result.passed else 1
+        return _handle_check(args)
+    if args.command == "keygen":
+        return _handle_keygen(args)
+    if args.command == "attest-cmd":
+        return _handle_attest_cmd(args)
 
     return 2
 

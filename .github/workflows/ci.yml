@@ -50,7 +50,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
   wasm-core:
-    name: WASM core (wasm32-unknown-unknown)
+    name: WASM core + Node.js SDK conformance
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,12 +58,20 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Run cargo clippy (wasm32)
         working-directory: qadar-core
         run: cargo clippy --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
-      - name: Build release WASM artifact
-        working-directory: qadar-core
-        run: cargo build --release --target wasm32-unknown-unknown --no-default-features --features wasm
+      - name: Install wasm-bindgen-cli (matching Cargo.lock)
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.130
+      - name: Build WASM bindings (wasm-sdk)
+        working-directory: wasm-sdk
+        run: npm run build
+      - name: Run Node.js WASM conformance & MCP receiver tests
+        working-directory: wasm-sdk
+        run: npm test
 
   kani:
     name: Kani formal verification

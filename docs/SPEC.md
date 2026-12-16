@@ -337,8 +337,16 @@ valid_env = {
     },
     "signature_hex": sig,
 }
-assert json.loads(qadar_core.verify_attestation_json(json.dumps(valid_env), pk, 1765000000))["valid"] is True
+assert (
+    json.loads(qadar_core.verify_attestation_json(json.dumps(valid_env), pk, 1765000000))["valid"]
+    is True
+)
 
-valid_env["payload"]["state_hash"] = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-assert json.loads(qadar_core.verify_attestation_json(json.dumps(valid_env), pk, 1765000000))["valid"] is False
+valid_env["payload"]["state_hash"] = (
+    "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)
+assert (
+    json.loads(qadar_core.verify_attestation_json(json.dumps(valid_env), pk, 1765000000))["valid"]
+    is False
+)
 ```

@@ -56,9 +56,7 @@ BUILTIN_PACKS: dict[str, list[dict[str, Any]]] = {
     "coding-agent": [
         {
             "rule_id": "test_after_last_edit",
-            "description": (
-                "git push requires a passing test run after the most recent code edit"
-            ),
+            "description": ("git push requires a passing test run after the most recent code edit"),
             "trigger": {"tool": "Bash:git_push"},
             "require": _or(
                 _historically(_not(_atom({"tool": "Edit"}))),
@@ -149,7 +147,9 @@ def _as_str_list(value: Any, field_name: str) -> list[str]:
     raise ValueError(f"TOML field '{field_name}' must be a string or list of strings")
 
 
-def _build_single_matcher(spec: Mapping[str, Any], tool_override: str | None = None) -> dict[str, Any]:
+def _build_single_matcher(
+    spec: Mapping[str, Any], tool_override: str | None = None
+) -> dict[str, Any]:
     matcher: dict[str, Any] = {}
     if tool_override is not None:
         matcher["tool"] = tool_override
@@ -275,9 +275,7 @@ def _compile_single_rule(raw_rule: Mapping[str, Any]) -> list[dict[str, Any]]:
     elif "forbid_since" in raw_rule:
         fs_spec = raw_rule["forbid_since"]
         if not isinstance(fs_spec, Mapping) or "trigger" not in fs_spec:
-            raise ValueError(
-                f"rule '{rule_id}': 'forbid_since' must be a table with 'trigger'"
-            )
+            raise ValueError(f"rule '{rule_id}': 'forbid_since' must be a table with 'trigger'")
         trig_spec = fs_spec["trigger"]
         if not isinstance(trig_spec, Mapping):
             raise ValueError(f"rule '{rule_id}': 'forbid_since.trigger' must be a table")
@@ -316,9 +314,7 @@ def _compile_single_rule(raw_rule: Mapping[str, Any]) -> list[dict[str, Any]]:
             f"rule '{rule_id}' must specify 'require', 'forbid_since', 'unless_once', or 'unless_since'"
         )
 
-    if "witness_invalidator" in raw_rule and isinstance(
-        raw_rule["witness_invalidator"], Mapping
-    ):
+    if "witness_invalidator" in raw_rule and isinstance(raw_rule["witness_invalidator"], Mapping):
         witness_invalidator = _build_single_matcher(raw_rule["witness_invalidator"])
 
     compiled: list[dict[str, Any]] = []
@@ -372,9 +368,7 @@ def resolve_rules(rules: str | Path | list[dict[str, Any]]) -> list[dict[str, An
             pack_name = rules[len("builtin:") :]
             if pack_name not in BUILTIN_PACKS:
                 available = ", ".join(sorted(BUILTIN_PACKS))
-                raise ValueError(
-                    f"unknown builtin rule pack {rules!r}; available: {available}"
-                )
+                raise ValueError(f"unknown builtin rule pack {rules!r}; available: {available}")
             return list(BUILTIN_PACKS[pack_name])
 
         if "\n" not in rules:

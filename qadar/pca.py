@@ -63,14 +63,11 @@ class Verdict:
 def _format_rejection_message(verdict: Verdict) -> str:
     parts: list[str] = []
     if verdict.violations:
-        viol_summary = "; ".join(
-            f"[{v.rule_id}] {v.message}" for v in verdict.violations
-        )
+        viol_summary = "; ".join(f"[{v.rule_id}] {v.message}" for v in verdict.violations)
         parts.append(f"violations: {viol_summary}")
     if verdict.rejected_attestations:
         rej_summary = "; ".join(
-            f"{r.issuer}/{r.predicate} ({r.reason})"
-            for r in verdict.rejected_attestations
+            f"{r.issuer}/{r.predicate} ({r.reason})" for r in verdict.rejected_attestations
         )
         parts.append(f"rejected attestations: {rej_summary}")
     if not parts:
@@ -83,9 +80,7 @@ class ProofRejectedError(PermissionError):
 
     def __init__(self, verdict: Verdict, message: str | None = None) -> None:
         self.verdict = verdict
-        super().__init__(
-            message if message is not None else _format_rejection_message(verdict)
-        )
+        super().__init__(message if message is not None else _format_rejection_message(verdict))
 
 
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -101,8 +96,7 @@ def _build_field_resolver(
 
     spec_sig = inspect.signature(spec)
     accepts_var_kw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD
-        for p in spec_sig.parameters.values()
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in spec_sig.parameters.values()
     )
     accepts_proof = proof_arg in spec_sig.parameters or accepts_var_kw
 
@@ -224,9 +218,7 @@ class ProofBundle:
             )
         attestations = parsed.get("attestations")
         if not isinstance(attestations, list):
-            raise ValueError(
-                "Malformed ProofBundle JSON: 'attestations' must be a list"
-            )
+            raise ValueError("Malformed ProofBundle JSON: 'attestations' must be a list")
         for idx, item in enumerate(attestations):
             if not isinstance(item, dict):
                 raise ValueError(
@@ -255,9 +247,7 @@ class ProofBundle:
         padded = stripped + ("=" * (-len(stripped) % 4))
         try:
             standard_b64 = padded.replace("-", "+").replace("_", "/")
-            decoded_bytes = base64.b64decode(
-                standard_b64.encode("ascii"), validate=True
-            )
+            decoded_bytes = base64.b64decode(standard_b64.encode("ascii"), validate=True)
             decoded_str = decoded_bytes.decode("utf-8")
         except (
             binascii.Error,
@@ -283,9 +273,7 @@ class ActionGuard:
         trusted_issuers: Mapping[str, str],
         rules: str | Path | list[dict[str, Any]],
     ) -> None:
-        self.trusted_issuers: dict[str, str] = {
-            str(k): str(v) for k, v in trusted_issuers.items()
-        }
+        self.trusted_issuers: dict[str, str] = {str(k): str(v) for k, v in trusted_issuers.items()}
         self.rules: list[dict[str, Any]] = resolve_rules(rules)
         self._consumed_nonces: set[tuple[str, str]] = set()
 
@@ -338,21 +326,16 @@ class ActionGuard:
             },
             "rules": self.rules,
             "now_epoch": effective_now,
-            "consumed_nonces": [
-                [issuer, nonce] for issuer, nonce in sorted(self._consumed_nonces)
-            ],
+            "consumed_nonces": [[issuer, nonce] for issuer, nonce in sorted(self._consumed_nonces)],
             "context_events": serialized_context,
         }
 
         raw_outcome = qadar_core.verify_action_json(json.dumps(request))
         parsed = json.loads(raw_outcome)
 
-        violations = [
-            RuleViolation.from_core_dict(v) for v in parsed.get("violations", [])
-        ]
+        violations = [RuleViolation.from_core_dict(v) for v in parsed.get("violations", [])]
         rejected = [
-            RejectedAttestation.from_core_dict(r)
-            for r in parsed.get("rejected_attestations", [])
+            RejectedAttestation.from_core_dict(r) for r in parsed.get("rejected_attestations", [])
         ]
         allowed = bool(parsed["allowed"])
         accepted_count = int(parsed.get("accepted_attestation_count", 0))
@@ -402,8 +385,7 @@ class ActionGuard:
         def decorator(fn: _F) -> _F:
             sig = inspect.signature(fn)
             fn_accepts_proof = proof_arg in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD
-                for p in sig.parameters.values()
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
             )
 
             def _extract_and_verify(

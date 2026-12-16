@@ -178,9 +178,7 @@ def parse_claude_jsonl(path: str | Path) -> list[CanonicalEvent]:
         try:
             obj = json.loads(stripped)
         except json.JSONDecodeError as exc:
-            raise TraceParseError(
-                f"malformed JSONL at {file_path}:{line_no}: {exc}"
-            ) from exc
+            raise TraceParseError(f"malformed JSONL at {file_path}:{line_no}: {exc}") from exc
         if not isinstance(obj, dict):
             raise TraceParseError(
                 f"expected JSON object at {file_path}:{line_no}, got {type(obj).__name__}"
@@ -269,9 +267,7 @@ def parse_claude_jsonl(path: str | Path) -> list[CanonicalEvent]:
                 continue
             raw_name = str(block.get("name", ""))
             raw_input = block.get("input")
-            tool_input: dict[str, Any] = (
-                dict(raw_input) if isinstance(raw_input, Mapping) else {}
-            )
+            tool_input: dict[str, Any] = dict(raw_input) if isinstance(raw_input, Mapping) else {}
             tool_id = str(block.get("id") or f"{rec_uuid}-{block_idx}")
             is_error = tool_result_errors.get(tool_id, False)
             status = "error" if is_error else "ok"
@@ -289,9 +285,7 @@ def parse_claude_jsonl(path: str | Path) -> list[CanonicalEvent]:
                 if updated:
                     seen_tool_uses[tool_id] = (event_idx, effective_name, merged_input)
                     existing = events[event_idx]
-                    normalized_tool = _normalize_claude_tool(
-                        effective_name, merged_input
-                    )
+                    normalized_tool = _normalize_claude_tool(effective_name, merged_input)
                     events[event_idx] = CanonicalEvent(
                         seq=existing.seq,
                         event_id=existing.event_id,
@@ -355,9 +349,7 @@ def _extract_otlp_entity_key(attrs: Mapping[str, Any], fallback: str) -> str:
             if isinstance(loaded, dict):
                 parsed_args = loaded
         except json.JSONDecodeError as exc:
-            raise TraceParseError(
-                f"invalid JSON in gen_ai.tool.call.arguments: {exc}"
-            ) from exc
+            raise TraceParseError(f"invalid JSON in gen_ai.tool.call.arguments: {exc}") from exc
     elif isinstance(raw_args, dict):
         parsed_args = raw_args
 
@@ -452,9 +444,7 @@ def parse_otlp_json(path: str | Path) -> list[CanonicalEvent]:
             continue
 
         run_id = str(span.get("traceId") or file_path.stem)
-        event_id = str(
-            attrs.get("gen_ai.tool.call.id") or span.get("spanId") or f"span-{seq}"
-        )
+        event_id = str(attrs.get("gen_ai.tool.call.id") or span.get("spanId") or f"span-{seq}")
         entity_key = _extract_otlp_entity_key(attrs, fallback=run_id)
         status = _otlp_status(span.get("status"))
         ts_epoch = _otlp_nano_to_epoch(span.get("startTimeUnixNano"))

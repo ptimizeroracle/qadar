@@ -601,10 +601,7 @@ impl EventMatcher {
                 return false;
             }
         }
-        if self.require_verified_sig && event.trust_tier != TrustTier::VerifiedSig {
-            return false;
-        }
-        true
+        !(self.require_verified_sig && event.trust_tier != TrustTier::VerifiedSig)
     }
 }
 

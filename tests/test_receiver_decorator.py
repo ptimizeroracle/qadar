@@ -246,9 +246,7 @@ def test_async_require_proof_blocks_invalid_and_executes_valid() -> None:
         assert async_executions == 0
 
         # Stale state_hash
-        stale = _mint_valid_bundle(
-            ci, human, state_hash="sha:aaa111", nonce_prefix="n-async-stale"
-        )
+        stale = _mint_valid_bundle(ci, human, state_hash="sha:aaa111", nonce_prefix="n-async-stale")
         with pytest.raises(ProofRejectedError) as exc_stale:
             await async_deploy("payments", "sha:bbb222", proof=stale)
         assert exc_stale.value.verdict.allowed is False
@@ -359,9 +357,7 @@ def test_invert_boundary_demo_e2e_http_scenarios() -> None:
     local HTTP and asserts all 4 Invert-the-Boundary scenarios return
     [403, 403, 200, 403] and the protected deploy handler executes exactly once.
     """
-    demo_path = (
-        Path(__file__).resolve().parent.parent / "examples" / "invert_boundary_demo.py"
-    )
+    demo_path = Path(__file__).resolve().parent.parent / "examples" / "invert_boundary_demo.py"
     spec = importlib.util.spec_from_file_location("invert_boundary_demo", demo_path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

@@ -125,8 +125,28 @@ guard = ActionGuard(
 
 # 3. Upstream services sign attestations (the untrusted LLM only transports them)
 bundle = ProofBundle()
-bundle.add(ci.attest(predicate="tests_passed", entity_key="payments", state_hash="sha:def456", run_id="r1", seq=1, exp=2_000_000_000, nonce="n1"))
-bundle.add(human.attest(predicate="human_approved", entity_key="payments", state_hash="sha:def456", run_id="r1", seq=2, exp=2_000_000_000, nonce="n2"))
+bundle.add(
+    ci.attest(
+        predicate="tests_passed",
+        entity_key="payments",
+        state_hash="sha:def456",
+        run_id="r1",
+        seq=1,
+        exp=2_000_000_000,
+        nonce="n1",
+    )
+)
+bundle.add(
+    human.attest(
+        predicate="human_approved",
+        entity_key="payments",
+        state_hash="sha:def456",
+        run_id="r1",
+        seq=2,
+        exp=2_000_000_000,
+        nonce="n2",
+    )
+)
 
 # 4. Receiving tool server verifies before executing side effect
 verdict: Verdict = guard.verify(
@@ -145,7 +165,9 @@ assert verdict.violations == []
 ```python
 from qadar import check_file, check_events
 
-result = check_file("tests/fixtures/trajectories/claude_edit_without_retest.jsonl", rules="builtin:coding-agent")
+result = check_file(
+    "tests/fixtures/trajectories/claude_edit_without_retest.jsonl", rules="builtin:coding-agent"
+)
 assert not result.passed
 assert result.violations[0].rule_id == "test_after_last_edit"
 assert result.violations[0].witness_event_ids == ["e3", "e4"]

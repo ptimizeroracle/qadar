@@ -77,9 +77,7 @@ def check_events(
         json.dumps(compiled_rules),
     )
     parsed = json.loads(raw_result)
-    violations = [
-        RuleViolation.from_core_dict(v) for v in parsed.get("violations", [])
-    ]
+    violations = [RuleViolation.from_core_dict(v) for v in parsed.get("violations", [])]
     return CheckResult(
         passed=bool(parsed["passed"]),
         violations=violations,

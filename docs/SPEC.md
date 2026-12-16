@@ -21,9 +21,9 @@ Current AI agent security architectures place policy enforcement on the **caller
 
 **Proof-Carrying Agent Actions (PCAA)** inverts the enforcement boundary from the untrusted agent to the **receiving effect server** (e.g., `deploy.prod`, `issue_refund`, `wire_transfer`, `merge_pr`, `delete_db`):
 
-- **Trusted Upstream Issuers** (CI runners, test harnesses, KYC/Auth services, human passkey/CLI approvers) hold independent Ed25519 signing keys and mint **Signed Capability Attestations** bound to `(issuer, predicate, entity_key, state_hash, action_hash, seq, exp, nonce)`.
+- **Trusted Upstream Issuers** (CI runners, test harnesses, KYC/Auth services, human Touch ID / WebAuthn passkey or CLI approvers) hold independent Ed25519 or P-256 (WebAuthn ES256) signing keys and mint **Signed Capability Attestations** bound to `(issuer, predicate, entity_key, state_hash, action_hash, seq, exp, nonce)`.
 - **Untrusted Agent / Harness** acts strictly as an untrusted **carrier** of a `ProofBundle`. It MAY read, reorder, drop, or forward attestations, but it CANNOT forge signatures, alter bound `state_hash`/`entity_key`/`exp` fields, replay consumed nonces, or promote untrusted context events to `verified_sig`.
-- **Receiving Effect Server** pins trusted issuer Ed25519 public keys and runs a deterministic, fail-closed verifier (`verify_action`) that validates signatures, freshness, replay protection, state/action hash binding, and **Past-Time First-Order Linear Temporal Logic (Past-Time FO-LTL)** preconditions *before* executing any side effect.
+- **Receiving Effect Server** pins trusted issuer public keys (including `<issuer>#<kid>` entries for zero-downtime key rotation) and runs a deterministic, fail-closed verifier (`verify_action`) that validates signatures, freshness, replay protection, state/action hash binding, and **Past-Time First-Order Linear Temporal Logic (Past-Time FO-LTL)** preconditions *before* executing any side effect, optionally emitting a signed bilateral `ExecutionReceipt`.
 
 ---
 
@@ -99,6 +99,65 @@ A `ProofBundle` wraps zero or more `SignedAttestation` envelopes for transport:
   ]
 }
 ```
+
+### 2.5 Hardware-Backed Human Approval (`alg: "webauthn-es256"`)
+
+To remain 100% backwards-compatible with v0.1 Ed25519 envelopes, `SignedAttestation` accepts three optional fields omitted when empty/absent:
+
+- `alg` (`string`, default `""`): `""` or `"ed25519"` selects strict Ed25519 verification (§2.3); `"webauthn-es256"` selects hardware FIDO2/WebAuthn P-256 verification. Any other `alg` value MUST fail closed.
+- `kid` (`string`, default `""`): optional key identifier for issuer key rotation (§2.6).
+- `webauthn` (`object | null`, default `null`): REQUIRED when `alg == "webauthn-es256"`, carrying the `AuthenticatorAssertionResponse` fields:
+
+```json
+{
+  "payload": { "...": "10 canonical AttestationPayload fields" },
+  "signature_hex": "",
+  "alg": "webauthn-es256",
+  "kid": "touchid-2026",
+  "webauthn": {
+    "authenticator_data_hex": "<hex-encoded authenticatorData (>= 37 bytes)>",
+    "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"<base64url(SHA-256(canonical_payload_bytes))>\",\"origin\":\"http://127.0.0.1:...\"}",
+    "signature_hex": "<hex-encoded P-256 ECDSA signature (ASN.1 DER or 64-byte raw r||s)>"
+  }
+}
+```
+
+Mandatory verification rules for `alg: "webauthn-es256"`:
+1. **Challenge Binding:** Parse `client_data_json`, verify `type == "webauthn.get"`, and verify `challenge` equals unpadded `base64url(SHA-256(canonical_payload_bytes(payload)))`.
+2. **Hardware Presence & Biometric/PIN Verification:** Decode `authenticator_data_hex` (`>= 37` bytes) and verify both User Presence (`UP`, bit `0x01`) and User Verification (`UV`, bit `0x04`, matching `userVerification: "required"`) are set in `authenticatorData[32]`.
+3. **P-256 ECDSA Verification:** Parse the pinned issuer key as a hex-encoded SEC1 P-256 (`secp256r1`) public key (33-byte compressed or 65-byte uncompressed) and verify the ECDSA signature over `authenticatorData || SHA-256(clientDataJSON)`.
+
+### 2.6 Key Rotation & Revocation (`kid` Exact Lookup)
+
+When `SignedAttestation.kid` is non-empty, receivers MUST resolve the pinned public key using the exact composite key `"<issuer>#<kid>"` in `trusted_issuers`:
+
+- **No Silent Fallback:** If `kid` is non-empty and `"<issuer>#<kid>"` is absent from `trusted_issuers`, the receiver MUST reject the attestation with `unknown_issuer` and MUST NOT fall back to `"<issuer>"`.
+- **Backwards Compatibility:** Lookup against bare `"<issuer>"` is used ONLY when `kid` is empty or omitted.
+- **Zero-Downtime Rotation & Revocation:** Adding `"<issuer>#k2"` alongside `"<issuer>#k1"` allows overlap during rotation; deleting `"<issuer>#k1"` immediately revokes all proofs minted under `k1`.
+
+### 2.7 Signed Bilateral Execution Receipts (`ExecutionReceiptPayload`)
+
+After verifying and executing (or denying) a Proof-Carrying Action, a receiving effect server MAY sign and persist a tamper-evident bilateral `SignedExecutionReceipt`:
+
+```json
+{
+  "payload": {
+    "action_hash": "<sha256 hex>",
+    "allowed": true,
+    "entity_key": "payments",
+    "executed_at": 1765000123,
+    "proof_bundle_hash": "<sha256 hex>",
+    "receipt_nonce": "rcpt-0001",
+    "receiver_id": "deploy-server-eu1",
+    "state_hash": "sha256:def456",
+    "tool": "deploy.prod",
+    "verdict_hash": "<sha256 hex>"
+  },
+  "signature_hex": "<128 lowercase hex chars>"
+}
+```
+
+`ExecutionReceiptPayload` contains exactly 10 fields serialized in strict alphabetical compact UTF-8 JSON (matching §2.2): `action_hash`, `allowed`, `entity_key`, `executed_at`, `proof_bundle_hash`, `receipt_nonce`, `receiver_id`, `state_hash`, `tool`, `verdict_hash`. The receiver signs the canonical UTF-8 bytes with its 32-byte Ed25519 key; verifiers MUST check `signature_hex` with strict Ed25519 verification (`verify_strict`).
 
 ---
 
@@ -221,15 +280,15 @@ A conformant PCAA receiver MUST evaluate every incoming `SignedAttestation` thro
 
 | Order | Rejection Code | Fail-Closed Condition |
 |---|---|---|
-| 1 | `unknown_issuer` | `payload.issuer` is not present in the receiver's pinned `trusted_issuers` map. |
+| 1 | `unknown_issuer` | Lookup key (`"<issuer>#<kid>"` when `kid` is non-empty, else `"<issuer>"`) is not present in the receiver's pinned `trusted_issuers` map (no silent fallback when `kid` is set). |
 | 2 | `empty_nonce` | `payload.nonce.trim()` is empty. |
-| 3 | `invalid_signature` | Ed25519 `verify_strict` over `canonical_payload_bytes` fails, or public key / signature hex or length is malformed. |
+| 3 | `invalid_signature` | Strict signature check fails (Ed25519 `verify_strict` for `""`/`"ed25519"`, or WebAuthn P-256 ES256 with `UP`/`UV` + SHA-256 challenge binding for `"webauthn-es256"`), unsupported `alg`, or malformed key/signature encoding. |
 | 4 | `expired` | `payload.exp <= now_epoch` (inclusive boundary: `exp == now_epoch` MUST be rejected). |
 | 5 | `replay_nonce` | `(payload.issuer, payload.nonce)` already appeared earlier in the same `ProofBundle` OR is present in the receiver's `consumed_nonces` store. |
 | 6 | `action_hash_mismatch` | `payload.action_hash` is non-empty AND `payload.action_hash != target_action.action_hash`. |
 | 7 | `state_hash_mismatch` | `rule.match_state_hash == true` AND (`target_action.state_hash` is empty OR `attestation.state_hash != target_action.state_hash`). |
 
-**Nonce Consumption:** When `verify_action` returns `allowed = true`, the receiver MUST record all accepted `(issuer, nonce)` pairs into `consumed_nonces` so the same bundle or individual attestations cannot be replayed on subsequent calls.
+**Nonce Consumption:** When `verify_action` returns `allowed = true`, the receiver MUST atomically record all accepted `(issuer, nonce)` pairs into a durable `consumed_nonces` store (e.g., SQLite WAL with `BEGIN IMMEDIATE` + `INSERT OR IGNORE`) so the same bundle or individual attestations cannot be replayed across concurrent requests or server restarts.
 
 ### 5.2 CWE-915 Clamping of Untrusted Context Events
 

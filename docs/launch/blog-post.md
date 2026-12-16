@@ -26,9 +26,9 @@ The **receiving effect server**.
 
 `deploy.prod`, `stripe.refund`, `bank.wire`, `k8s.apply`, `github.merge`: none of them actually need to trust the LLM. Today they accept an ambient OAuth bearer token (`deploy:write`) and hope the caller behaved. Flip that around:
 
-1. **Upstream services (never the LLM) mint Ed25519-signed attestations.** When CI finishes running `pytest` on commit `sha:bbb222`, the CI runner signs a compact canonical JSON payload (`issuer: "ci-runner"`, `predicate: "tests_passed"`, `entity_key: "payments"`, `state_hash: "sha:bbb222"`, `exp`, `nonce`). When a human approves a production deploy out-of-band, the approver signs `human_approved` bound to that exact `entity_key` and `state_hash`.
-2. **The LLM is reduced to an untrusted courier.** It carries a `ProofBundle` in an HTTP header (`X-Qadar-Proof`, unpadded base64url JSON) or MCP metadata (`params._meta.qadar_proof`). It can get prompt-injected, hallucinate, or launder fake approvals through context compaction all day, and it still cannot forge an Ed25519 signature from `ci-runner` or `human-approver`.
-3. **The receiving server verifies the proof before running the side effect.** It checks strict Ed25519 signatures against pinned issuer public keys, expiry (`exp > now_epoch`), consumed `(issuer, nonce)` replay sets, `state_hash` freshness, and a **Past-Time First-Order Linear Temporal Logic (Past-Time FO-LTL)** contract over the signed attestation sequence.
+1. **Upstream services (never the LLM) mint signed attestations.** When CI finishes running `pytest` on commit `sha:bbb222` (or you wrap it with `qadar attest-cmd -- pytest -q`), the runner signs a compact canonical JSON payload (`issuer: "ci-runner"`, `predicate: "tests_passed"`, `entity_key: "payments"`, `state_hash: "sha:bbb222"`, `exp`, `nonce`) with Ed25519. When a human approves a production deploy out-of-band, `qadar approve` prompts Touch ID / a hardware passkey (`alg: "webauthn-es256"`, `userVerification: "required"`) and signs `human_approved` bound to the SHA-256 digest of that exact canonical payload.
+2. **The LLM is reduced to an untrusted courier.** It carries a `ProofBundle` in an HTTP header (`X-Qadar-Proof`, unpadded base64url JSON) or MCP metadata (`params._meta.qadar_proof`). It can get prompt-injected, hallucinate, or launder fake approvals through context compaction all day, and it still cannot forge an Ed25519 or P-256 hardware signature from `ci-runner` or `human-approver`.
+3. **The receiving server verifies the proof before running the side effect.** It checks strict Ed25519 or WebAuthn P-256 signatures against pinned issuer public keys (including `<issuer>#<kid>` for key rotation), expiry (`exp > now_epoch`), durable SQLite `(issuer, nonce)` replay sets, `state_hash` freshness, and a **Past-Time First-Order Linear Temporal Logic (Past-Time FO-LTL)** contract over the signed attestation sequence, then optionally persists an Ed25519-signed bilateral `ExecutionReceipt`.
 
 On the receiving server, protecting an endpoint takes five lines of Python:
 
@@ -55,29 +55,43 @@ I wrote a zero-dependency stdlib HTTP server demo (`examples/invert_boundary_dem
 | 3 | Valid Proof-Carrying Deploy (`ci-runner` + `human-approver` both signed for `sha:bbb222`) | `200` | `EXECUTED` | `211 µs` |
 | 4 | Replay Nonce Attack (replaying exact valid `X-Qadar-Proof` header from #3) | `403` | `REJECTED` | `209 µs` |
 
-Sub-300 microseconds end-to-end, zero LLM calls, and the deploy handler ran exactly once.
+Sub-300 microseconds end-to-end over HTTP, zero LLM calls, and the deploy handler ran exactly once.
 
-The core (`qadar-core`) is written in `#![forbid(unsafe_code)]` Rust. It compiles both to a Python `abi3` wheel via PyO3/maturin and to a **911 KiB** `wasm32-unknown-unknown` binary (`--no-default-features --features wasm`) so TypeScript/Node MCP servers can run the same verifier.
+In Criterion microbenchmarks (`cargo bench -- --quick`), the Rust core verifies a single Ed25519 attestation plus temporal rule in **56.6 µs** (`549 µs` for 10 attestations, `2.78 ms` for 50). Evaluating temporal rules over raw traces runs in **4.6 µs** for 10 events, **8.2 µs** for 100 events, and **43.0 µs** for 1,000 events (**~43 ns/event**).
 
-## Making Kani Actually Earn Its Keep (and Where CBMC Bit Us)
+The core (`qadar-core`) is written in `#![forbid(unsafe_code)]` Rust. It compiles both to a Python `abi3` wheel via PyO3/maturin and to a **499 KiB** `qadar_core_bg.wasm` binary (`wasm-bindgen 0.2.130`). We ship a zero-npm-dependency `wasm-sdk/` around it, including a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) verified for Node OpenSSL Ed25519 to Rust WASM `ed25519-dalek` interop and the `docs/SPEC.md` §6 conformance vectors.
 
-Earlier I mentioned that my v1 Kani proofs were mostly theater. Proving a 2-boolean truth table doesn't catch real state-machine bugs. When I rebuilt `qadar-core` around Past-Time FO-LTL (`Atom`, `Not`, `And`, `Or`, `Yesterday`, `Once`, `Historically`, `Since`) and the admission gate, I set a strict bar: prove real stateful invariants, keep CI under two minutes, and verify every proof fails when you inject a realistic bug.
+## Hardening the Receiver for Real Production Runs
+
+Getting a demo to pass is the easy part. Running a zero-trust receiving server means closing the operational holes where security tools usually break in production:
+
+- **Hardware-backed human approval (WebAuthn / Touch ID / P-256 ES256).** Pure-Rust `p256` verification lives directly inside `#![forbid(unsafe_code)]` `qadar-core`, so the exact same code runs in Python and WASM. A zero-dependency local server (`WebAuthnApprovalServer`) and `qadar approve` mint `alg: "webauthn-es256"` attestations enforcing `userVerification: "required"` (`UP` and `UV` flags checked) and binding the WebAuthn challenge to `base64url(SHA-256(canonical_payload_bytes))`.
+- **Crash-durable replay protection and bilateral receipts.** `SQLiteNonceStore` runs SQLite with `PRAGMA journal_mode=WAL`, `synchronous=FULL`, and atomic `BEGIN IMMEDIATE` + `INSERT OR IGNORE` writes. Replay protection survives process restarts and 20-thread concurrency races. After verifying an action, the receiver can sign a bilateral `ExecutionReceipt` (`qadar_core.sign_receipt_json` / `verify_receipt`) and persist it in the same SQLite database for tamper-evident non-repudiation.
+- **Zero-downtime `kid` key rotation and revocation.** When an attestation carries a non-empty `kid`, `verify_action` performs an exact `<issuer>#<kid>` lookup in `trusted_issuers` with zero silent fallback to the bare issuer key. Adding a new `kid` overlaps cleanly; deleting an old `kid` revokes it on the next request.
+- **Real git/command attestation with TOCTOU checks.** `qadar keygen` writes `0600` private keys, and `qadar attest-cmd -- pytest -q` hashes git `HEAD` plus the full working tree before and after the command runs. If anything modifies a single byte while tests are executing (or afterward), `state_hash` fails closed.
+
+## Making Kani Actually Earn Its Keep (and Removing the Bounded Horizon)
+
+Earlier I mentioned that my v1 Kani proofs were mostly theater. Proving a 2-boolean truth table doesn't catch real state-machine bugs. When I rebuilt `qadar-core` around Past-Time FO-LTL (`Atom`, `Not`, `And`, `Or`, `Yesterday`, `Once`, `Historically`, `Since`) and the admission gate, I set a strict bar: prove real stateful invariants, run them live in GitHub Actions CI, and verify the proofs actually fail when you inject a realistic bug.
 
 Two things immediately broke on the first live `cargo kani` run, and both made the engine better:
 
 1. **Recursive reference evaluators explode CBMC.** My first reference evaluator (`eval_reference_node`) recursed over child nodes inside `while` loops for `Once` and `Since`. CBMC spent over three minutes unwinding exponential recursion trees without finishing. Replacing it in the proof path with a flat, stack-allocated bottom-up quantifier table (`eval_reference_bounded`, iterating `node_idx = 0..dag.len()` in topological order) eliminated recursion completely while keeping textbook existential/universal LTL semantics independent of the streaming automaton.
 2. **Aliased per-slot scratchpads confuse both humans and model checkers.** `EntitySlot` originally stored both `prev: [bool; MAX_NODES]` and `curr: [bool; MAX_NODES]`, mutating through `&mut self.slots[slot_idx]`. Moving `curr` out of `EntitySlot` into a plain local stack array inside `step()` cut per-entity memory in half and immediately cleared a CBMC verification failure on slot index 1.
 
-With those two fixes, all four harnesses verify in **1m20s total** on Apple Silicon (`kani-verifier 0.68.0`, `CBMC 6.11.0`):
+Bounded equivalence up to `k <= 6` still left an obvious critique: what happens at step 7, or step 10,000? To close that gap, I added a fifth harness, `proof_inductive_temporal_transition_laws_unbounded`, which starts from an arbitrary symbolic prior state `(has_prev, prev)` and proves the one-step inductive recurrence laws for all 8 operators (`Atom`, `Not`, `And`, `Or`, `Yesterday`, `Once`, `Historically`, `Since`). Combined with the base case, that covers **unbounded trace length (`∀ k ∈ ℕ`)**.
 
-- **`proof_capacity_overflow_is_fail_closed`** (1.11s, 233 checks, 1/1 cover): exceeding `MAX_ENTITIES` latches `overflow = true` and forces `step() == false` even for a tautology (`A || !A`), never silently evicting an entity.
-- **`proof_verify_gate_fail_closed_and_cwe915_clamping`** (1.21s, 249 checks, 3/3 covers): `evaluate_attestation_admission` is biconditionally fail-closed across all 9 symbolic inputs (issuer trust, signature validity, `exp > now_epoch`, non-empty & non-replayed nonce, `action_hash`, `state_hash`), `clamp_context_trust_tier` can never emit `VerifiedSig` on untrusted context events, and composing it with a 2-step `StreamingMonitor` proves neither rejected attestations nor untrusted context flip a `require_verified_sig` rule.
-- **`proof_entity_non_interference`** (16.59s, 304 checks, 1/1 cover): interleaving arbitrary symbolic events for `entity B` never changes verdicts or `(has_prev, prev)` state bits of `entity A` (`A != B`).
-- **`proof_streaming_matches_reference`** (38.82s, 330 checks, 1/1 cover): our O(1)-per-entity `StreamingMonitor` matches textbook `eval_reference_bounded` on every symbolic trace of length `1..=6` across four multi-operator DAGs covering `Once`, `Historically`, `Yesterday`, and `Since`.
+All **5 / 5 Kani harnesses** now run live in GitHub Actions CI (`1,619` CBMC checks, `10 / 10` `kani::cover!` anti-vacuity properties satisfied, `0` failures; **8 / 8 CI jobs green** on run `49816060695`, commit `aef2ff6`):
 
-To make sure the equivalence proof wasn't vacuous, I ran a live mutation canary: I dropped the `curr[a]` invalidator guard inside `FormulaNode::Since` (`curr[b] || (curr[a] && has_prev && prev[i])` → `curr[b] || (has_prev && prev[i])`, which is the exact bug that lets an `Edit` after `pytest` slip past). `cargo kani --harness proof_streaming_matches_reference` failed in **37.94s** on `assertion failed: last_streaming == ref_v`.
+- **`proof_inductive_temporal_transition_laws_unbounded`** (11.92s, 503 checks, 4/4 covers): proves one-step inductive recurrence laws for all 8 operators from arbitrary symbolic prior state `(has_prev, prev)` for unbounded trace length (`∀ k ∈ ℕ`).
+- **`proof_verify_gate_fail_closed_and_cwe915_clamping`** (2.72s, 249 checks, 3/3 covers): `evaluate_attestation_admission` is biconditionally fail-closed across all 9 symbolic inputs (issuer trust, signature validity, `exp > now_epoch`, non-empty and non-replayed nonce, `action_hash`, `state_hash`), `clamp_context_trust_tier` never emits `VerifiedSig` on untrusted context events, and composing it with `StreamingMonitor` proves neither rejected attestations nor untrusted context flip a `require_verified_sig` rule.
+- **`proof_capacity_overflow_is_fail_closed`** (2.53s, 233 checks, 1/1 cover): exceeding `MAX_ENTITIES` latches `overflow = true` and forces `step() == false` even for a tautology (`A || !A`), never silently evicting an entity.
+- **`proof_entity_non_interference`** (18.67s, 304 checks, 1/1 cover): interleaving arbitrary symbolic events for `entity B` never changes verdicts or `(has_prev, prev)` state bits of `entity A` (`A != B`).
+- **`proof_streaming_matches_reference`** (44.86s, 330 checks, 1/1 cover): our O(1)-per-entity `StreamingMonitor` matches textbook `eval_reference_bounded` on every symbolic trace of length `1..=6` across four multi-operator DAGs covering `Once`, `Historically`, `Yesterday`, and `Since`.
 
-Outside Kani, a 4,000-case `proptest` suite (2,000 random multi-entity traces each for streaming-vs-reference and non-interference) tests arbitrary longer traces up to 30 steps.
+To make sure the equivalence proof wasn't vacuous, I ran a live mutation canary: I dropped the `curr[a]` invalidator guard inside `FormulaNode::Since` (`curr[b] || (curr[a] && has_prev && prev[i])` to `curr[b] || (has_prev && prev[i])`, the exact bug that lets an `Edit` after `pytest` slip past). `cargo kani --harness proof_streaming_matches_reference` failed in **37.94s** on `assertion failed: last_streaming == ref_v`.
+
+Outside Kani, the full test suite adds **600 adversarial `proptest` fuzz cases** across Ed25519, WebAuthn, `verify_action`, `evaluate_trace_rules`, `verify_receipt`, and single-bit-flip signatures (**0 panics, 100% fail-closed**), **4,000 temporal differential `proptest` cases**, **138 Python tests** (`84.54%` coverage), **36 Rust tests**, and **3 Node.js WASM/MCP E2E tests**.
 
 ## Day-1 Utility: Running the Same Engine Offline on Real Claude Code Logs
 
@@ -97,17 +111,18 @@ I stress-tested it on eight real 25–80 MB Claude Code transcripts from my own 
 
 If you're thinking about using or contributing to this, here is what is *not* solved:
 
-1. **Chicken-and-egg adoption.** Existing third-party MCP servers (`stripe-mcp`, `github-mcp`, `k8s-mcp`) don't emit or verify signed causal attestations today. Right now, Proof-Carrying Actions only work where you control both the issuer wrapper (e.g., your CI runner or internal approval bot) and the receiving service/MCP wrapper. That's why we wrote a 1-page open wire spec (`docs/SPEC.md`): this only wins if the wire format is vendor-neutral.
-2. **Key management is yours.** `ActionGuard` pins Ed25519 public keys directly. It does not ship key rotation, PKI, or hardware WebAuthn flows yet.
-3. **Bounded Kani horizon.** Kani proves traces up to `k = 6` on 6-node DAGs (`proptest` covers longer traces empirically). And Kani checks the pure Rust admission gate and temporal automaton, not the `ed25519-dalek` elliptic-curve implementation itself.
+1. **Chicken-and-egg adoption.** Existing third-party MCP servers (`stripe-mcp`, `github-mcp`, `k8s-mcp`) don't emit or verify signed causal attestations today. Right now, Proof-Carrying Actions only work where you control both the issuer wrapper (e.g., `qadar attest-cmd` in CI or `qadar approve` for Touch ID human sign-off) and the receiving service/MCP wrapper. That's why we wrote a short, open wire spec (`docs/SPEC.md`): this only wins if the wire format is vendor-neutral.
+2. **Explicit key pinning vs. external PKI.** Receivers now support `<issuer>#<kid>` zero-downtime key rotation, instant revocation, and WebAuthn P-256 hardware passkeys, but public keys are still pinned explicitly in receiver configuration rather than fetched from a federated JWKS or OIDC trust store.
+3. **Crypto primitive boundary.** Kani formally verifies the pure Rust admission gate, CWE-915 clamp, entity non-interference, capacity overflow, bounded `k <= 6` equivalence, and unbounded (`∀ k ∈ ℕ`) inductive transition laws. It does not formally verify the elliptic-curve arithmetic inside `ed25519-dalek` or `p256` (those are exercised by our 600 adversarial `proptest` fuzz cases and conformance vectors).
 4. **Offline mode still inherits unsigned logs.** When running `qadar check` on unsigned Claude Code or OTLP logs, it's a fast CI/audit linter, not a cryptographic trust boundary.
 
 ## Try It in 60 Seconds
 
 The repo (`pivot/temporal-verifier` branch; old v1.3 code is archived on tag `archive/v1.3-toolguard-qadar`) includes:
 - Live 4-scenario HTTP demo: `python examples/invert_boundary_demo.py`
-- 1-page open wire spec with reproducible Ed25519 test vectors: `docs/SPEC.md`
-- 4 Kani harnesses: `cargo kani --manifest-path qadar-core/Cargo.toml`
-- WASM build: `cargo build --release --target wasm32-unknown-unknown --no-default-features --features wasm`
+- Git/command attester & Touch ID passkey approval CLI: `qadar keygen`, `qadar attest-cmd -- pytest -q`, `qadar approve`
+- Zero-npm-dep Node.js WASM SDK & stdio MCP receiver (`499 KiB` `qadar_core_bg.wasm`): `wasm-sdk/`
+- Open wire spec with Ed25519 vectors, `webauthn-es256`, `kid` rotation, and bilateral receipts: `docs/SPEC.md`
+- 5 Kani harnesses (running live in CI): `cargo kani --manifest-path qadar-core/Cargo.toml`
 
 If you're working on MCP security (`attestation/tool-call`), agent CI gates, or formal verification in Rust, I'd love hard pushback on the wire format in `docs/SPEC.md`. Specifically: is `params._meta.qadar_proof` the right MCP carrier, or does this belong in a transport-level capability header?

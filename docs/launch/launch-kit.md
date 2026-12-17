@@ -108,7 +108,7 @@ Repo + spec + runnable demo in the reply below 👇
 **Reply 1 (to Tweet 1 / Tweet 7 — put the link here):**
 ```text
 GitHub repo + PCAA v0.1 wire spec + 5 Kani harnesses + Node WASM MCP receiver:
-https://github.com/ptimizeroracle/toolguard
+https://github.com/ptimizeroracle/qadar
 ```
 
 ---
@@ -145,7 +145,7 @@ Final numbers running live in GitHub Actions CI (5/5 Kani harnesses verified, 1,
 To confirm the equivalence harness actually had teeth, I dropped the `curr[a]` invalidator guard inside `FormulaNode::Since` and Kani failed in 37.94s with a counterexample. Criterion benchmarks (`cargo bench -- --quick`): `verify_action/1` in 56.6 µs (`549 µs` for 10, `2.78 ms` for 50) and `evaluate_trace_rules/1000` in 43.0 µs (~43 ns/event). Outside Kani we run 600 adversarial `proptest` fuzz cases across Ed25519, WebAuthn, `verify_action`, `evaluate_trace_rules`, `verify_receipt`, and bit-flipped signatures (0 panics, 100% fail-closed) plus 4,000 differential temporal `proptest` cases.
 
 Repo (harnesses in `qadar-core/src/proofs/mod.rs`):
-https://github.com/ptimizeroracle/toolguard
+https://github.com/ptimizeroracle/qadar
 
 Honest caveat: bounded trace-vs-reference equivalence still caps around `k = 6` on 6-node DAGs before SAT time climbs, which is why we paired it with the one-step inductive transition harness over arbitrary `(has_prev, prev)` for `∀ k ∈ ℕ`. For folks verifying streaming state machines in Rust: do you stick with inductive Kani harnesses, or switch to Verus or Lean 4?
 ```
@@ -188,7 +188,7 @@ Even if the agent gets prompt-injected or launders an approval during compaction
 Limitation: third-party MCP servers don't emit signed attestations yet, so Proof-Carrying mode currently works on internal tools you wrap yourself.
 
 Repo + runnable 4-scenario HTTP demo (`python examples/invert_boundary_demo.py`) + wire spec (`docs/SPEC.md`):
-https://github.com/ptimizeroracle/toolguard
+https://github.com/ptimizeroracle/qadar
 
 Curious what multi-step failure modes people are seeing most often in long autonomous coding runs: skipped retests after edits, compaction drift, or retry loops?
 ```

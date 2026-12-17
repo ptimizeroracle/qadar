@@ -1,0 +1,17 @@
+{
+  "name": "@qadar/wasm-sdk",
+  "version": "0.2.0",
+  "description": "Zero-dependency Node.js/WASM runtime and MCP Proof-Carrying Action verifier backed by qadar-core",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "exports": {
+    ".": "./src/verifier.mjs",
+    "./mcp-receiver": "./src/mcp_receiver.mjs"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/conformance.test.mjs"
+  }
+}

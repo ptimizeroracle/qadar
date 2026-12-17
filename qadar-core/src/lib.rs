@@ -1,384 +1,433 @@
 //! qadar-core crate root.
 //!
-//! Pure core (lattice, graph, taint, sink, commitments) + a thin PyO3 surface.
-//! ALL logic lives in modules with ZERO PyO3 dependency so Kani verifies the
-//! core without crossing the FFI boundary (deep module: pure core, boring
-//! adapter — Ousterhout).
+//! Pure Rust temporal verification kernel (Past-Time FO-LTL over canonical
+//! agent trajectory events + Ed25519 / WebAuthn P-256 Proof-Carrying Actions +
+//! Signed Bilateral Execution Receipts) exposed to Python via a minimal
+//! JSON-in/JSON-out PyO3 surface and to JS/TS via wasm-bindgen.
+//!
+//! All domain logic lives in pure Rust modules with ZERO PyO3 dependency so
+//! Kani and proptest verify the engine directly without crossing FFI.
 #![forbid(unsafe_code)]
 
-pub mod commit;
-pub mod graph;
-pub mod lattice;
-pub mod sink;
-pub mod taint;
-pub mod types;
-
-#[cfg(test)]
-mod lattice_laws;
+pub mod attestation;
+pub mod ir;
+pub mod receipt;
+pub mod temporal;
+pub mod verify;
+pub mod webauthn;
 
 #[cfg(any(test, kani))]
 mod proofs;
 
-// ---------------------------------------------------------------------------
-// PyO3 surface — the ONLY Python-facing code. Thin dict/list <-> struct
-// translation. No logic here; delegates to the pure core.
-// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod fuzz_tests;
 
+#[cfg(any(feature = "python", feature = "wasm"))]
+use serde::Serialize;
+
+#[cfg(feature = "python")]
+use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
 
-use crate::lattice::sorted_union;
-use crate::sink::{decide_sink, SinkContext, SinkTaint};
+#[cfg(feature = "python")]
+use crate::attestation::{
+    canonical_payload_bytes, generate_keypair, sign_attestation, AttestationPayload,
+};
+#[cfg(any(feature = "python", feature = "wasm"))]
+use crate::attestation::{verify_attestation, SignedAttestation};
+#[cfg(feature = "python")]
+use crate::ir::CanonicalEvent;
+#[cfg(feature = "python")]
+use crate::receipt::{sign_receipt, ExecutionReceiptPayload};
+#[cfg(any(feature = "python", feature = "wasm"))]
+use crate::receipt::{verify_receipt, SignedExecutionReceipt};
+#[cfg(feature = "python")]
+use crate::temporal::{evaluate_trace_rules, RuleSpec};
+#[cfg(feature = "python")]
+use crate::verify::{verify_action, VerifyActionRequest};
+#[cfg(feature = "python")]
+use crate::webauthn::payload_challenge_b64url;
+#[cfg(any(feature = "python", feature = "wasm"))]
+use crate::webauthn::{verify_webauthn_assertion, WebAuthnAssertion};
 
-/// `make_commitment(salt: bytes, value: str) -> str`
-///
-/// Deterministic HMAC-SHA256 commitment, byte-identical to
-/// `qadar.engine._make_commitment`. Lowercase hex string.
-///
-/// GIL is released (`py.detach`) for the HMAC compute — it is pure CPU work
-/// with no Python object access, so releasing the GIL lets other Python
-/// threads proceed during large-batch commitment scans.
-#[pyfunction]
-fn make_commitment<'py>(
-    py: Python<'py>,
-    salt: &Bound<'py, PyBytes>,
-    value: &str,
-) -> PyResult<String> {
-    let salt_bytes: Vec<u8> = salt.as_bytes().to_vec();
-    // Release the GIL for the cryptographic compute. The closure captures no
-    // Bound<'py, _> (we copied salt to an owned Vec), satisfying the
-    // "don't hold Bound across detach" rule.
-    let out = py.detach(move || crate::commit::make_commitment(&salt_bytes, value));
-    Ok(out)
+#[cfg(any(feature = "python", feature = "wasm"))]
+#[derive(Serialize)]
+struct VerifyStatusResponse {
+    valid: bool,
+    error: Option<String>,
 }
 
-/// A Python-visible Label exposing the lattice algebra.
-///
-/// Constructed with (conf, integ, compartments: list[int]). Compartments are
-/// interned to stable u32 ids via a per-process interner so that equality,
-/// join, and dominance are deterministic regardless of insertion order.
-// `skip_from_py_object`: PyLabel is only constructed via its #[new] / join /
-// from_core paths — it is never parsed from a Python positional arg. Opting out
-// of the deprecated auto-FromPyObject silences the PyO3 0.29 warning and makes
-// the (future) opt-in boundary explicit. Behavior unchanged.
-#[pyclass(frozen, eq, skip_from_py_object)]
-#[derive(Clone, PartialEq, Eq)]
-struct PyLabel {
-    conf: u16,
-    integ: u16,
-    /// Canonical sorted+deduped compartment ids.
-    comps: std::collections::BTreeSet<u32>,
-}
-
-#[pymethods]
-impl PyLabel {
-    /// `PyLabel(conf: int, integ: int, compartments: list[int] = [])`
-    #[new]
-    #[pyo3(signature = (conf, integ, compartments=None))]
-    fn new(conf: u16, integ: u16, compartments: Option<Vec<u32>>) -> Self {
-        let comps = match compartments {
-            Some(c) => c.into_iter().collect(),
-            None => std::collections::BTreeSet::new(),
-        };
-        Self { conf, integ, comps }
-    }
-
-    /// Least upper bound — behavior-identical to `Label.join`.
-    fn join(&self, other: &Self) -> Self {
-        let a = self.core();
-        let b = other.core();
-        let j = a.join(&b);
-        Self::from_core(&j)
-    }
-
-    /// `self ⊑ other` — behavior-identical to `Label.dominated_by`.
-    fn dominated_by(&self, other: &Self) -> bool {
-        self.core().dominated_by(&other.core())
-    }
-
-    /// Backward-compat alias for dominated_by.
-    fn dominance(&self, other: &Self) -> bool {
-        self.dominated_by(other)
-    }
-
-    /// Compartments as a sorted list (deterministic).
-    #[getter]
-    fn compartments(&self) -> Vec<u32> {
-        self.comps.iter().copied().collect()
-    }
-
-    #[getter]
-    fn confidentiality(&self) -> u16 {
-        self.conf
-    }
-
-    #[getter]
-    fn integrity(&self) -> u16 {
-        self.integ
-    }
-
-    fn __repr__(&self) -> String {
-        // Matches qadar/domain.py Label.__repr__ shape:
-        //   Label(conf=C, integ=I, comp={c1,c2})
-        let comps = self
-            .comps
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            "Label(conf={}, integ={}, comp={{{}}})",
-            self.conf, self.integ, comps
-        )
-    }
-
-    fn __hash__(&self) -> u64 {
-        // Deterministic hash: (conf, integ, sorted comps).
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        self.conf.hash(&mut h);
-        self.integ.hash(&mut h);
-        for c in &self.comps {
-            c.hash(&mut h);
-        }
-        h.finish()
-    }
-}
-
-impl PyLabel {
-    fn core(&self) -> types::Label {
-        types::Label {
-            conf: self.conf,
-            integ: self.integ,
-            compartments: self.comps.clone(),
-        }
-    }
-    fn from_core(l: &types::Label) -> Self {
-        Self {
-            conf: l.conf,
-            integ: l.integ,
-            comps: l.compartments.clone(),
-        }
-    }
-}
-
-/// Sorted union helper exposed for testing the lattice at the Python level.
-#[pyfunction]
-fn sorted_union_py(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
-    let sa: std::collections::BTreeSet<u32> = a.into_iter().collect();
-    let sb: std::collections::BTreeSet<u32> = b.into_iter().collect();
-    sorted_union(&sa, &sb)
-}
-
-// ===========================================================================
-// Lattice FFI — free functions over primitives (NOT the PyLabel class).
-//
-// The Python `Label` uses `frozenset[str]` compartments while the Rust core
-// uses `BTreeSet<u32>`. We intern string compartments to stable u32 ids via
-// a per-call sorted-ord map so that subset/union/dominance are computed by the
-// PROVEN `Label::join` / `Label::dominated_by`. The Python `Label` remains the
-// single canonical type at the Python level — these functions return the raw
-// (conf, integ, compartments) primitives that `Label.join`/`dominated_by`
-// reconstruct into a `Label`. This keeps the 1078-test suite unchanged.
-// ===========================================================================
-
-/// `label_join_py(conf_a, integ_a, comps_a, conf_b, integ_b, comps_b)`
-///   -> (conf, integ, compartments_list)
-///
-/// Joins two labels via the proven `Label::join` and returns the result as
-/// `(conf: int, integ: int, compartments: list[str])`. The compartments are
-/// returned in the union of the two input compartment sets (deterministic,
-/// sorted by Rust). Behavior-identical to `qadar.domain.Label.join`.
-#[pyfunction]
-fn label_join_py(
-    conf_a: u16,
-    integ_a: u16,
-    comps_a: Vec<String>,
-    conf_b: u16,
-    integ_b: u16,
-    comps_b: Vec<String>,
-) -> (u16, u16, Vec<String>) {
-    // Intern both compartment sets over a SHARED interner so that union and
-    // subset are computed on the same id space. The interner assigns ids in
-    // sorted-string order so output is deterministic regardless of input order.
-    let (la, interner) = intern_label(conf_a, integ_a, &comps_a, None);
-    let (lb, _interner) = intern_label(conf_b, integ_b, &comps_b, Some(interner));
-    let joined = la.join(&lb);
-    deintern_label(&joined, &_interner)
-}
-
-/// `label_dominated_by_py(conf_a, integ_a, comps_a, conf_b, integ_b, comps_b)`
-///   -> bool
-///
-/// Returns True iff label_a ⊑ label_b (a is dominated-by b), computed by the
-/// proven `Label::dominated_by`. Behavior-identical to
-/// `qadar.domain.Label.dominated_by`.
-#[pyfunction]
-fn label_dominated_by_py(
-    conf_a: u16,
-    integ_a: u16,
-    comps_a: Vec<String>,
-    conf_b: u16,
-    integ_b: u16,
-    comps_b: Vec<String>,
-) -> bool {
-    let (la, interner) = intern_label(conf_a, integ_a, &comps_a, None);
-    let (lb, _interner) = intern_label(conf_b, integ_b, &comps_b, Some(interner));
-    la.dominated_by(&lb)
-}
-
-/// Intern a Python label's string compartments to u32 ids, building/reusing an
-/// interner. Returns the core `Label` and the (possibly extended) interner.
-/// Ids are assigned in sorted-string order for determinism.
-fn intern_label(
-    conf: u16,
-    integ: u16,
-    comps: &[String],
-    interner: Option<BTreeMap<String, u32>>,
-) -> (types::Label, BTreeMap<String, u32>) {
-    let mut map = interner.unwrap_or_default();
-    // Assign ids to any new compartment strings, in sorted order, so the id
-    // assignment is deterministic regardless of input ordering.
-    let mut new_keys: Vec<&String> = comps.iter().filter(|c| !map.contains_key(*c)).collect();
-    new_keys.sort();
-    let next_id = map.values().copied().max().map(|m| m + 1).unwrap_or(0);
-    for (i, k) in new_keys.into_iter().enumerate() {
-        map.insert(k.clone(), next_id + i as u32);
-    }
-    let ids: BTreeSet<u32> = comps.iter().filter_map(|c| map.get(c).copied()).collect();
-    (
-        types::Label {
-            conf,
-            integ,
-            compartments: ids,
+#[cfg(any(feature = "python", feature = "wasm"))]
+fn verify_attestation_response(
+    envelope_json: &str,
+    pubkey_hex: &str,
+    now_epoch: u64,
+) -> VerifyStatusResponse {
+    match serde_json::from_str::<SignedAttestation>(envelope_json) {
+        Ok(envelope) => match verify_attestation(&envelope, pubkey_hex, now_epoch) {
+            Ok(()) => VerifyStatusResponse {
+                valid: true,
+                error: None,
+            },
+            Err(err) => VerifyStatusResponse {
+                valid: false,
+                error: Some(err.to_string()),
+            },
         },
-        map,
-    )
-}
-
-/// Reverse the interning: produce (conf, integ, sorted compartment strings).
-fn deintern_label(label: &types::Label, interner: &BTreeMap<String, u32>) -> (u16, u16, Vec<String>) {
-    // Reverse map: id -> string.
-    let mut rev: BTreeMap<u32, String> = interner
-        .iter()
-        .map(|(s, id)| (*id, s.clone()))
-        .collect();
-    let comps: Vec<String> = label
-        .compartments
-        .iter()
-        .filter_map(|id| rev.remove(id))
-        .collect();
-    (label.conf, label.integ, comps)
-}
-
-use std::collections::{BTreeMap, BTreeSet};
-
-// ===========================================================================
-// Sink-decision FFI — runs the PROVEN `decide_sink` loop (the INV1 no-early-exit
-// crux), assigns deterministic finding_ids, and sorts by (tier, finding_id).
-//
-// The Python caller computes `authorized` per-taint (via OPA / DeclassPolicy —
-// policy MUST stay on the Python side; the core is policy-free) and passes the
-// per-taint flags + structural refs to this function. Rust returns one
-// `(taint_index, tier, finding_id, severity)` tuple per taint that warrants a
-// finding (authorized taints are skipped by `continue`, matching the proven
-// loop — they never break out). Python then builds the evidence dict (which
-// needs Python-only objects: `repr(label)` and `provenance_path` as a list of
-// event-id strings).
-//
-// The finding_id format `{run_id}-{seq:04}` and severity (8/5) match
-// `qadar/engine.py::_make_finding` exactly.
-// ===========================================================================
-
-/// `decide_sink_py(taints, sink_event_index, run_id, finding_seq)`
-///   -> (decisions, new_finding_seq)
-///
-/// Runs the PROVEN sink-decision loop (`sink::decide_sink`) over the prepared
-/// taint tuples, returning the per-taint decisions in deterministic order
-/// (sorted by tier then finding_id — CONFIRMED before POSSIBLE) plus the
-/// updated finding_seq.
-///
-/// `taints` is a list of `(origin_event_index, commitment_str_or_None,
-/// authorized_bool, birth_method_str)` tuples. `finding_seq` is the engine's
-/// running counter; the returned `new_finding_seq` is the advanced value the
-/// Python caller stores back.
-///
-/// INV1: iterates ALL taints and never breaks past an authorized one. INV5:
-/// tier chosen by commitment presence. This is the crux loop the Kani proofs
-/// (proof_inv1_*, proof_inv5_*) protect — now exercised by the live path.
-///
-/// Each decision is `(taint_index, tier_str, finding_id, severity)`.
-#[pyfunction]
-fn decide_sink_py(
-    taints: Vec<(u32, Option<String>, bool, String)>,
-    sink_event_index: u32,
-    run_id: &str,
-    finding_seq: u32,
-) -> (Vec<(usize, String, String, u16)>, u32) {
-    // Translate the Python tuples into core `SinkTaint`s. The provenance path
-    // and sink destination/class are not needed for the tier DECISION (only for
-    // evidence, which Python builds), so we pass minimal values. Birth method
-    // is carried through but unused by the decision.
-    let core_taints: Vec<SinkTaint> = taints
-        .iter()
-        .map(|(origin, commitment, authorized, birth)| SinkTaint {
-            origin_event_id: *origin,
-            commitment: commitment.clone(),
-            authorized: *authorized,
-            birth_method: birth.clone(),
-            provenance_path: vec![],
-        })
-        .collect();
-
-    let ctx = SinkContext {
-        sink_event_id: sink_event_index,
-        destination: String::new(),
-        dest_class: String::new(),
-    };
-
-    // Run the PROVEN decision loop. `decide_sink` consumes `finding_seq` via
-    // &mut (advancing it for each finding emitted) and returns the findings
-    // sorted by (tier.value, finding_id).
-    let mut seq = finding_seq;
-    let core_findings = decide_sink(&core_taints, &ctx, run_id, &mut seq);
-
-    // Map the core Findings back to per-taint indices. We match a core finding
-    // to its taint by (origin_event_id, commitment-presence). This is
-    // unambiguous: `decide_sink` visits taints in input order and emits at most
-    // one finding per matching (unauthorized) taint; authorized taints emit none.
-    // We track matched indices to avoid double-mapping duplicate-origin taints.
-    let mut matched: BTreeSet<usize> = BTreeSet::new();
-    let mut out: Vec<(usize, String, String, u16)> = Vec::new();
-    for f in &core_findings {
-        let want_commit = f.evidence.iter().any(|(k, _)| k == "taint_commitment");
-        let idx = core_taints.iter().enumerate().position(|(i, t)| {
-            !matched.contains(&i)
-                && t.origin_event_id == f.source_ref
-                && t.commitment.is_some() == want_commit
-        });
-        if let Some(index) = idx {
-            matched.insert(index);
-            out.push((
-                index,
-                f.tier.as_str().to_string(),
-                f.finding_id.clone(),
-                f.severity,
-            ));
-        }
+        Err(err) => VerifyStatusResponse {
+            valid: false,
+            error: Some(format!("invalid envelope_json: {err}")),
+        },
     }
-    (out, seq)
 }
 
-/// Module entrypoint. maturin produces `import qadar_core`.
+#[cfg(any(feature = "python", feature = "wasm"))]
+fn verify_webauthn_response(
+    assertion_json: &str,
+    pubkey_sec1_hex: &str,
+    expected_challenge_b64url: &str,
+    require_uv: bool,
+) -> VerifyStatusResponse {
+    match serde_json::from_str::<WebAuthnAssertion>(assertion_json) {
+        Ok(assertion) => match verify_webauthn_assertion(
+            &assertion,
+            pubkey_sec1_hex,
+            expected_challenge_b64url,
+            require_uv,
+        ) {
+            Ok(()) => VerifyStatusResponse {
+                valid: true,
+                error: None,
+            },
+            Err(err) => VerifyStatusResponse {
+                valid: false,
+                error: Some(err.to_string()),
+            },
+        },
+        Err(err) => VerifyStatusResponse {
+            valid: false,
+            error: Some(format!("invalid assertion_json: {err}")),
+        },
+    }
+}
+
+#[cfg(any(feature = "python", feature = "wasm"))]
+fn verify_receipt_response(receipt_json: &str, pubkey_hex: &str) -> VerifyStatusResponse {
+    match serde_json::from_str::<SignedExecutionReceipt>(receipt_json) {
+        Ok(receipt) => match verify_receipt(&receipt, pubkey_hex) {
+            Ok(()) => VerifyStatusResponse {
+                valid: true,
+                error: None,
+            },
+            Err(err) => VerifyStatusResponse {
+                valid: false,
+                error: Some(err.to_string()),
+            },
+        },
+        Err(err) => VerifyStatusResponse {
+            valid: false,
+            error: Some(format!("invalid receipt_json: {err}")),
+        },
+    }
+}
+
+/// Generate a fresh Ed25519 keypair as `(signing_key_hex, verifying_key_hex)`.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn keygen() -> (String, String) {
+    generate_keypair()
+}
+
+/// Sign a JSON-encoded `AttestationPayload` with a 32-byte hex Ed25519 signing key.
+/// Returns a JSON-encoded `SignedAttestation`.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn sign_attestation_json(signing_key_hex: &str, payload_json: &str) -> PyResult<String> {
+    let payload: AttestationPayload = serde_json::from_str(payload_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid payload_json: {e}")))?;
+    let signed = sign_attestation(signing_key_hex, &payload)
+        .map_err(|e| PyValueError::new_err(format!("signing failed: {e}")))?;
+    serde_json::to_string(&signed)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Verify a JSON-encoded `SignedAttestation` against `pubkey_hex` and `now_epoch`.
+///
+/// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+/// `{"valid": false, "error": "<reason>"}` on any parse/crypto/expiry failure.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn verify_attestation_json(
+    envelope_json: &str,
+    pubkey_hex: &str,
+    now_epoch: u64,
+) -> PyResult<String> {
+    let resp = verify_attestation_response(envelope_json, pubkey_hex, now_epoch);
+    serde_json::to_string(&resp)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Verify a JSON-encoded `WebAuthnAssertion` against a SEC1 P-256 public key.
+///
+/// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+/// `{"valid": false, "error": "<reason>"}` on any parse/flag/crypto failure.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn verify_webauthn_json(
+    assertion_json: &str,
+    pubkey_sec1_hex: &str,
+    expected_challenge_b64url: &str,
+    require_uv: bool,
+) -> PyResult<String> {
+    let resp = verify_webauthn_response(
+        assertion_json,
+        pubkey_sec1_hex,
+        expected_challenge_b64url,
+        require_uv,
+    );
+    serde_json::to_string(&resp)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Compute the unpadded base64url SHA-256 WebAuthn challenge for a JSON-encoded
+/// `AttestationPayload` (canonicalized before hashing).
+#[cfg(feature = "python")]
+#[pyfunction]
+fn payload_challenge_b64url_py(payload_json: &str) -> PyResult<String> {
+    let payload: AttestationPayload = serde_json::from_str(payload_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid payload_json: {e}")))?;
+    let canonical = canonical_payload_bytes(&payload)
+        .map_err(|e| PyValueError::new_err(format!("canonicalization failed: {e}")))?;
+    Ok(payload_challenge_b64url(&canonical))
+}
+
+/// Sign a JSON-encoded `ExecutionReceiptPayload` with a 32-byte hex Ed25519 signing key.
+/// Returns a JSON-encoded `SignedExecutionReceipt`.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn sign_receipt_json(signing_key_hex: &str, payload_json: &str) -> PyResult<String> {
+    let payload: ExecutionReceiptPayload = serde_json::from_str(payload_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid payload_json: {e}")))?;
+    let signed = sign_receipt(signing_key_hex, &payload)
+        .map_err(|e| PyValueError::new_err(format!("receipt signing failed: {e}")))?;
+    serde_json::to_string(&signed)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Verify a JSON-encoded `SignedExecutionReceipt` against the receiver's Ed25519 pubkey hex.
+///
+/// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+/// `{"valid": false, "error": "<reason>"}` on any parse/crypto failure.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn verify_receipt_json(receipt_json: &str, pubkey_hex: &str) -> PyResult<String> {
+    let resp = verify_receipt_response(receipt_json, pubkey_hex);
+    serde_json::to_string(&resp)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Evaluate JSON-encoded `Vec<RuleSpec>` over JSON-encoded `Vec<CanonicalEvent>`.
+/// Returns JSON-encoded `TraceEvalResult`.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn evaluate_trace_json(events_json: &str, rules_json: &str) -> PyResult<String> {
+    let events: Vec<CanonicalEvent> = serde_json::from_str(events_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid events_json: {e}")))?;
+    let rules: Vec<RuleSpec> = serde_json::from_str(rules_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid rules_json: {e}")))?;
+    let result = evaluate_trace_rules(&events, &rules)
+        .map_err(|e| PyValueError::new_err(format!("temporal evaluation failed: {e}")))?;
+    serde_json::to_string(&result)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Verify a JSON-encoded `VerifyActionRequest` (Proof-Carrying Action mode).
+/// Returns JSON-encoded `VerifyOutcome`.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn verify_action_json(request_json: &str) -> PyResult<String> {
+    let req: VerifyActionRequest = serde_json::from_str(request_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid request_json: {e}")))?;
+    let outcome = verify_action(&req);
+    serde_json::to_string(&outcome)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Module entrypoint. Maturin builds an importable native module `qadar_core`.
+#[cfg(feature = "python")]
 #[pymodule]
 fn qadar_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(make_commitment, m)?)?;
-    m.add_function(wrap_pyfunction!(sorted_union_py, m)?)?;
-    m.add_function(wrap_pyfunction!(label_join_py, m)?)?;
-    m.add_function(wrap_pyfunction!(label_dominated_by_py, m)?)?;
-    m.add_function(wrap_pyfunction!(decide_sink_py, m)?)?;
-    m.add_class::<PyLabel>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add_function(wrap_pyfunction!(keygen, m)?)?;
+    m.add_function(wrap_pyfunction!(sign_attestation_json, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_attestation_json, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_webauthn_json, m)?)?;
+    m.add_function(wrap_pyfunction!(payload_challenge_b64url_py, m)?)?;
+    m.add_function(wrap_pyfunction!(sign_receipt_json, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_receipt_json, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluate_trace_json, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_action_json, m)?)?;
     Ok(())
+}
+
+/// WebAssembly (wasm-bindgen) JSON-in/JSON-out surface mirroring the PyO3 API.
+#[cfg(feature = "wasm")]
+pub mod wasm {
+    use wasm_bindgen::prelude::*;
+
+    use crate::ir::CanonicalEvent;
+    use crate::temporal::{evaluate_trace_rules, RuleSpec};
+    use crate::verify::{verify_action, VerifyActionRequest};
+    use crate::{verify_attestation_response, verify_receipt_response, verify_webauthn_response};
+
+    /// Verify a JSON-encoded `VerifyActionRequest` (Proof-Carrying Action mode).
+    /// Returns JSON-encoded `VerifyOutcome`.
+    #[wasm_bindgen]
+    pub fn wasm_verify_action_json(request_json: &str) -> Result<String, JsValue> {
+        let req: VerifyActionRequest = serde_json::from_str(request_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid request_json: {e}")))?;
+        let outcome = verify_action(&req);
+        serde_json::to_string(&outcome)
+            .map_err(|e| JsValue::from_str(&format!("serialization failed: {e}")))
+    }
+
+    /// Evaluate JSON-encoded `Vec<RuleSpec>` over JSON-encoded `Vec<CanonicalEvent>`.
+    /// Returns JSON-encoded `TraceEvalResult`.
+    #[wasm_bindgen]
+    pub fn wasm_evaluate_trace_json(
+        events_json: &str,
+        rules_json: &str,
+    ) -> Result<String, JsValue> {
+        let events: Vec<CanonicalEvent> = serde_json::from_str(events_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid events_json: {e}")))?;
+        let rules: Vec<RuleSpec> = serde_json::from_str(rules_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid rules_json: {e}")))?;
+        let result = evaluate_trace_rules(&events, &rules)
+            .map_err(|e| JsValue::from_str(&format!("temporal evaluation failed: {e}")))?;
+        serde_json::to_string(&result)
+            .map_err(|e| JsValue::from_str(&format!("serialization failed: {e}")))
+    }
+
+    /// Verify a JSON-encoded `SignedAttestation` against `pubkey_hex` and `now_epoch`.
+    ///
+    /// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+    /// `{"valid": false, "error": "<reason>"}` on any parse/crypto/expiry failure.
+    #[wasm_bindgen]
+    pub fn wasm_verify_attestation_json(
+        envelope_json: &str,
+        pubkey_hex: &str,
+        now_epoch: u64,
+    ) -> String {
+        let resp = verify_attestation_response(envelope_json, pubkey_hex, now_epoch);
+        serde_json::to_string(&resp)
+            .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
+    }
+
+    /// Verify a JSON-encoded `WebAuthnAssertion` against a SEC1 P-256 public key.
+    ///
+    /// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+    /// `{"valid": false, "error": "<reason>"}` on any parse/flag/crypto failure.
+    #[wasm_bindgen]
+    pub fn wasm_verify_webauthn_json(
+        assertion_json: &str,
+        pubkey_sec1_hex: &str,
+        expected_challenge_b64url: &str,
+        require_uv: bool,
+    ) -> String {
+        let resp = verify_webauthn_response(
+            assertion_json,
+            pubkey_sec1_hex,
+            expected_challenge_b64url,
+            require_uv,
+        );
+        serde_json::to_string(&resp)
+            .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
+    }
+
+    /// Verify a JSON-encoded `SignedExecutionReceipt` against the receiver's Ed25519 pubkey hex.
+    ///
+    /// Fail-closed: returns JSON `{"valid": true, "error": null}` on success, or
+    /// `{"valid": false, "error": "<reason>"}` on any parse/crypto failure.
+    #[wasm_bindgen]
+    pub fn wasm_verify_receipt_json(receipt_json: &str, pubkey_hex: &str) -> String {
+        let resp = verify_receipt_response(receipt_json, pubkey_hex);
+        serde_json::to_string(&resp)
+            .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
+    }
+
+    /// Return the `qadar-core` crate version string.
+    #[wasm_bindgen]
+    pub fn wasm_version() -> String {
+        env!("CARGO_PKG_VERSION").to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "python")]
+    use super::*;
+
+    #[test]
+    fn crate_compiles_with_forbid_unsafe() {
+        assert_eq!(env!("CARGO_PKG_NAME"), "qadar-core");
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn ffi_helpers_json_round_trip() {
+        let (sk, pk) = keygen();
+        let payload_json = r#"{
+            "action_hash": "",
+            "entity_key": "payments",
+            "exp": 1900000000,
+            "issuer": "ci-runner",
+            "nonce": "n1",
+            "predicate": "tests_passed",
+            "run_id": "r1",
+            "seq": 1,
+            "state_hash": "sha:abc",
+            "status": "ok"
+        }"#;
+        let signed_json = sign_attestation_json(&sk, payload_json).expect("sign");
+        let verify_json =
+            verify_attestation_json(&signed_json, &pk, 1_765_000_000).expect("verify");
+        assert!(verify_json.contains("\"valid\":true"));
+
+        // Challenge helper + WebAuthn JSON verification round-trip.
+        let challenge = payload_challenge_b64url_py(payload_json).expect("challenge");
+        assert_eq!(challenge.len(), 43);
+        let p256_sk = "5555555555555555555555555555555555555555555555555555555555555555";
+        let p256_pk = crate::webauthn::p256_pubkey_sec1_hex_from_secret(p256_sk).expect("p256 pk");
+        let assertion = crate::webauthn::sign_webauthn_assertion(
+            p256_sk,
+            "qadar.local",
+            "https://qadar.local",
+            &challenge,
+            crate::webauthn::AUTH_DATA_FLAG_UP | crate::webauthn::AUTH_DATA_FLAG_UV,
+            1,
+            true,
+        )
+        .expect("wa sign");
+        let wa_json = serde_json::to_string(&assertion).expect("wa json");
+        let wa_verify = verify_webauthn_json(&wa_json, &p256_pk, &challenge, true).expect("wa ver");
+        assert!(wa_verify.contains("\"valid\":true"));
+
+        // Bilateral execution receipt round-trip.
+        let receipt_payload_json = r#"{
+            "action_hash": "a1",
+            "allowed": true,
+            "entity_key": "payments",
+            "executed_at": 1765000001,
+            "proof_bundle_hash": "b1",
+            "receipt_nonce": "rn1",
+            "receiver_id": "srv-eu1",
+            "state_hash": "sha:abc",
+            "tool": "deploy.prod",
+            "verdict_hash": "v1"
+        }"#;
+        let signed_rcpt = sign_receipt_json(&sk, receipt_payload_json).expect("sign receipt");
+        let verify_rcpt = verify_receipt_json(&signed_rcpt, &pk).expect("verify receipt");
+        assert!(verify_rcpt.contains("\"valid\":true"));
+    }
 }

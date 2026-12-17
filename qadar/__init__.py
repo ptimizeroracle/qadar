@@ -1,24 +1,16 @@
-"""Qadar — deterministic forensic engine for agent tool-call trajectories.
+"""Qadar — deterministic Past-Time FO-LTL verifier for AI agent trajectories."""
 
-\"ToolGuard blocks; Qadar proves.\"
-
-Re-exports the domain vocabulary from §1 of the Qadar MVP spec.
-"""
-
-from qadar.builder import FindingBuilder
-from qadar.declass import DeclassPolicy
-from qadar.domain import (
-    Finding,
-    Label,
-    ProofRecord,
-    SinkInfo,
-    Taint,
-    Tier,
-    ToolCallEvent,
+from qadar.attester import AttestCommandResult, attest_command, compute_git_tree_hash
+from qadar.checker import CheckResult, RuleViolation, check_events, check_file
+from qadar.domain import Finding, Tier, ToolCallEvent
+from qadar.dsl import BUILTIN_PACKS, compile_rules_toml, resolve_rules
+from qadar.ir import (
+    CanonicalEvent,
+    TraceParseError,
+    load_trace,
+    parse_claude_jsonl,
+    parse_otlp_json,
 )
-from qadar.engine import TaintEngine
-from qadar.eventsource import EventSource
-from qadar.graph import ProvenanceGraph
 from qadar.monitor import (
     AuthBeforeActionMonitor,
     ContractMonitor,
@@ -27,36 +19,56 @@ from qadar.monitor import (
     NoActAfterFailureMonitor,
     Violation,
 )
-from qadar.proof import ProofEmitter
-from qadar.session import FindingLedger, QadarSession
-from qadar.sinks import SinkClassifier, SinkClassifierConfig
-from qadar.sources import SourceDetector, SourceDetectorConfig, SourceDetectorError
+from qadar.pca import (
+    ActionGuard,
+    AttestationIssuer,
+    ProofBundle,
+    ProofRejectedError,
+    RejectedAttestation,
+    Verdict,
+    verify_receipt,
+)
+from qadar.store import InMemoryNonceStore, NonceStore, SQLiteNonceStore
+from qadar.webauthn import WebAuthnApprovalServer, compute_webauthn_challenge
+
+__version__ = "0.2.0.dev0"
 
 __all__ = [
+    "BUILTIN_PACKS",
+    "ActionGuard",
+    "AttestCommandResult",
+    "AttestationIssuer",
     "AuthBeforeActionMonitor",
+    "CanonicalEvent",
+    "CheckResult",
     "ContractMonitor",
-    "DeclassPolicy",
-    "EventSource",
     "Finding",
-    "FindingBuilder",
-    "FindingLedger",
-    "Label",
+    "InMemoryNonceStore",
     "LogBeforeDestructiveMonitor",
     "MonitorSet",
     "NoActAfterFailureMonitor",
-    "ProofEmitter",
-    "ProofRecord",
-    "ProvenanceGraph",
-    "QadarSession",
-    "SinkClassifier",
-    "SinkClassifierConfig",
-    "SinkInfo",
-    "SourceDetector",
-    "SourceDetectorConfig",
-    "SourceDetectorError",
-    "Taint",
-    "TaintEngine",
+    "NonceStore",
+    "ProofBundle",
+    "ProofRejectedError",
+    "RejectedAttestation",
+    "RuleViolation",
+    "SQLiteNonceStore",
     "Tier",
     "ToolCallEvent",
+    "TraceParseError",
+    "Verdict",
     "Violation",
+    "WebAuthnApprovalServer",
+    "__version__",
+    "attest_command",
+    "check_events",
+    "check_file",
+    "compile_rules_toml",
+    "compute_git_tree_hash",
+    "compute_webauthn_challenge",
+    "load_trace",
+    "parse_claude_jsonl",
+    "parse_otlp_json",
+    "resolve_rules",
+    "verify_receipt",
 ]

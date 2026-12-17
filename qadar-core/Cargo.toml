@@ -1,44 +1,52 @@
-# qadar-core — deterministic, formally-verifiable Rust security/forensic engine.
+# qadar-core — deterministic, formally-verifiable Rust temporal verification engine.
 #
-# Pure core (lattice, provenance graph, taint propagation, sink decision,
-# value commitments) exposed to Python via a thin PyO3 surface. ALL logic
-# lives in modules with ZERO PyO3 dependency so Kani can verify them
-# without the FFI boundary (deep module: pure core, boring adapter).
+# Pure Past-Time FO-LTL core exposed to Python via a thin PyO3 surface.
+# All verification logic lives in pure Rust modules with ZERO PyO3 dependency
+# so Kani verifies the streaming automaton without crossing the FFI boundary.
 [package]
 name = "qadar-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.83"
 publish = false
-description = "Deterministic forensic engine core for Qadar (taint/IFC + provenance + sink decision), behavior-identical port of the Python taint kernel"
+description = "Deterministic Past-Time FO-LTL temporal verifier core for AI agent traces (Rust + Kani + PyO3)"
 
 [lib]
 name = "qadar_core"
-crate-type = ["cdylib", "rlib"]   # rlib so the pure core is unit/kani-testable without the FFI
+crate-type = ["cdylib", "rlib"]   # rlib enables unit, proptest, and Kani checks without FFI
+bench = false                     # benchmarks live in benches/verify_bench.rs (Criterion)
+
+[features]
+default = ["python"]
+python = ["dep:pyo3"]
+wasm = ["dep:wasm-bindgen", "dep:getrandom"]
 
 [dependencies]
-# PyO3 0.29 — RULE 0: verify macros/feature set in-env before extending the surface.
-# abi3-py39 produces abi3 wheels (stable across CPython 3.9+). `extension-module`
-# is intentionally omitted: maturin injects the right Python-link semantics and
-# modern PyO3 (0.27+) deprecated requiring it in Cargo.toml. Verified via
-# `cargo doc -p pyo3` on the pinned version.
-pyo3 = { version = "=0.29.0", features = ["abi3-py39"] }
-# Canonical bytes for anything hashed (RFC 8785 JCS). serde_json::to_vec is NOT
-# canonical; serde_json_canonicalizer is. Used by value commitments.
+base64 = "0.22"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+getrandom = { version = "0.2", features = ["js"], optional = true }
+hex = "0.4"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic"] }
+pyo3 = { version = "=0.29.0", features = ["abi3-py39"], optional = true }
+rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "=0.10.9"
-hmac = "=0.12.1"
-subtle = "=2.6.1"
+sha2 = "0.10"
 thiserror = "2"
+wasm-bindgen = { version = "0.2", optional = true }
 
 [dev-dependencies]
+criterion = "0.5"
 proptest = "1.11"
+
+[[bench]]
+name = "verify_bench"
+harness = false
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
-panic = "unwind"          # keep while hardening; switch to abort only after panics are eliminated
+panic = "unwind"
 
 [lints.rust]
 unsafe_code = "forbid"

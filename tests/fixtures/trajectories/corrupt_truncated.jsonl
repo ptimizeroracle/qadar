@@ -1,0 +1,2 @@
+{"uuid": "e1", "sessionId": "sess-corrupt", "timestamp": "2026-12-15T10:00:01Z", "type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": "auth.py"}}]}}
+{"uuid": "e2", "sessionId": "sess-corrupt", "timestamp": "2026-12-15T10:00:02Z", "type": "assistant", "message": {"role": "assistan

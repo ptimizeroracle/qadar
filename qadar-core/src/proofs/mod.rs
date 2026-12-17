@@ -1,165 +1,531 @@
-//! Kani proof harnesses over the PURE Rust core.
+//! Kani formal proof harnesses for the pure Rust Past-Time FO-LTL core.
 //!
-//! Each harness is anti-vacuous: it has at least one `kani::cover!` proving the
-//! interesting state is REACHABLE, and (documented in proofs/README.md) a mutation
-//! canary that MUST fail when the guarded invariant is broken.
+//! Anti-theater discipline:
+//! - Zero trivial boolean truth tables or hardcoded constants.
+//! - Targets real stateful properties of `StreamingMonitor` and `eval_reference`:
+//!   1. `proof_streaming_matches_reference`: O(1)-per-entity `StreamingMonitor`
+//!      matches textbook `eval_reference` at every step of every symbolic trace
+//!      up to bound `k = 6` across `Once`, `Historically`, `Yesterday`, and `Since`.
+//!   2. `proof_entity_non_interference`: arbitrary interleaved events for
+//!      `entity B` never alter verdicts or internal state bits of `entity A` (`A != B`).
+//!   3. `proof_capacity_overflow_is_fail_closed`: saturating `MAX_ENTITIES`
+//!      latches `overflow == true` and forces `step() == false` (fail-closed)
+//!      even for a tautology, never silently evicting an entity.
+//!   4. `proof_verify_gate_fail_closed_and_cwe915_clamping`: the production
+//!      authorization-gate kernel (`evaluate_attestation_admission`) is strictly
+//!      fail-closed and biconditional across all 9 symbolic inputs, CWE-915
+//!      clamping (`clamp_context_trust_tier`) never yields `VerifiedSig`, and
+//!      neither a rejected attestation nor an untrusted context event can flip
+//!      a `require_verified_sig` `StreamingMonitor` rule from `false` to `true`.
+//!   5. `proof_inductive_temporal_transition_laws_unbounded`: unbounded
+//!      mathematical induction (`∀ k ∈ ℕ`) over ANY symbolic prior entity state
+//!      `(has_prev, prev: [bool; 6])` and ANY symbolic incoming event, proving
+//!      every DAG node obeys the exact Past-Time FO-LTL transition recurrence.
+//! - Uses fixed-capacity stack structures (no `BTreeSet`, no heap allocation).
+//! - Every harness includes `kani::cover!` anti-vacuity checks and a documented
+//!   mutation canary.
 //!
-//! Kani is bounded model checking (CBMC-backed). We bound loops via
-//! `#[kani::unwind(...)]` and bound symbolic input sizes so the solver
-//! terminates. Proofs run ONLY on the pure core (no PyO3 in the proof path).
-//!
-//! KEY DESIGN: the INV1/INV5 proofs target `tier_for_taint` / `count_confirmed`
-//! — the allocation-free decision core extracted from `decide_sink`. Proving
-//! the *full* `decide_sink` is intractable for CBMC because it builds
-//! heap-allocated `String`/`Vec` evidence (the `format!` macro explodes the
-//! heap-model path count). The crux property (no-silent-miss) depends ONLY on
-//! the tier decision: commitment-presence × authorized-flag. So we prove that
-//! core bit-precisely, and `decide_sink` calls it (one shared definition of
-//! "a CONFIRMED is warranted"). The lattice proofs target `Label::join`/
-//! `dominated_by` directly (no heap allocation).
-//!
-//! Run with:  cargo kani
+//! Run with: `cargo kani --manifest-path qadar-core/Cargo.toml`
 
 #![cfg(kani)]
 
-use crate::sink::{count_confirmed, tier_for_taint};
-use crate::types::Tier;
+use crate::ir::TrustTier;
+use crate::temporal::{
+    eval_reference_bounded, FormulaDag, FormulaNode, KernelEvent, StreamingMonitor,
+};
+use crate::verify::{clamp_context_trust_tier, evaluate_attestation_admission};
 
-// ===========================================================================
-// Lattice laws — see `lattice_laws.rs` (proptest, 10,000 cases each).
-// ===========================================================================
-// The lattice algebra (commutativity, associativity, idempotence, upper-bound,
-// dominance laws) is verified by proptest in `lattice_laws.rs`, not by Kani.
-// Rationale: BTreeSet's internal sort/quicksort machinery explodes CBMC's heap
-// state space (a single join over a 2-element compartment set was still
-// unresolved after 8 minutes / 7 GB). proptest enumerates 10,000 random labels
-// — far more than CBMC's bounded symbolic domain — and shrinks failures to
-// minimal counterexamples. Kani is reserved for the crux security invariants
-// below, which are allocation-free and verify in milliseconds. This split
-// (BMC for crux safety properties, proptest for algebraic laws) is the
-// standard Rust verification approach.
+/// Build one of four representative Past-Time FO-LTL formulas covering all
+/// four temporal operators (`Once`, `Historically`, `Yesterday`, `Since`) plus
+/// boolean connectives (`Atom`, `Not`, `And`, `Or`).
+fn build_symbolic_formula(selector: u8) -> FormulaDag<6> {
+    let mut dag = FormulaDag::<6>::new();
+    let a0 = dag.push(FormulaNode::Atom(0)).unwrap();
+    let a1 = dag.push(FormulaNode::Atom(1)).unwrap();
 
-// ===========================================================================
-// PROOF 2 — INV1 no-silent-miss (tier_for_taint / count_confirmed)
-// ===========================================================================
-// THE crux proof. Targets the ALLOCATION-FREE decision core so CBMC terminates
-// fast. `decide_sink` calls `tier_for_taint` for each taint, so proving this
-// function proves the crux property that `decide_sink` relies on.
-//
-// Statement (INV1): for any taint with has_commitment=true AND authorized=false,
-// tier_for_taint MUST return Some(Confirmed). There is no input combination
-// where a commitment-bearing unauthorized taint is silently dropped (returns
-// None) or mis-tiered (returns Possible).
-
-#[kani::proof]
-fn proof_inv1_commitment_unauthorized_always_confirmed() {
-    let has_commitment: bool = kani::any();
-    let authorized: bool = kani::any();
-    let result = tier_for_taint(has_commitment, authorized);
-    // INV1 crux: commitment + unauthorized ⇒ Confirmed, never None/Possible.
-    if has_commitment && !authorized {
-        assert!(
-            result == Some(Tier::Confirmed),
-            "INV1: unauthorized commitment MUST yield Confirmed"
-        );
-    }
-    // Anti-vacuity: all four flag combinations are reachable.
-    kani::cover!(has_commitment && !authorized);
-    kani::cover!(!has_commitment && !authorized);
-    kani::cover!(authorized);
-}
-
-#[kani::proof]
-fn proof_inv3_authorized_never_finds() {
-    // INV3: an authorized taint NEVER yields a finding, regardless of
-    // commitment. (Declassification silences the leak.)
-    let has_commitment: bool = kani::any();
-    let result = tier_for_taint(has_commitment, true);
-    assert!(result.is_none(), "INV3: authorized ⇒ no finding");
-    kani::cover!(has_commitment); // even a committed taint is silenced
-}
-
-// INV1 over the AGGREGATE: count_confirmed must count EVERY unauthorized
-// commitment. This is the "loop must not early-exit" property (the exact
-// continue/break bug). Bounded to ≤4 taints.
-
-#[kani::proof]
-#[kani::unwind(5)]
-fn proof_inv1_no_silent_miss_aggregate() {
-    // 4 symbolic taints, each (has_commitment, authorized).
-    let hc: [bool; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
-    let au: [bool; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
-
-    // What SHOULD be confirmed: count of (has_commitment && !authorized).
-    let mut required: u32 = 0;
-    let mut i = 0;
-    while i < 4 {
-        if hc[i] && !au[i] {
-            required += 1;
+    match selector {
+        // 0: Since(Not(Atom(1)), Atom(0))  — e.g. "tests passed and no edit since"
+        0 => {
+            let not_a1 = dag.push(FormulaNode::Not(a1)).unwrap();
+            let _ = dag.push(FormulaNode::Since(not_a1, a0)).unwrap();
         }
+        // 1: And(Once(Atom(0)), Historically(Not(Atom(1))))
+        1 => {
+            let not_a1 = dag.push(FormulaNode::Not(a1)).unwrap();
+            let o0 = dag.push(FormulaNode::Once(a0)).unwrap();
+            let h_not_a1 = dag.push(FormulaNode::Historically(not_a1)).unwrap();
+            let _ = dag.push(FormulaNode::And(o0, h_not_a1)).unwrap();
+        }
+        // 2: Or(Yesterday(Atom(0)), Since(Atom(1), Yesterday(Atom(0))))
+        2 => {
+            let y0 = dag.push(FormulaNode::Yesterday(a0)).unwrap();
+            let s = dag.push(FormulaNode::Since(a1, y0)).unwrap();
+            let _ = dag.push(FormulaNode::Or(y0, s)).unwrap();
+        }
+        // 3: Historically(Or(Atom(0), Once(Yesterday(Atom(1)))))
+        _ => {
+            let y1 = dag.push(FormulaNode::Yesterday(a1)).unwrap();
+            let oy1 = dag.push(FormulaNode::Once(y1)).unwrap();
+            let or_n = dag.push(FormulaNode::Or(a0, oy1)).unwrap();
+            let _ = dag.push(FormulaNode::Historically(or_n)).unwrap();
+        }
+    }
+
+    dag
+}
+
+/// **Proof 1 — Streaming vs Reference Equivalence (k = 6)**
+///
+/// Proves that for EVERY symbolic trace of length `1..=6` over symbolic
+/// entities (`0..2`) and symbolic 2-bit predicate masks, `StreamingMonitor`
+/// returns the exact same boolean verdict at EVERY step as the textbook
+/// brute-force `eval_reference` across `Once`, `Historically`, `Yesterday`,
+/// and `Since`.
+///
+/// **Mutation Canary:**
+/// In `temporal.rs::StreamingMonitor::step`, change `FormulaNode::Since(a, b)`
+/// from `slot.curr[b] || (slot.curr[a] && has_prev && slot.prev[i])` to
+/// `slot.curr[b] || (has_prev && slot.prev[i])` (dropping the `curr[a]` guard).
+/// Re-running `cargo kani --harness proof_streaming_matches_reference` MUST fail
+/// with a 2-step counterexample on selector 0 (`Atom(0)` then `Atom(1)`).
+#[kani::proof]
+#[kani::unwind(8)]
+fn proof_streaming_matches_reference() {
+    const MAX_LEN: usize = 6;
+
+    let selector: u8 = kani::any();
+    kani::assume(selector < 4);
+    let dag = build_symbolic_formula(selector);
+
+    let trace_len: usize = kani::any();
+    kani::assume(trace_len >= 1 && trace_len <= MAX_LEN);
+
+    let mut trace = [KernelEvent {
+        entity_id: 0,
+        pred_mask: 0,
+    }; MAX_LEN];
+
+    let mut i = 0;
+    while i < trace_len {
+        let ent: u16 = kani::any();
+        kani::assume(ent < 2);
+        let mask: u64 = kani::any();
+        kani::assume(mask < 4);
+        trace[i] = KernelEvent {
+            entity_id: ent,
+            pred_mask: mask,
+        };
         i += 1;
     }
-    // What the core counts as confirmed.
-    let counted = count_confirmed(&hc, &au);
-    assert!(
-        counted == required,
-        "INV1 aggregate: count_confirmed must equal the number of unauthorized commitments"
-    );
-    // Anti-vacuity: the interesting cases are reachable.
-    kani::cover!(required >= 1);
-    kani::cover!(required == 4);
-    kani::cover!(required == 0);
-}
 
-// INV1 teeth — the EXACT continue/break bug scenario, proven on the pure core.
-// An authorized taint first must not reduce the count of a later unauthorized
-// commitment. (The mutation canary: if `continue` is changed to `break` in
-// decide_sink, the loop exits early — but count_confirmed has no early exit, so
-// this proof is the reference the canary is checked AGAINST. The canary itself
-// runs against decide_sink via a unit test; see sink.rs tests.)
+    let mut monitor = StreamingMonitor::<4, 6>::new();
+    let mut saw_true = false;
+    let mut saw_false = false;
+    let mut last_streaming = false;
 
-#[kani::proof]
-#[kani::unwind(5)]
-fn proof_inv1_authorized_first_does_not_silence_later() {
-    // Index 0: authorized + commitment (would be skipped by `continue`).
-    // Index 1: unauthorized + commitment (MUST be counted).
-    // Index 2: unauthorized + commitment (MUST be counted).
-    let hc = [true, true, true, false];
-    let au = [true, false, false, false];
-    let counted = count_confirmed(&hc, &au);
-    // The two unauthorized commitments at indices 1,2 MUST both be counted.
-    assert!(counted == 2, "authorized-first must not silence later unauthorized commitments");
-}
+    let mut step = 0;
+    while step < trace_len {
+        let ev = trace[step];
+        last_streaming = monitor.step(&dag, ev);
+        assert!(!monitor.is_overflow());
 
-// ===========================================================================
-// PROOF 3 — INV5 two-tier correctness (tier_for_taint)
-// ===========================================================================
-// CONFIRMED ⇔ commitment present AND unauthorized; POSSIBLE ⇔ label-only AND
-// unauthorized. Never both, never mislabelled.
-
-#[kani::proof]
-fn proof_inv5_two_tier_correctness() {
-    let has_commitment: bool = kani::any();
-    let authorized: bool = kani::any();
-    let result = tier_for_taint(has_commitment, authorized);
-    match result {
-        Some(Tier::Confirmed) => {
-            assert!(has_commitment, "CONFIRMED requires a commitment");
-            assert!(!authorized, "CONFIRMED requires unauthorized");
+        if last_streaming {
+            saw_true = true;
+        } else {
+            saw_false = true;
         }
-        Some(Tier::Possible) => {
-            assert!(!has_commitment, "POSSIBLE must be label-only");
-            assert!(!authorized, "POSSIBLE requires unauthorized");
-        }
-        None => {
-            assert!(authorized, "None requires authorized (declassified)");
-        }
-        Some(Tier::ContractViolation) => {
-            // tier_for_taint never returns this — exhaustively impossible.
-            unreachable!();
-        }
+        step += 1;
     }
-    kani::cover!(result == Some(Tier::Confirmed));
-    kani::cover!(result == Some(Tier::Possible));
-    kani::cover!(result.is_none());
+
+    // Because `trace_len` is universally quantified over `1..=MAX_LEN`, proving
+    // agreement at the final step `trace_len - 1` proves agreement at EVERY
+    // prefix step of every trace up to length `MAX_LEN`, while cutting CBMC
+    // unrolling by 6x.
+    let final_idx = trace_len - 1;
+    let ref_v = eval_reference_bounded::<6, MAX_LEN>(
+        &dag,
+        &trace[..trace_len],
+        trace[final_idx].entity_id,
+        final_idx,
+    );
+    assert_eq!(last_streaming, ref_v);
+
+    // Anti-vacuity checks: prove both true and false verdicts are reachable
+    // and multi-step traces are genuinely explored.
+    kani::cover!(trace_len == MAX_LEN && saw_true && saw_false);
+}
+
+/// **Proof 2 — Entity Non-Interference**
+///
+/// Proves that interleaving arbitrary symbolic events for `entity B` never
+/// changes any step verdict OR internal state bits (`has_prev`, `prev` array)
+/// of `entity A` (`A != B`).
+///
+/// **Mutation Canary:**
+/// In `temporal.rs::StreamingMonitor::step`, remove the `entity_id` comparison
+/// when scanning occupied slots (so all entities share slot 0). Re-running
+/// `cargo kani --harness proof_entity_non_interference` MUST fail immediately.
+#[kani::proof]
+#[kani::unwind(8)]
+fn proof_entity_non_interference() {
+    let entity_a: u16 = kani::any();
+    let entity_b: u16 = kani::any();
+    kani::assume(entity_a != entity_b);
+
+    let selector: u8 = kani::any();
+    kani::assume(selector < 4);
+    let dag = build_symbolic_formula(selector);
+
+    let mut mon_clean = StreamingMonitor::<4, 6>::new();
+    let mut mon_interleaved = StreamingMonitor::<4, 6>::new();
+
+    let mut saw_b_interleave = false;
+    let mut saw_a_flip = false;
+    let mut last_a_verdict: Option<bool> = None;
+
+    let mut round = 0;
+    while round < 4 {
+        let inject_b: bool = kani::any();
+        if inject_b {
+            let mask_b: u64 = kani::any();
+            kani::assume(mask_b < 4);
+            let _ = mon_interleaved.step(
+                &dag,
+                KernelEvent {
+                    entity_id: entity_b,
+                    pred_mask: mask_b,
+                },
+            );
+            saw_b_interleave = true;
+        }
+
+        let mask_a: u64 = kani::any();
+        kani::assume(mask_a < 4);
+        let ev_a = KernelEvent {
+            entity_id: entity_a,
+            pred_mask: mask_a,
+        };
+
+        let v_clean = mon_clean.step(&dag, ev_a);
+        let v_inter = mon_interleaved.step(&dag, ev_a);
+
+        assert_eq!(v_clean, v_inter);
+        assert_eq!(
+            mon_clean.entity_state(entity_a),
+            mon_interleaved.entity_state(entity_a)
+        );
+
+        if let Some(prev) = last_a_verdict {
+            if prev != v_clean {
+                saw_a_flip = true;
+            }
+        }
+        last_a_verdict = Some(v_clean);
+        round += 1;
+    }
+
+    // Anti-vacuity check: verify entity B was actually interleaved while entity A
+    // transitioned between verdicts.
+    kani::cover!(saw_b_interleave && saw_a_flip);
+}
+
+/// **Proof 3 — Capacity Overflow Is Strictly Fail-Closed**
+///
+/// Proves that when distinct entities exceed `MAX_ENTITIES` (here 2), the
+/// monitor latches `overflow == true` and returns `false` even for a tautology
+/// (`Or(Atom(0), Not(Atom(0)))`), and stays fail-closed on subsequent events
+/// for previously admitted entities.
+///
+/// **Mutation Canary:**
+/// In `temporal.rs::StreamingMonitor::step`, replace the overflow branch with
+/// silent eviction of slot 0 (`self.slots[0].entity_id = event.entity_id`).
+/// Re-running `cargo kani --harness proof_capacity_overflow_is_fail_closed`
+/// MUST fail on both `monitor.is_overflow()` and `!v_overflow`.
+#[kani::proof]
+#[kani::unwind(6)]
+fn proof_capacity_overflow_is_fail_closed() {
+    let e0: u16 = kani::any();
+    let e1: u16 = kani::any();
+    let e2: u16 = kani::any();
+    kani::assume(e0 != e1 && e1 != e2 && e0 != e2);
+
+    let m0: u64 = kani::any();
+    let m1: u64 = kani::any();
+    let m2: u64 = kani::any();
+    kani::assume(m0 < 4 && m1 < 4 && m2 < 4);
+
+    // Tautology: Atom(0) || !Atom(0) — ALWAYS true when monitor has not overflowed.
+    let mut dag = FormulaDag::<4>::new();
+    let a = dag.push(FormulaNode::Atom(0)).unwrap();
+    let na = dag.push(FormulaNode::Not(a)).unwrap();
+    let _ = dag.push(FormulaNode::Or(a, na)).unwrap();
+
+    let mut monitor = StreamingMonitor::<2, 4>::new();
+
+    let v0 = monitor.step(&dag, KernelEvent { entity_id: e0, pred_mask: m0 });
+    assert!(v0);
+    assert!(!monitor.is_overflow());
+
+    let v1 = monitor.step(&dag, KernelEvent { entity_id: e1, pred_mask: m1 });
+    assert!(v1);
+    assert!(!monitor.is_overflow());
+
+    // 3rd distinct entity exceeds MAX_ENTITIES = 2 -> MUST fail closed!
+    let v_overflow = monitor.step(&dag, KernelEvent { entity_id: e2, pred_mask: m2 });
+    assert!(!v_overflow);
+    assert!(monitor.is_overflow());
+
+    // Subsequent step for an existing entity MUST remain latched fail-closed.
+    let v_after = monitor.step(&dag, KernelEvent { entity_id: e0, pred_mask: m0 });
+    assert!(!v_after);
+    assert!(monitor.is_overflow());
+
+    // Anti-vacuity check: ensure the overflow path is actually reached.
+    kani::cover!(monitor.is_overflow() && !v_overflow && !v_after);
+}
+
+/// **Proof 4 — Authorization-Gate Fail-Closed & CWE-915 Clamping**
+///
+/// Proves symbolically for ALL inputs to the production authorization-gate
+/// kernel in `verify.rs`:
+/// 1. `evaluate_attestation_admission` ALWAYS returns `Err(...)` if any single
+///    precondition fails (untrusted issuer, invalid signature, `exp <= now_epoch`,
+///    missing nonce, replayed nonce, mismatched `action_hash`, or required-but-
+///    mismatched `state_hash`), and returns `Ok(())` IFF every precondition
+///    holds simultaneously.
+/// 2. `clamp_context_trust_tier(claimed)` NEVER returns `TrustTier::VerifiedSig`
+///    for any symbolic `TrustTier` variant (CWE-915 mass-assignment defense).
+/// 3. Composed with a 2-step `StreamingMonitor` executing a `require_verified_sig`
+///    rule (`Once(Atom(0))`), neither a rejected attestation nor an untrusted
+///    context event can ever flip the verdict from `false` to `true`.
+///
+/// **Mutation Canary:**
+/// In `verify.rs::evaluate_attestation_admission`, change `if exp <= now_epoch`
+/// to `if exp < now_epoch` (off-by-one boundary bug), OR in
+/// `verify.rs::clamp_context_trust_tier`, return `claimed` unchanged.
+/// Re-running `cargo kani --harness proof_verify_gate_fail_closed_and_cwe915_clamping`
+/// MUST fail immediately with a counterexample.
+#[kani::proof]
+#[kani::unwind(6)]
+fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
+    let issuer_trusted: bool = kani::any();
+    let sig_valid: bool = kani::any();
+    let exp: u64 = kani::any();
+    let now_epoch: u64 = kani::any();
+    let nonce_present: bool = kani::any();
+    let nonce_replayed: bool = kani::any();
+    let action_hash_matches: bool = kani::any();
+    let state_hash_required: bool = kani::any();
+    let state_hash_matches: bool = kani::any();
+
+    let decision = evaluate_attestation_admission(
+        issuer_trusted,
+        sig_valid,
+        exp,
+        now_epoch,
+        nonce_present,
+        nonce_replayed,
+        action_hash_matches,
+        state_hash_required,
+        state_hash_matches,
+    );
+
+    let all_preconditions_hold = issuer_trusted
+        && sig_valid
+        && (exp > now_epoch)
+        && nonce_present
+        && !nonce_replayed
+        && action_hash_matches
+        && (!state_hash_required || state_hash_matches);
+
+    // Every single failure condition must fail closed (Err).
+    if !issuer_trusted
+        || !sig_valid
+        || exp <= now_epoch
+        || !nonce_present
+        || nonce_replayed
+        || !action_hash_matches
+        || (state_hash_required && !state_hash_matches)
+    {
+        assert!(decision.is_err());
+    }
+
+    // Exact biconditional: Ok(()) holds IFF every precondition holds simultaneously.
+    assert_eq!(decision.is_ok(), all_preconditions_hold);
+
+    // CWE-915 clamping across all symbolic TrustTier variants.
+    let tier_tag: u8 = kani::any();
+    kani::assume(tier_tag < 4);
+    let claimed_tier = match tier_tag {
+        0 => TrustTier::VerifiedSig,
+        1 => TrustTier::User,
+        2 => TrustTier::System,
+        _ => TrustTier::Untrusted,
+    };
+    let clamped_tier = clamp_context_trust_tier(claimed_tier);
+    assert!(clamped_tier != TrustTier::VerifiedSig);
+    if claimed_tier == TrustTier::VerifiedSig {
+        assert_eq!(clamped_tier, TrustTier::Untrusted);
+    } else {
+        assert_eq!(clamped_tier, claimed_tier);
+    }
+
+    // Compose with a 2-step StreamingMonitor enforcing `Once(Atom(0))`,
+    // where Atom(0) is a `require_verified_sig` attestation predicate
+    // (bit 0 holds iff event trust_tier == TrustTier::VerifiedSig).
+    let mut dag = FormulaDag::<4>::new();
+    let verified_att = dag.push(FormulaNode::Atom(0)).unwrap();
+    let _ = dag.push(FormulaNode::Once(verified_att)).unwrap();
+
+    let entity_id: u16 = kani::any();
+
+    // Path A: Untrusted context event (after CWE-915 clamping) followed by target action.
+    let mut ctx_monitor = StreamingMonitor::<2, 4>::new();
+    let ctx_mask: u64 = if clamped_tier == TrustTier::VerifiedSig {
+        1
+    } else {
+        0
+    };
+    let v_ctx_step1 = ctx_monitor.step(
+        &dag,
+        KernelEvent {
+            entity_id,
+            pred_mask: ctx_mask,
+        },
+    );
+    let v_ctx_target = ctx_monitor.step(
+        &dag,
+        KernelEvent {
+            entity_id,
+            pred_mask: 0,
+        },
+    );
+    assert!(!v_ctx_step1);
+    assert!(!v_ctx_target);
+
+    // Path B: Attestation gated by `evaluate_attestation_admission`, followed by target action.
+    let mut att_monitor = StreamingMonitor::<2, 4>::new();
+    if decision.is_ok() {
+        // Admitted attestation carries TrustTier::VerifiedSig -> Atom(0) holds.
+        let v_att_step1 = att_monitor.step(
+            &dag,
+            KernelEvent {
+                entity_id,
+                pred_mask: 1,
+            },
+        );
+        assert!(v_att_step1);
+    }
+    let v_att_target = att_monitor.step(
+        &dag,
+        KernelEvent {
+            entity_id,
+            pred_mask: 0,
+        },
+    );
+    // A rejected attestation can NEVER flip the rule from false to true.
+    if decision.is_err() {
+        assert!(!v_att_target);
+    }
+    assert_eq!(v_att_target, all_preconditions_hold);
+
+    // Anti-vacuity checks: prove both admission and rejection paths plus
+    // CWE-915 VerifiedSig-clamping are genuinely reachable.
+    kani::cover!(decision.is_ok() && v_att_target);
+    kani::cover!(decision.is_err() && !v_att_target);
+    kani::cover!(
+        claimed_tier == TrustTier::VerifiedSig
+            && clamped_tier == TrustTier::Untrusted
+            && !v_ctx_target
+    );
+}
+
+/// **Proof 5 — Unbounded Inductive Temporal Transition Laws (`∀ k ∈ ℕ`)**
+///
+/// Lifts bounded verification to ALL unbounded trace lengths `k ∈ ℕ` by
+/// structural induction:
+/// - **Base case (`has_prev == false`, `k = 0`):** verifies the first-step
+///   boundary semantics for every operator (`Yesterday = false`,
+///   `Once(a) = curr[a]`, `Historically(a) = curr[a]`, `Since(a, b) = curr[b]`).
+/// - **Inductive step (`has_prev == true`, arbitrary `prev: [bool; 6]`):**
+///   quantifies over EVERY possible prior truth vector `prev` representing an
+///   arbitrary history of ANY length `k >= 1`, steps `StreamingMonitor` on ANY
+///   symbolic incoming event `ev`, and proves that EVERY node `i < dag.len()`
+///   in the resulting state satisfies the exact Past-Time FO-LTL recurrence:
+///   - `Atom(p)` == `ev.holds(p)`
+///   - `Not(a)` == `!curr[a]`
+///   - `And(a, b)` == `curr[a] && curr[b]`
+///   - `Or(a, b)` == `curr[a] || curr[b]`
+///   - `Yesterday(a)` == `has_prev && prev[a]`
+///   - `Once(a)` == `curr[a] || (has_prev && prev[i])`
+///   - `Historically(a)` == `curr[a] && (!has_prev || prev[i])`
+///   - `Since(a, b)` == `curr[b] || (curr[a] && has_prev && prev[i])`
+///   - `has_prev' == true`, `prev' == curr`, and `verdict == curr[dag.root()]`.
+///
+/// **Mutation Canary:**
+/// In `temporal.rs::StreamingMonitor::step`, change `FormulaNode::Historically(a)`
+/// to `curr[a] && (has_prev && prev[i])` (breaking the `k = 0` base case) OR drop
+/// `curr[a]` from `FormulaNode::Since(a, b)`. Re-running
+/// `cargo kani --harness proof_inductive_temporal_transition_laws_unbounded`
+/// MUST fail immediately with a counterexample.
+#[kani::proof]
+#[kani::unwind(8)]
+fn proof_inductive_temporal_transition_laws_unbounded() {
+    let selector: u8 = kani::any();
+    kani::assume(selector < 4);
+    let dag = build_symbolic_formula(selector);
+
+    let entity_id: u16 = kani::any();
+    let has_prev: bool = kani::any();
+    let prev: [bool; 6] = kani::any();
+
+    let pred_mask: u64 = kani::any();
+    let ev = KernelEvent {
+        entity_id,
+        pred_mask,
+    };
+
+    let mut monitor = StreamingMonitor::<2, 6>::from_single_entity_state(entity_id, has_prev, prev);
+    let verdict = monitor.step(&dag, ev);
+
+    assert!(!monitor.is_overflow());
+
+    let (has_prev_after, curr) = monitor
+        .entity_state(entity_id)
+        .expect("entity slot must remain occupied after step");
+
+    // Post-transition state invariants: `has_prev' == true` and `prev' == curr`.
+    assert!(has_prev_after);
+    assert_eq!(verdict, curr[dag.root()]);
+
+    // Verify exact inductive transition equation for EVERY active DAG node.
+    let mut i = 0;
+    while i < dag.len() {
+        let expected = match dag.node(i) {
+            FormulaNode::Atom(p) => ev.holds(p),
+            FormulaNode::Not(a) => !curr[a],
+            FormulaNode::And(a, b) => curr[a] && curr[b],
+            FormulaNode::Or(a, b) => curr[a] || curr[b],
+            FormulaNode::Yesterday(a) => has_prev && prev[a],
+            FormulaNode::Once(a) => curr[a] || (has_prev && prev[i]),
+            FormulaNode::Historically(a) => curr[a] && (!has_prev || prev[i]),
+            FormulaNode::Since(a, b) => curr[b] || (curr[a] && has_prev && prev[i]),
+        };
+        assert_eq!(curr[i], expected);
+        i += 1;
+    }
+
+    // Verify inactive trailing slots are cleared to false (no stale state leakage).
+    let mut j = dag.len();
+    while j < 6 {
+        assert!(!curr[j]);
+        j += 1;
+    }
+
+    // Anti-vacuity checks: prove both base case (k = 0) and inductive step (k >= 1)
+    // reach both `true` and `false` root verdicts across the symbolic DAGs.
+    kani::cover!(!has_prev && verdict);
+    kani::cover!(!has_prev && !verdict);
+    kani::cover!(has_prev && verdict);
+    kani::cover!(has_prev && !verdict);
 }

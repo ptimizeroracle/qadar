@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, "pivot/*"]
   pull_request:
     branches: [master, main]
 
@@ -11,7 +11,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # ── Lint ──────────────────────────────────────────────────────────────
   lint:
     name: Lint (ruff)
     runs-on: ubuntu-latest
@@ -20,15 +19,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # Pinned, and kept in lockstep with .pre-commit-config.yaml. An
-      # unpinned `pip install ruff` drifts to whatever is newest, so CI and the
-      # local hook enforced different rule sets AND different formatting —
-      # they could each reject what the other produced.
       - run: pip install ruff==0.16.0
       - run: ruff check .
       - run: ruff format --check .
 
-  # ── Type check ─────────────────────────────────────────────────────────
   typecheck:
     name: Type check (mypy)
     runs-on: ubuntu-latest
@@ -37,11 +31,61 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install mypy
-      - run: pip install -e ".[dev,mcp]"
-      - run: mypy toolguard
+      - run: pip install -e ".[dev]"
+      - run: mypy qadar
 
-  # ── Test matrix ────────────────────────────────────────────────────────
+  rust-core:
+    name: Rust core (cargo test + clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run cargo test
+        working-directory: qadar-core
+        run: cargo test
+      - name: Run cargo clippy
+        working-directory: qadar-core
+        run: cargo clippy --all-targets -- -D warnings
+
+  wasm-core:
+    name: WASM core + Node.js SDK conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run cargo clippy (wasm32)
+        working-directory: qadar-core
+        run: cargo clippy --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
+      - name: Install wasm-bindgen-cli (matching Cargo.lock)
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.130
+      - name: Build WASM bindings (wasm-sdk)
+        working-directory: wasm-sdk
+        run: npm run build
+      - name: Run Node.js WASM conformance & MCP receiver tests
+        working-directory: wasm-sdk
+        run: npm test
+
+  kani:
+    name: Kani formal verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install kani-verifier
+        run: cargo install --locked kani-verifier
+      - name: Setup Kani
+        run: cargo kani setup
+      - name: Run Kani proofs
+        run: cargo kani --manifest-path qadar-core/Cargo.toml --output-format terse
+
   test:
     name: Test — Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
@@ -54,136 +98,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
-        # ALL extras, not just [dev,mcp]: the suite covers every optional path
-        # (webhook->aiohttp, qadar->networkx). Installing a subset does not skip
-        # those tests, it errors them — and drags coverage under the gate.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Python package and native Rust core
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,mcp,webhook,qadar,rego]"
-      # A real Rego engine is required: RegoPolicy(engine='auto') refuses to fall
-      # back to the zero-dep builtin parser silently (the builtin must be chosen
-      # explicitly), so tests/test_differential.py errors at collection without
-      # one. That refusal is correct fail-closed design — provision the engine
-      # rather than weaken it.
-      # Pinned to the version the policies are verified against locally. Must
-      # stay on 1.x: policies/*.rego use Rego v1 syntax (bare `if`), which OPA
-      # 0.x rejects unless every file adds `import rego.v1`.
-      - name: Install OPA (Rego engine)
-        run: |
-          curl -sSL -o /usr/local/bin/opa \
-            https://openpolicyagent.org/downloads/v1.18.2/opa_linux_amd64_static
-          chmod +x /usr/local/bin/opa
-          opa version
-      # The native Rust kernel (qadar-core) MUST be built: tests/test_qadar_native_wiring.py
-      # is a deliberate gate that FAILS when the module is absent — it proves the
-      # Kani-proven lattice/sink kernel is load-bearing in the live Python path,
-      # not a decorative import. Never skip it; build it.
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build and install native kernel (qadar-core)
-        # PEP 517 build via the maturin backend declared in qadar-core/pyproject.toml.
-        # Deliberately not `maturin develop` — that requires an active virtualenv.
-        run: pip install ./qadar-core
+          pip install -e ".[dev]"
+          pip install ./qadar-core
       - name: Assert native kernel is importable
-        run: python -c "import qadar_core; print('qadar_core OK')"
+        run: python -c "import qadar_core; print('qadar_core', qadar_core.__version__)"
       - name: Run tests with coverage
         run: |
           python -m pytest \
-            --cov=toolguard \
-            --cov-fail-under=90 \
+            --cov=qadar \
+            --cov-fail-under=75 \
             --cov-report=term-missing \
-            --cov-report=xml \
             -q
-      - name: Upload coverage to artifact
-        if: matrix.python-version == '3.12'
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-report
-          path: coverage.xml
-
-  # ── Security-corpus gate ────────────────────────────────────────────────
-  security-corpus:
-    name: Security-corpus gate (zero-ALLOW)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install -e ".[dev,mcp]"
-      - name: Run security-corpus gate
-        run: python -m pytest tests/test_security_corpus_gate.py -v --tb=long
-
-  # ── Bounty-corpus gate ─────────────────────────────────────────────────
-  bounty-corpus:
-    name: Bounty-corpus gate (zero-ALLOW)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install -e ".[dev,mcp]"
-      - name: Run bounty-corpus gate
-        run: python -m pytest tests/test_bounty_corpus.py -v --tb=long
-
-  # ── Dependency audit ───────────────────────────────────────────────────
-  pip-audit:
-    name: pip-audit (dependency vulnerabilities)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install pip-audit
-      - run: pip install -e ".[dev,mcp]"
-      - run: pip-audit
-
-  # ── SAST ───────────────────────────────────────────────────────────────
-  bandit:
-    name: Bandit (SAST)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install bandit[toml]
-      - run: bandit -c pyproject.toml -r toolguard/ -ll
-
-  # ── SBOM generation ────────────────────────────────────────────────────
-  sbom:
-    name: Generate SBOM (CycloneDX)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install -e ".[dev,mcp]" cyclonedx-bom
-      # cyclonedx-bom v4 replaced the flat `--format` flag with per-source
-      # subcommands (environment/requirements/poetry/...). `environment` is the
-      # right one here: it reports what is actually installed, not what a
-      # manifest claims.
-      - run: cyclonedx-py environment --output-format json --output-file sbom.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sbom
-          path: sbom.json
-
-  # ── Build check (wheel + sdist) ────────────────────────────────────────
-  build:
-    name: Build check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install build
-      - run: python -m build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist/

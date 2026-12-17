@@ -1,0 +1,460 @@
+"""Command-line interface for Qadar v0.2 trajectory auditing and command attestation.
+
+Usage::
+
+    qadar check --rules builtin:coding-agent path/to/session.jsonl
+    python -m qadar.cli check --rules builtin:support-agent path/to/otlp.json
+    qadar keygen --issuer ci-runner --out-dir ./keys
+    qadar attest-cmd --key ./keys/ci-runner.key --issuer ci-runner \\
+        --predicate tests_passed --entity payments --out proof.json -- pytest
+
+Exit codes:
+- ``0``: Trace passed all temporal policy rules / keygen or attestation succeeded.
+- ``1``: Policy violation detected, or attested command failed / mutated working tree.
+- ``2``: Parse error, unreadable file, missing/invalid key, invalid rules, or CLI usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import secrets
+import sys
+import time
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import qadar_core
+
+from qadar.attester import attest_command, load_issuer_from_key_file, save_keypair
+from qadar.checker import check_file
+from qadar.ir import TraceParseError
+from qadar.pca import ProofBundle
+from qadar.webauthn import WebAuthnApprovalServer, build_approval_payload
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="qadar",
+        description="Deterministic Past-Time FO-LTL temporal verifier for AI agent trajectories.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    check_parser = subparsers.add_parser(
+        "check",
+        help="Verify an agent trajectory file against a temporal policy pack or TOML spec.",
+    )
+    check_parser.add_argument(
+        "--rules",
+        required=True,
+        help="Builtin rule pack (e.g. builtin:coding-agent) or path to a .toml policy file.",
+    )
+    check_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit machine-readable JSON output.",
+    )
+    check_parser.add_argument(
+        "trace_path",
+        help="Path to a Claude Code JSONL or OTLP gen_ai.* JSON trace file.",
+    )
+
+    keygen_parser = subparsers.add_parser(
+        "keygen",
+        help="Generate an Ed25519 issuer keypair (<issuer>.key with 0600 perms and <issuer>.pub).",
+    )
+    keygen_parser.add_argument(
+        "--issuer",
+        required=True,
+        help="Issuer identifier (e.g. ci-runner, human-approver).",
+    )
+    keygen_parser.add_argument(
+        "--out-dir",
+        required=True,
+        help="Directory where <issuer>.key and <issuer>.pub will be written.",
+    )
+
+    attest_parser = subparsers.add_parser(
+        "attest-cmd",
+        help="Run a command and mint a state-bound Ed25519 attestation on clean pass.",
+    )
+    attest_parser.add_argument(
+        "--key",
+        required=True,
+        help="Path to the issuer Ed25519 signing key file (.key).",
+    )
+    attest_parser.add_argument(
+        "--issuer",
+        required=True,
+        help="Issuer identifier matching the signing key.",
+    )
+    attest_parser.add_argument(
+        "--predicate",
+        required=True,
+        help="Attestation predicate (e.g. tests_passed, lint_passed).",
+    )
+    attest_parser.add_argument(
+        "--entity",
+        required=True,
+        help="Entity key bound into the attestation (e.g. payments).",
+    )
+    attest_parser.add_argument(
+        "--repo",
+        default=".",
+        help="Repository working tree directory (default: current working directory).",
+    )
+    attest_parser.add_argument(
+        "--run-id",
+        default=None,
+        help="Run identifier embedded in the attestation (default: auto-generated).",
+    )
+    attest_parser.add_argument(
+        "--seq",
+        type=int,
+        default=1,
+        help="Logical sequence number for the attestation (default: 1).",
+    )
+    attest_parser.add_argument(
+        "--ttl",
+        type=int,
+        default=3600,
+        help="Attestation validity window in seconds (default: 3600).",
+    )
+    attest_parser.add_argument(
+        "--out",
+        default=None,
+        help="Path to write or append the attestation into a ProofBundle JSON file.",
+    )
+    attest_parser.add_argument(
+        "cmd",
+        nargs=argparse.REMAINDER,
+        help="Command to execute (separate from flags with --).",
+    )
+
+    approve_parser = subparsers.add_parser(
+        "approve",
+        help="Launch a local Touch ID / Passkey WebAuthn approval server for a PCAA attestation.",
+    )
+    approve_parser.add_argument(
+        "--issuer",
+        required=True,
+        help="Issuer identifier (e.g. human-approver).",
+    )
+    approve_parser.add_argument(
+        "--predicate",
+        required=True,
+        help="Attestation predicate (e.g. human_approved).",
+    )
+    approve_parser.add_argument(
+        "--entity",
+        required=True,
+        help="Entity key bound into the attestation (e.g. payments).",
+    )
+    approve_parser.add_argument(
+        "--state-hash",
+        required=True,
+        help="State hash bound into the attestation (e.g. sha256:...).",
+    )
+    approve_parser.add_argument(
+        "--kid",
+        default=None,
+        help="Optional key ID (kid) for <issuer>#<kid> key pinning/rotation.",
+    )
+    approve_parser.add_argument(
+        "--run-id",
+        default=None,
+        help="Run identifier embedded in the attestation (default: auto-generated).",
+    )
+    approve_parser.add_argument(
+        "--seq",
+        type=int,
+        default=1,
+        help="Logical sequence number for the attestation (default: 1).",
+    )
+    approve_parser.add_argument(
+        "--ttl",
+        type=int,
+        default=3600,
+        help="Attestation validity window in seconds (default: 3600).",
+    )
+    approve_parser.add_argument(
+        "--port",
+        type=int,
+        default=0,
+        help="Localhost TCP port to listen on (default: 0 for ephemeral port).",
+    )
+    approve_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=300.0,
+        help="Seconds to wait for Touch ID / Passkey approval (default: 300).",
+    )
+    approve_parser.add_argument(
+        "--out",
+        default=None,
+        help="Path to write or append the webauthn-es256 attestation into a ProofBundle JSON file.",
+    )
+
+    return parser
+
+
+def _write_attestation_bundle(out_path: Path, attestation: dict[str, Any]) -> None:
+    """Write or append ``attestation`` into a ProofBundle JSON file at ``out_path``."""
+    if out_path.exists():
+        raw = out_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            bundle = ProofBundle([attestation])
+        else:
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Existing --out file {out_path} is not valid JSON: {exc}"
+                ) from exc
+            if isinstance(parsed, dict) and "attestations" in parsed:
+                bundle = ProofBundle.from_json(raw)
+                bundle.add(attestation)
+            elif isinstance(parsed, dict) and "payload" in parsed and "signature_hex" in parsed:
+                bundle = ProofBundle([parsed, attestation])
+            else:
+                raise ValueError(
+                    f"Existing --out file {out_path} is neither a ProofBundle nor an attestation"
+                )
+    else:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        bundle = ProofBundle([attestation])
+
+    out_path.write_text(
+        json.dumps({"attestations": bundle.attestations}, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _handle_check(args: argparse.Namespace) -> int:
+    try:
+        result = check_file(args.trace_path, rules=args.rules)
+    except (TraceParseError, ValueError, OSError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        payload = {
+            "passed": result.passed,
+            "event_count": result.event_count,
+            "violations": [
+                {
+                    "rule_id": v.rule_id,
+                    "entity_key": v.entity_key,
+                    "violating_event_id": v.violating_event_id,
+                    "seq": v.seq,
+                    "message": v.message,
+                    "witness_event_ids": v.witness_event_ids,
+                }
+                for v in result.violations
+            ],
+        }
+        print(json.dumps(payload, indent=2))
+    elif result.passed:
+        print(f"PASS ({result.event_count} events checked, 0 violations)")
+    else:
+        print(f"FAIL ({result.event_count} events checked, {len(result.violations)} violation(s)):")
+        for v in result.violations:
+            witness = ", ".join(v.witness_event_ids)
+            print(
+                f"  - [{v.rule_id}] entity={v.entity_key} event={v.violating_event_id} "
+                f"witness=[{witness}]: {v.message}"
+            )
+
+    return 0 if result.passed else 1
+
+
+def _handle_keygen(args: argparse.Namespace) -> int:
+    try:
+        signing_key_hex, public_key_hex = qadar_core.keygen()
+        key_path, pub_path = save_keypair(
+            args.issuer,
+            signing_key_hex,
+            public_key_hex,
+            args.out_dir,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    summary = {
+        "issuer": args.issuer,
+        "key_path": str(key_path),
+        "public_key_hex": public_key_hex,
+        "public_key_path": str(pub_path),
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def _handle_attest_cmd(args: argparse.Namespace) -> int:
+    cmd = list(args.cmd)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        print("qadar: error: attest-cmd requires a command after --", file=sys.stderr)
+        return 2
+
+    run_id = args.run_id if args.run_id is not None else f"cli-{secrets.token_hex(8)}"
+
+    try:
+        issuer = load_issuer_from_key_file(args.issuer, args.key)
+        result = attest_command(
+            cmd,
+            issuer=issuer,
+            predicate=args.predicate,
+            entity_key=args.entity,
+            repo_dir=args.repo,
+            run_id=run_id,
+            seq=args.seq,
+            ttl_seconds=args.ttl,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    if not result.passed or result.attestation is None:
+        reasons: list[str] = []
+        if result.returncode != 0:
+            reasons.append(f"command exited with code {result.returncode}")
+        if result.mutated_during_run:
+            reasons.append(
+                f"working tree mutated during run ({result.tree_hash_before} -> {result.tree_hash_after})"
+            )
+        reason_text = "; ".join(reasons) if reasons else "attestation rejected"
+        print(f"qadar: attest-cmd failed: {reason_text}", file=sys.stderr)
+        return 1
+
+    if args.out is not None:
+        try:
+            _write_attestation_bundle(Path(args.out), result.attestation)
+        except (ValueError, OSError) as exc:
+            print(f"qadar: error: {exc}", file=sys.stderr)
+            return 2
+
+    summary: dict[str, Any] = {
+        "attestation": result.attestation,
+        "mutated_during_run": result.mutated_during_run,
+        "passed": result.passed,
+        "returncode": result.returncode,
+        "tree_hash_after": result.tree_hash_after,
+        "tree_hash_before": result.tree_hash_before,
+    }
+    if args.out is not None:
+        summary["out"] = str(Path(args.out))
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def _handle_approve(args: argparse.Namespace) -> int:
+    if args.ttl <= 0:
+        print("qadar: error: --ttl must be a positive integer", file=sys.stderr)
+        return 2
+    if args.timeout <= 0:
+        print("qadar: error: --timeout must be a positive number", file=sys.stderr)
+        return 2
+    if not args.state_hash or not args.state_hash.strip():
+        print("qadar: error: --state-hash must be a non-empty string", file=sys.stderr)
+        return 2
+    if args.kid is not None and not args.kid.strip():
+        print("qadar: error: --kid must be non-empty when provided", file=sys.stderr)
+        return 2
+
+    run_id = args.run_id if args.run_id is not None else f"cli-{secrets.token_hex(8)}"
+    exp = int(time.time()) + int(args.ttl)
+
+    try:
+        payload = build_approval_payload(
+            issuer=args.issuer,
+            predicate=args.predicate,
+            entity_key=args.entity,
+            state_hash=args.state_hash,
+            run_id=run_id,
+            seq=args.seq,
+            exp=exp,
+        )
+        server = WebAuthnApprovalServer(
+            payload,
+            host="127.0.0.1",
+            port=args.port,
+        )
+    except (ValueError, TypeError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        with server:
+            approval_url = f"http://127.0.0.1:{server.port}/"
+            print(
+                f"Qadar Touch ID / Passkey approval URL: {approval_url} "
+                f"(WebAuthn rpId URL: {server.url}/)\n"
+                f"Challenge: {server.challenge}",
+                file=sys.stderr,
+                flush=True,
+            )
+            envelope = server.wait_for_approval(timeout=args.timeout)
+            registered = server.registered_credential
+    except OSError as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    if envelope is None:
+        print(
+            f"qadar: approve timed out after {args.timeout:g}s waiting for hardware approval",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.kid is not None:
+        envelope["kid"] = args.kid.strip()
+
+    if args.out is not None:
+        try:
+            _write_attestation_bundle(Path(args.out), envelope)
+        except (ValueError, OSError) as exc:
+            print(f"qadar: error: {exc}", file=sys.stderr)
+            return 2
+
+    summary: dict[str, Any] = {
+        "approved": True,
+        "attestation": envelope,
+        "challenge": server.challenge,
+        "url": approval_url,
+    }
+    if registered is not None:
+        summary["registered_public_key_sec1_hex"] = registered.public_key_sec1_hex
+    if args.out is not None:
+        summary["out"] = str(Path(args.out))
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point for the ``qadar`` CLI."""
+    parser = _build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 2
+        return code
+
+    if args.command == "check":
+        return _handle_check(args)
+    if args.command == "keygen":
+        return _handle_keygen(args)
+    if args.command == "attest-cmd":
+        return _handle_attest_cmd(args)
+    if args.command == "approve":
+        return _handle_approve(args)
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

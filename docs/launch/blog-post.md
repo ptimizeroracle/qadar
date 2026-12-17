@@ -118,7 +118,7 @@ If you're thinking about using or contributing to this, here is what is *not* so
 
 ## Try It in 60 Seconds
 
-The repo (`pivot/temporal-verifier` branch; old v1.3 code is archived on tag `archive/v1.3-toolguard-qadar`) includes:
+The repo (old v1.3 code is archived on tag `archive/v1.3-toolguard-qadar`) includes:
 - Live 4-scenario HTTP demo: `python examples/invert_boundary_demo.py`
 - Git/command attester & Touch ID passkey approval CLI: `qadar keygen`, `qadar attest-cmd -- pytest -q`, `qadar approve`
 - Zero-npm-dep Node.js WASM SDK & stdio MCP receiver (`499 KiB` `qadar_core_bg.wasm`): `wasm-sdk/`

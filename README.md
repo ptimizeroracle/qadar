@@ -1,9 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/qadar-banner.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/qadar-banner-light.png" />
-    <img src="docs/assets/qadar-banner.png" alt="Qadar — Proof-Carrying Agent Actions" width="680" />
-  </picture>
+  <img src="docs/assets/qadar-banner.png" alt="Qadar — Proof-Carrying Agent Actions" width="760" />
 </p>
 
 # Qadar

@@ -23,7 +23,7 @@ wasm = ["dep:wasm-bindgen"]
 
 [dependencies]
 base64 = "0.23"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 hex = "0.4"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic"] }
 pyo3 = { version = "=0.29.0", features = ["abi3-py39"], optional = true }

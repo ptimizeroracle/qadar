@@ -22,7 +22,7 @@ python = ["dep:pyo3"]
 wasm = ["dep:wasm-bindgen"]
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 hex = "0.4"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic"] }

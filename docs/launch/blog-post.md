@@ -59,7 +59,7 @@ Sub-300 microseconds end-to-end over HTTP, zero LLM calls, and the deploy handle
 
 In Criterion microbenchmarks (`cargo bench -- --quick`), the Rust core verifies a single Ed25519 attestation plus temporal rule in **56.6 µs** (`549 µs` for 10 attestations, `2.78 ms` for 50). Evaluating temporal rules over raw traces runs in **4.6 µs** for 10 events, **8.2 µs** for 100 events, and **43.0 µs** for 1,000 events (**~43 ns/event**).
 
-The core (`qadar-core`) is written in `#![forbid(unsafe_code)]` Rust. It compiles both to a Python `abi3` wheel via PyO3/maturin and to a **499 KiB** `qadar_core_bg.wasm` binary (`wasm-bindgen 0.2.130`). We ship a zero-npm-dependency `wasm-sdk/` around it, including a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) verified for Node OpenSSL Ed25519 to Rust WASM `ed25519-dalek` interop and the `docs/SPEC.md` §6 conformance vectors.
+The core (`qadar-core`) is written in `#![forbid(unsafe_code)]` Rust. It compiles both to a unified Python `abi3` wheel via PyO3/maturin (`pip install qadar`) and to a **624 KiB** (`639,427` bytes) `qadar_core_bg.wasm` binary (`wasm-bindgen 0.2.130`). We ship a zero-npm-dependency `wasm-sdk/` around it, including a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) verified for Node OpenSSL Ed25519 to Rust WASM `ed25519-dalek` interop and the `docs/SPEC.md` §6 conformance vectors.
 
 ## Hardening the Receiver for Real Production Runs
 
@@ -91,7 +91,7 @@ All **5 / 5 Kani harnesses** now run live in GitHub Actions CI (`1,619` CBMC che
 
 To make sure the equivalence proof wasn't vacuous, I ran a live mutation canary: I dropped the `curr[a]` invalidator guard inside `FormulaNode::Since` (`curr[b] || (curr[a] && has_prev && prev[i])` to `curr[b] || (has_prev && prev[i])`, the exact bug that lets an `Edit` after `pytest` slip past). `cargo kani --harness proof_streaming_matches_reference` failed in **37.94s** on `assertion failed: last_streaming == ref_v`.
 
-Outside Kani, the full test suite adds **600 adversarial `proptest` fuzz cases** across Ed25519, WebAuthn, `verify_action`, `evaluate_trace_rules`, `verify_receipt`, and single-bit-flip signatures (**0 panics, 100% fail-closed**), **4,000 temporal differential `proptest` cases**, **138 Python tests** (`84.54%` coverage), **36 Rust tests**, and **3 Node.js WASM/MCP E2E tests**.
+Outside Kani, the full test suite adds **600 adversarial `proptest` fuzz cases** across Ed25519, WebAuthn, `verify_action`, `evaluate_trace_rules`, `verify_receipt`, and single-bit-flip signatures (**0 panics, 100% fail-closed**), **4,000 temporal differential `proptest` cases**, **169 Python tests** (`83.29%` coverage across Python `3.10–3.13`), **40 Rust tests**, and **4 Node.js WASM/MCP E2E tests**.
 
 ## Day-1 Utility: Running the Same Engine Offline on Real Claude Code Logs
 
@@ -121,7 +121,7 @@ If you're thinking about using or contributing to this, here is what is *not* so
 The repo (old v1.3 code is archived on tag `archive/v1.3-toolguard-qadar`) includes:
 - Live 4-scenario HTTP demo: `python examples/invert_boundary_demo.py`
 - Git/command attester & Touch ID passkey approval CLI: `qadar keygen`, `qadar attest-cmd -- pytest -q`, `qadar approve`
-- Zero-npm-dep Node.js WASM SDK & stdio MCP receiver (`499 KiB` `qadar_core_bg.wasm`): `wasm-sdk/`
+- Zero-npm-dep Node.js WASM SDK & stdio MCP receiver (`624 KiB` `qadar_core_bg.wasm`): `wasm-sdk/`
 - Open wire spec with Ed25519 vectors, `webauthn-es256`, `kid` rotation, and bilateral receipts: `docs/SPEC.md`
 - 5 Kani harnesses (running live in CI): `cargo kani --manifest-path qadar-core/Cargo.toml`
 

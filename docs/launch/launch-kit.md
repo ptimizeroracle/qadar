@@ -1,10 +1,11 @@
 # Qadar v0.2 — Multi-Platform Launch Kit
 
-> **Sequencing:** Do NOT blast all platforms on the same day.
-> 1. **Day 1 (Tue/Wed, 8:30 AM ET):** Show HN (link directly to GitHub repo or blog post with repo at top) + immediately post the HN First Comment.
-> 2. **Day 1 (10:00 AM ET):** X/Twitter thread (NO link in Tweet 1 — put the GitHub link in Reply 1!).
-> 3. **Day 2–3 (staggered 24–48h):** `r/rust` (formal-verification + Kani CBMC angle), then 48h later `r/LocalLLaMA` (Claude Code transcript auditor + compaction-laundering angle).
-> 4. **Day 3–5:** Post the PCAA v0.1 wire spec discussion to the **MCP Security Interest Group / OWASP Agentic AI** channels.
+> **Sequencing (80/20 flywheel — skip Product Hunt / Discord bloat):**
+> 1. **Pre-launch gate:** Verify `pip install qadar` works live from PyPI and `ptimizeroracle/qadar` is Public.
+> 2. **Day 1 (Tue/Wed, 8:30–9:00 AM ET):** Show HN (link directly to GitHub repo) + immediately post the HN First Comment. Stay online 2–4h to answer every comment within 30 minutes.
+> 3. **Day 1 (9:30–10:00 AM ET):** Syndicate `blog-post.md` to `dev.to` (mention the live HN thread at top) + post X/Twitter thread (NO link in Tweet 1 — put the GitHub link in Reply 1!).
+> 4. **Day 2–4 (staggered 48h apart, distinct angles):** `r/rust` (formal-verification + Kani CBMC angle), then 48h later `r/LocalLLaMA` (Claude Code transcript auditor + compaction-laundering angle).
+> 5. **Day 4–5:** Post the PCAA v0.1 wire spec discussion to the **MCP Security Interest Group / OWASP Agentic AI** channels.
 
 ---
 
@@ -30,8 +31,8 @@ A few technical details that might be interesting:
 - **Live local demo (`python examples/invert_boundary_demo.py`) + Criterion benchmarks:** zero-dep HTTP `/deploy` server guarded by a 5-line `@guard.require_proof(...)` decorator blocks compaction authority laundering, stale-SHA post-edit deploys, and replay nonces in 124–296 µs end-to-end. In Criterion (`cargo bench -- --quick`), `verify_action/1` takes 56.6 µs (`549 µs` for 10, `2.78 ms` for 50) and `evaluate_trace_rules/1000` takes 43.0 µs (~43 ns/event).
 - **5/5 Kani formal proofs running live in GitHub Actions CI (1,619 CBMC checks, 10/10 `kani::cover!` properties + KaPilot vacuity probe gated by `scripts/kani_gate.py`):** includes `proof_inductive_temporal_transition_laws_unbounded` (11.92s, 503 checks, 4/4 covers) proving Proof Class 1 one-step code-to-recurrence faithfulness for all 8 operators + zero stale trailing slot state + panic/overflow freedom from arbitrary symbolic prior state `(has_prev, prev)`, paired with Proof #1's Proof Class 2 bounded `k <= 6` equivalence against an independent textbook quantifier oracle (`44.86s`, with a `Since` mutation canary failing in `37.94s`), entity non-interference (`18.67s`), fail-closed capacity overflow (`2.53s`), and biconditional admission + CWE-915 clamping (`2.72s`).
 - **Production receiver hardening & hardware approval:** pure-Rust `p256` WebAuthn ES256 verification (`userVerification: "required"`, SHA-256 canonical challenge binding) with zero-dep `WebAuthnApprovalServer` + `qadar approve`; crash-durable `SQLiteNonceStore` (WAL, `synchronous=FULL`, atomic `BEGIN IMMEDIATE` + `INSERT ... ON CONFLICT(issuer, nonce) DO NOTHING` surviving restarts and 20-thread concurrency races); exact `<issuer>#<kid>` key rotation/revocation; signed bilateral `ExecutionReceipt`s; and `qadar keygen` (`0600`) + `qadar attest-cmd -- pytest -q` (hashing git `HEAD` + working tree with TOCTOU checks).
-- **Python PyO3 + 499 KiB WASM Node.js MCP receiver:** same `#![forbid(unsafe_code)]` crate builds a Python `abi3` wheel and a 499 KiB `qadar_core_bg.wasm` (`wasm-bindgen 0.2.130`). `wasm-sdk/` has zero npm deps and ships a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) verified for Node OpenSSL Ed25519 ↔ Rust WASM interop.
-- **Test & fuzz coverage:** 600 adversarial `proptest` fuzz cases across Ed25519, WebAuthn, `verify_action`, `evaluate_trace_rules`, `verify_receipt`, and bit-flipped signatures (0 panics, 100% fail-closed), 4,000 temporal differential `proptest` cases, 138 Python tests (84.54% coverage), 36 Rust tests, and 3 Node.js WASM/MCP E2E tests.
+- **Python PyO3 + 624 KiB WASM Node.js MCP receiver:** same `#![forbid(unsafe_code)]` crate builds a single unified Python `abi3` wheel (`pip install qadar`, Python `3.10–3.13`) and a 624 KiB `qadar_core_bg.wasm` (`wasm-bindgen 0.2.130`). `wasm-sdk/` has zero npm deps and ships a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) verified for Node OpenSSL Ed25519 ↔ Rust WASM interop.
+- **Test & fuzz coverage:** 600 adversarial `proptest` fuzz cases across Ed25519, WebAuthn, `verify_action`, `evaluate_trace_rules`, `verify_receipt`, and bit-flipped signatures (0 panics, 100% fail-closed), 4,000 temporal differential `proptest` cases, 169 Python tests (83.29% coverage across Python 3.10–3.13), 40 Rust tests, and 4 Node.js WASM/MCP E2E tests (9/9 CI jobs + CodeQL green).
 - **Offline mode for Day-1 utility:** `qadar check` runs the same Rust engine over Claude Code JSONL (`~/.claude/projects/.../*.jsonl`) and OTLP `gen_ai.*` traces to catch skipped tests after edits or destructive commands after compaction.
 
 What it doesn't do yet: third-party MCP servers don't emit signed attestations yet (so Proof-Carrying mode currently works where you control both issuer and receiver wrappers), receiver public keys are explicitly pinned rather than federated via JWKS/OIDC, and Kani verifies the temporal/admission kernel rather than the `ed25519-dalek`/`p256` curve math.
@@ -83,7 +84,7 @@ Durable SQLite WAL replay store, `kid` key rotation & signed receipts built in.
 
 **5/**
 ```text
-Under the hood: `#![forbid(unsafe_code)]` Rust Past-Time FO-LTL (PyO3 + 499 KiB WASM MCP receiver, ~43 ns/event).
+Under the hood: `#![forbid(unsafe_code)]` Rust Past-Time FO-LTL (PyO3 + 624 KiB WASM MCP receiver, ~43 ns/event).
 
 5/5 Kani proofs live in CI (1,619 checks, 10/10 covers + KaPilot vacuity):
 - Class 1 recurrence faithfulness + zero stale state
@@ -100,7 +101,7 @@ On my 30 MB logs it caught real post-edit `git push` without re-testing and post
 
 **7/ (Closing — NO link here)**
 ```text
-Open-sourced the whole thing (Apache 2.0): Python + zero-dep Node WASM SDK, `qadar attest-cmd` & Touch ID `qadar approve`, PCAA v0.1 wire spec, and 5 Kani proofs (8/8 CI green).
+Open-sourced the whole thing (Apache 2.0): `pip install qadar` (`abi3` wheel) + zero-dep Node WASM SDK, `qadar attest-cmd` & Touch ID `qadar approve`, PCAA v0.1 wire spec, and 5 Kani proofs (9/9 CI green).
 
 Repo + spec + runnable demo in the reply below 👇
 ```
@@ -124,7 +125,7 @@ Using Kani to formally verify a Past-Time FO-LTL engine (and where CBMC bit me)
 
 **Body:**
 ```text
-I just finished rebuilding the Rust core of an AI agent verification engine (`qadar-core`, `#![forbid(unsafe_code)]`, PyO3 + 499 KiB `qadar_core_bg.wasm` via `wasm-bindgen 0.2.130`) around a fixed-capacity Past-Time First-Order LTL streaming monitor, pure-Rust Ed25519 + WebAuthn P-256 (`p256`) attestation admission, and signed bilateral receipts.
+I just finished rebuilding the Rust core of an AI agent verification engine (`qadar-core`, `#![forbid(unsafe_code)]`, PyO3 + 624 KiB `qadar_core_bg.wasm` via `wasm-bindgen 0.2.130`) around a fixed-capacity Past-Time First-Order LTL streaming monitor, pure-Rust Ed25519 + WebAuthn P-256 (`p256`) attestation admission, and signed bilateral receipts.
 
 My earlier Kani harnesses were honestly pretty weak (basically checking a 4-state boolean function), so this time I wanted real stateful proofs that actually catch bugs and run live in GitHub Actions CI.
 
@@ -181,7 +182,7 @@ def deploy_prod(service: str, commit_sha: str, proof: str | None = None):
     return execute_deployment(service, commit_sha)
 ```
 
-There's also a zero-npm-dep Node.js WASM SDK (`wasm-sdk/`, 499 KiB `qadar_core_bg.wasm`) with a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) if your tool servers are in JS/TS.
+There's also a zero-npm-dep Node.js WASM SDK (`wasm-sdk/`, 624 KiB `qadar_core_bg.wasm`) with a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) if your tool servers are in JS/TS.
 
 Even if the agent gets prompt-injected or launders an approval during compaction, it can't forge `ci-runner`'s Ed25519 signature or your Touch ID passkey for the new git SHA.
 
@@ -210,7 +211,7 @@ Current MCP `attestation/tool-call` drafts bind a single invocation's identity, 
 - Ensuring `refund(order_id)` only executes if `kyc_verified(order_id)` was signed for that exact entity (preventing cross-entity confusion).
 - Preventing context-compaction authority laundering (CSA Nov 2026) and JSON trust-label mass assignment (FIDES CWE-915) by refusing to derive authority from LLM context or unsigned traces.
 
-We put together a minimal, vendor-neutral wire spec (**PCAA v0.1**) and a `#![forbid(unsafe_code)]` Rust reference verifier (Python PyO3 + 499 KiB `qadar_core_bg.wasm` with a zero-npm-dep Node.js stdio JSON-RPC 2.0 MCP receiver in `wasm-sdk/src/mcp_receiver.mjs`, verified by 5/5 Kani CBMC proofs live in CI with 1,619 checks, 10/10 covers, and a KaPilot vacuity gate — pairing Proof Class 1 code-to-recurrence faithfulness + zero stale state with Proof Class 2 bounded `k <= 6` independent quantifier equivalence):
+We put together a minimal, vendor-neutral wire spec (**PCAA v0.1**) and a `#![forbid(unsafe_code)]` Rust reference verifier (Python PyO3 + 624 KiB `qadar_core_bg.wasm` with a zero-npm-dep Node.js stdio JSON-RPC 2.0 MCP receiver in `wasm-sdk/src/mcp_receiver.mjs`, verified by 5/5 Kani CBMC proofs live in CI with 1,619 checks, 10/10 covers, and a KaPilot vacuity gate — pairing Proof Class 1 code-to-recurrence faithfulness + zero stale state with Proof Class 2 bounded `k <= 6` independent quantifier equivalence):
 
 - **Canonical 10-field `AttestationPayload`** signed with strict Ed25519 or hardware WebAuthn P-256 (`alg: "webauthn-es256"`, `UP`/`UV` required, SHA-256 canonical challenge binding) over sorted compact UTF-8 JSON.
 - **Zero-downtime `kid` key rotation & bilateral receipts:** exact `<issuer>#<kid>` lookup (zero silent fallback) and Ed25519-signed `ExecutionReceiptPayload` for receiver non-repudiation.

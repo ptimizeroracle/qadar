@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest a new feature for ToolGuard
+about: Suggest a new feature or spec improvement for Qadar
 title: ''
 labels: enhancement
 assignees: ''
@@ -8,16 +8,16 @@ assignees: ''
 
 ## Problem
 
-What problem would this feature solve?
+What problem or threat model gap would this feature solve?
 
 ## Proposed Solution
 
-A clear description of what you want to happen.
+A clear description of the desired behavior, API, or PCAA wire-spec change.
 
 ## Alternatives Considered
 
-Any alternative solutions or workarounds you've considered.
+Any alternative solutions, existing tools, or workarounds you considered.
 
 ## Additional Context
 
-Any other context — similar tools, prior art, links, etc.
+Links to relevant specs (MCP, W3C WebAuthn, OTel GenAI), papers, or issues.

@@ -1,10 +1,18 @@
-# Qadar v0.2
+# Qadar
 
-**Invert the Boundary: Proof-Carrying Agent Actions + Kani-Verified Past-Time FO-LTL in `#![forbid(unsafe_code)]` Rust.**
+**Stop prompt-injected AI agents from running `deploy` or `refund` without cryptographic proof.**
 
-Inline agent firewalls inspect one tool call at a time on the untrusted caller side. LLM-as-a-judge evals are slow, stochastic, and expensive. Qadar v0.2 moves enforcement to the **receiving effect server** (`deploy`, `refund`, `wire`, `merge`, `delete_db`): upstream services mint Ed25519 or hardware WebAuthn P-256 (ES256 / Touch ID) capability attestations, the untrusted LLM/harness only carries the `ProofBundle`, and a 5/5 Kani-verified Rust Past-Time FO-LTL core verifies signatures, freshness, durable SQLite replay protection, `kid` key pinning, state-hash binding, and temporal preconditions in **56.6 µs** (Criterion single-attestation verify; `124–296 µs` end-to-end HTTP) before any side effect executes.
+Proof-carrying agent actions (PCAA v0.1) + a 5/5 Kani-verified Past-Time FO-LTL engine in `#![forbid(unsafe_code)]` Rust — shipped as a single Python `abi3` wheel and a zero-dependency **624 KiB** WebAssembly module.
 
-The same `#![forbid(unsafe_code)]` Rust core compiles to a Python `abi3` wheel via PyO3, a **499 KiB** WebAssembly module for Node.js MCP servers (`wasm-sdk/`), and an offline CLI over Claude Code JSONL (`~/.claude/projects/.../*.jsonl`) and OpenTelemetry `gen_ai.*` traces for deterministic CI gates.
+[![CI](https://github.com/ptimizeroracle/qadar/actions/workflows/ci.yml/badge.svg)](https://github.com/ptimizeroracle/qadar/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/qadar)](https://pypi.org/project/qadar/)
+[![Python 3.10-3.13](https://img.shields.io/badge/python-3.10--3.13-blue)](pyproject.toml)
+[![Rust forbid(unsafe_code)](https://img.shields.io/badge/rust-forbid(unsafe__code)-orange)](qadar-core/Cargo.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
+
+Inline agent firewalls inspect one tool call at a time on the untrusted caller side. LLM-as-a-judge evals are slow, stochastic, and expensive. Qadar v0.2 flips enforcement to the **receiving effect server** (`deploy`, `refund`, `wire`, `merge`, `delete_db`): upstream services mint Ed25519 or hardware WebAuthn P-256 (ES256 / Touch ID) capability attestations, the untrusted LLM/harness only carries the `ProofBundle`, and a 5/5 Kani-verified Rust Past-Time FO-LTL core verifies signatures, freshness, durable SQLite replay protection, `kid` key pinning, state-hash binding, and temporal preconditions in **56.6 µs** (Criterion single-attestation verify; `124–296 µs` end-to-end HTTP) before any side effect executes.
+
+The same `#![forbid(unsafe_code)]` Rust core compiles to a unified Python `abi3` wheel via PyO3/maturin, a **624 KiB** (`639,427` bytes) WebAssembly module for Node.js MCP servers (`wasm-sdk/`), and an offline CLI over Claude Code JSONL (`~/.claude/projects/.../*.jsonl`) and OpenTelemetry `gen_ai.*` traces for deterministic CI gates.
 
 ---
 
@@ -57,7 +65,7 @@ flowchart LR
 
     subgraph Receiver["Receiving Effect Server (Zero-Trust Boundary)"]
         DEC["@guard.require_proof(...) / MCP Receiver\nX-Qadar-Proof / _meta.qadar_proof"]
-        CORE["qadar-core (#![forbid(unsafe_code)] Rust / 499 KiB WASM)\nEd25519 + WebAuthn ES256 · SQLite WAL Replay · kid Rotation\n5/5 Kani-Verified Past-Time FO-LTL Monitor"]
+        CORE["qadar-core (#![forbid(unsafe_code)] Rust / 624 KiB WASM)\nEd25519 + WebAuthn ES256 · SQLite WAL Replay · kid Rotation\n5/5 Kani-Verified Past-Time FO-LTL Monitor"]
         EFF["Side Effect + Signed ExecutionReceipt\n(deploy.prod / refund / wire)"]
     end
 
@@ -107,12 +115,26 @@ python examples/invert_boundary_demo.py
 
 ---
 
+## How Qadar Compares
+
+Qadar is **not** a replacement for OS sandboxes, MCP routing proxies, or tracing dashboards. Each layer solves a different threat boundary — and they compose cleanly:
+
+| Dimension | **Qadar** | Caller-Side Proxies (`agentgateway`, `Pipelock`) | OS / MicroVM Sandboxes (`nono`, `srt`, `Monty`) | Tracing & LLM Evals (`Langfuse`, `Braintrust`) |
+|---|---|---|---|---|
+| **Enforcement boundary** | Receiving effect server (zero-trust) | Caller-side proxy / egress gateway | Host OS kernel / Python sandbox | Post-hoc telemetry & CI evals |
+| **What it excels at** | Cryptographic causal preconditions before side effects | Unified MCP routing, OAuth, regex DLP, rate limits | Filesystem, network, and syscall containment | Span trees, prompt observability, subjective quality scoring |
+| **Multi-step temporal contracts** | Yes (Kani-verified Past-Time FO-LTL, `~43 ns/event`) | Single-call / stateless rules | No | Stochastic LLM-as-a-judge |
+| **Survives compaction laundering & CWE-915** | Yes (verifies signed issuer proofs, ignores chat text) | Partial (relies on caller-side headers/context) | Out of scope (isolates host, not allowed tool sequences) | No (reads self-reported unsigned spans) |
+| **Use together?** | — | Pair with Qadar on high-impact endpoints | Pair to isolate local agent execution | Pair for tracing while Qadar enforces hard gates |
+
+---
+
 ## Production Hardening, Hardware Approval & Cross-Language Tooling
 
 - **Hardware-Backed Human Approval (WebAuthn / Touch ID / P-256 ES256):** Pure-Rust `p256` verification inside `#![forbid(unsafe_code)]` `qadar-core` compiles to both Python PyO3 and WASM, enforcing W3C WebAuthn Level 3 (§7.2) via `WebAuthnPolicy` (constant-time `rpIdHash` and `challenge` checks via `subtle`, exact `(scheme, host, port)` `origin` allowlists, label-boundary subdomain checks, default-rejected `crossOrigin`/`topOrigin`, `UP`/`UV`/`BE`/`BS` flags, and fail-closed `signCount` `||` clone detection). A zero-dependency local server (`WebAuthnApprovalServer`) and the `qadar approve` CLI mint `alg: "webauthn-es256"` attestations bound to `SHA-256(canonical_payload_bytes)`.
 - **Durable Replay Protection, `kid` Key Rotation & Bilateral Receipts:** `SQLiteNonceStore` runs SQLite with `PRAGMA journal_mode=WAL`, `synchronous=FULL`, and atomic `BEGIN IMMEDIATE` + `INSERT ... ON CONFLICT(issuer, nonce) DO NOTHING` transactions surviving server restarts and 20-thread concurrency races. Pinned issuers support zero-downtime key rotation and instant revocation via exact `<issuer>#<kid>` lookup (zero silent fallback). Receivers can emit Ed25519-signed bilateral `ExecutionReceipt`s (`qadar_core.sign_receipt_json` / `verify_receipt`) persisted in SQLite.
 - **Git / Command Attester CLI:** `qadar keygen` writes `0600` Ed25519 private keys, and `qadar attest-cmd -- pytest -q` hashes git `HEAD` plus the working tree before and after execution with a fail-closed TOCTOU check (editing 1 byte invalidates `state_hash`).
-- **Zero-Dep Node.js WASM MCP Receiver (`wasm-sdk/`):** Loads the **499 KiB** `qadar_core_bg.wasm` (`wasm-bindgen 0.2.130`) with zero npm runtime dependencies, including a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) verified for Node OpenSSL Ed25519 ↔ Rust WASM `ed25519-dalek` interop and `docs/SPEC.md` §6 conformance vectors.
+- **Zero-Dep Node.js WASM MCP Receiver (`wasm-sdk/`):** Loads the **624 KiB** (`639,427` bytes) `qadar_core_bg.wasm` (`wasm-bindgen 0.2.130`, `[profile.wasm-release]` with `strip = "debuginfo"`) with zero npm runtime dependencies, including a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`) verified for Node OpenSSL Ed25519 ↔ Rust WASM `ed25519-dalek` interop and `docs/SPEC.md` §6 conformance vectors.
 
 ---
 
@@ -142,7 +164,7 @@ python examples/invert_boundary_demo.py
 ### Adversarial Fuzzing & Test Suite
 
 - **Adversarial Fuzzing:** `600` adversarial `proptest` fuzz cases across Ed25519, WebAuthn, `verify_action`, `evaluate_trace_rules`, `verify_receipt`, and single-bit-flip signatures — **0 panics, 100% fail-closed** — plus `4,000` temporal differential `proptest` cases.
-- **CI Suite Totals (8 / 8 GitHub Actions jobs green, run `49816060695`):** **138 Python tests** (`84.54%` coverage), **36 Rust tests**, **3 Node.js WASM/MCP E2E tests**, and **5 / 5 Kani proofs**.
+- **CI Suite Totals (9 / 9 GitHub Actions CI jobs + CodeQL green, run `51825304482`):** **169 Python tests** (`83.29%` coverage across Python `3.10–3.13`), **40 Rust tests**, **4 Node.js WASM/MCP E2E tests**, and **5 / 5 Kani proofs** (+ live KaPilot vacuity probe).
 
 ---
 
@@ -171,7 +193,8 @@ Exit codes (fail-closed):
 
 - **Wire Specification (PCAA v0.1):** [docs/SPEC.md](docs/SPEC.md) — canonical `AttestationPayload`, `alg: "webauthn-es256"` hardware passkey binding, `<issuer>#<kid>` key rotation, signed bilateral `ExecutionReceiptPayload`, HTTP `X-Qadar-Proof` & MCP `params._meta.qadar_proof` bindings, Past-Time FO-LTL model, fail-closed admission codes, and reproducible Ed25519 conformance vectors.
 - **Architecture & Pivot Plan:** [docs/PLAN.md](docs/PLAN.md) — canonical 11-field Event IR, Rust/Python/WASM boundaries, and verification design.
-- **Node.js WASM SDK & MCP Receiver:** [wasm-sdk/](wasm-sdk/) — zero-npm-dep loader for `499 KiB` `qadar_core_bg.wasm` + stdio JSON-RPC 2.0 MCP receiver.
+- **Node.js WASM SDK & MCP Receiver:** [wasm-sdk/](wasm-sdk/) — zero-npm-dep loader for `624 KiB` `qadar_core_bg.wasm` + stdio JSON-RPC 2.0 MCP receiver.
+- **Security, Contributing & Release History:** [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md).
 - **Legacy Archive:** The previous ToolGuard v1.3 MCP proxy and offline taint-tracking codebase is preserved on git tag `archive/v1.3-toolguard-qadar` (`master`).
 
 ## License

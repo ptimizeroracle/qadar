@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug in ToolGuard
+about: Report a bug in Qadar
 title: ''
 labels: bug
 assignees: ''
@@ -22,16 +22,16 @@ What you expected to happen.
 
 ## Actual Behavior
 
-What actually happened, including any error messages or stack traces.
+What actually happened, including error messages, tracebacks, or minimal failing witness.
 
 ## Environment
 
-- ToolGuard version: [e.g. 0.2.0]
-- Python version: [e.g. 3.12.0]
-- Operating system: [e.g. Ubuntu 22.04]
-- Installation method: [e.g. pip, Docker]
+- Qadar version: [e.g. 0.2.0]
+- Runtime: [e.g. Python 3.12 / Node 22 WASM / Rust 1.85]
+- Operating system: [e.g. macOS 15 arm64 / Ubuntu 24.04 x86_64]
+- Installation method: [e.g. `pip install qadar`, `maturin build`, `wasm-sdk`]
 
 ## Additional Context
 
-Any other context about the problem — tool-call input that triggers the
-bug, policy configuration, etc.
+Include minimal redacted trace, proof bundle, or policy rule that triggers the bug.
+For security vulnerabilities, see [SECURITY.md](../../SECURITY.md) instead of filing a public issue.

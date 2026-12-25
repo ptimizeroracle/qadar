@@ -29,7 +29,12 @@ from qadar.pca import (
     verify_receipt,
 )
 from qadar.store import InMemoryNonceStore, NonceStore, SQLiteNonceStore
-from qadar.webauthn import WebAuthnApprovalServer, compute_webauthn_challenge
+from qadar.webauthn import (
+    WebAuthnApprovalServer,
+    WebAuthnPolicy,
+    compute_webauthn_challenge,
+    verify_webauthn,
+)
 
 __version__ = "0.2.0"
 
@@ -59,6 +64,7 @@ __all__ = [
     "Verdict",
     "Violation",
     "WebAuthnApprovalServer",
+    "WebAuthnPolicy",
     "__version__",
     "attest_command",
     "check_events",
@@ -71,4 +77,5 @@ __all__ = [
     "parse_otlp_json",
     "resolve_rules",
     "verify_receipt",
+    "verify_webauthn",
 ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import subprocess
 import threading
 import urllib.error
 import urllib.request
@@ -12,12 +13,16 @@ from typing import Any
 
 import pytest
 
+from qadar import _native as qadar_core
+from qadar.pca import AttestationIssuer, verify_receipt
 from qadar.webauthn import (
     WebAuthnApprovalServer,
+    WebAuthnPolicy,
     build_approval_payload,
     canonical_payload_bytes,
     compute_webauthn_challenge,
     extract_cose_es256_pubkey_sec1,
+    verify_webauthn,
 )
 
 # NIST P-256 generator point G (valid 65-byte uncompressed SEC1 point: 0x04 || Gx || Gy)
@@ -414,6 +419,134 @@ def test_server_approve_rejects_bad_inputs_without_unblocking() -> None:
                     "kid": "touchid-1",
                 }
             ).encode("utf-8"),
+            # Duplicate JSON key in clientDataJSON
+            json.dumps(
+                {
+                    "authenticatorDataHex": auth_data_hex,
+                    "clientDataJSON": (
+                        f'{{"type":"webauthn.get","challenge":"bad",'
+                        f'"challenge":"{expected_challenge}",'
+                        f'"origin":"http://localhost:{server.port}"}}'
+                    ),
+                    "signatureHex": sig_hex,
+                    "kid": "touchid-1",
+                }
+            ).encode("utf-8"),
+            # Origin port mismatch (:9443 instead of server.port)
+            json.dumps(
+                {
+                    "authenticatorDataHex": auth_data_hex,
+                    "clientDataJSON": json.dumps(
+                        {
+                            "type": "webauthn.get",
+                            "challenge": expected_challenge,
+                            "origin": "http://localhost:9443",
+                        }
+                    ),
+                    "signatureHex": sig_hex,
+                    "kid": "touchid-1",
+                }
+            ).encode("utf-8"),
+            # crossOrigin: true rejected
+            json.dumps(
+                {
+                    "authenticatorDataHex": auth_data_hex,
+                    "clientDataJSON": json.dumps(
+                        {
+                            "type": "webauthn.get",
+                            "challenge": expected_challenge,
+                            "origin": f"http://localhost:{server.port}",
+                            "crossOrigin": True,
+                        }
+                    ),
+                    "signatureHex": sig_hex,
+                    "kid": "touchid-1",
+                }
+            ).encode("utf-8"),
+            # Unexpected topOrigin rejected
+            json.dumps(
+                {
+                    "authenticatorDataHex": auth_data_hex,
+                    "clientDataJSON": json.dumps(
+                        {
+                            "type": "webauthn.get",
+                            "challenge": expected_challenge,
+                            "origin": f"http://localhost:{server.port}",
+                            "topOrigin": "https://evil.example",
+                        }
+                    ),
+                    "signatureHex": sig_hex,
+                    "kid": "touchid-1",
+                }
+            ).encode("utf-8"),
+            # Wrong rpIdHash in authenticatorData
+            json.dumps(
+                {
+                    "authenticatorDataHex": (
+                        hashlib.sha256(b"evil.example").digest() + b"\x05\x00\x00\x00\x01"
+                    ).hex(),
+                    "clientDataJSON": json.dumps(
+                        {
+                            "type": "webauthn.get",
+                            "challenge": expected_challenge,
+                            "origin": f"http://localhost:{server.port}",
+                        }
+                    ),
+                    "signatureHex": sig_hex,
+                    "kid": "touchid-1",
+                }
+            ).encode("utf-8"),
+            # Trailing bytes with AT=0 && ED=0
+            json.dumps(
+                {
+                    "authenticatorDataHex": (
+                        hashlib.sha256(b"localhost").digest() + b"\x05\x00\x00\x00\x01\xaa"
+                    ).hex(),
+                    "clientDataJSON": json.dumps(
+                        {
+                            "type": "webauthn.get",
+                            "challenge": expected_challenge,
+                            "origin": f"http://localhost:{server.port}",
+                        }
+                    ),
+                    "signatureHex": sig_hex,
+                    "kid": "touchid-1",
+                }
+            ).encode("utf-8"),
+            # Missing UV flag (flags = 0x01)
+            json.dumps(
+                {
+                    "authenticatorDataHex": (
+                        hashlib.sha256(b"localhost").digest() + b"\x01\x00\x00\x00\x01"
+                    ).hex(),
+                    "clientDataJSON": json.dumps(
+                        {
+                            "type": "webauthn.get",
+                            "challenge": expected_challenge,
+                            "origin": f"http://localhost:{server.port}",
+                        }
+                    ),
+                    "signatureHex": sig_hex,
+                    "kid": "touchid-1",
+                }
+            ).encode("utf-8"),
+            # Inconsistent backup flags BS=1 && BE=0 (flags = 0x15)
+            json.dumps(
+                {
+                    "authenticatorDataHex": (
+                        hashlib.sha256(b"localhost").digest() + b"\x15\x00\x00\x00\x01"
+                    ).hex(),
+                    "clientDataJSON": json.dumps(
+                        {
+                            "type": "webauthn.get",
+                            "challenge": expected_challenge,
+                            "origin": f"http://localhost:{server.port}",
+                        }
+                    ),
+                    "signatureHex": sig_hex,
+                    "kid": "touchid-1",
+                }
+            ).encode("utf-8"),
         ]
 
         for bad_body in bad_requests:
@@ -504,3 +637,309 @@ def test_server_approve_unblocks_wait_for_approval_with_webauthn_envelope() -> N
         )
         assert status2 == 409
         assert server.approval_envelope == expected_envelope
+
+
+# ---------------------------------------------------------------------------
+# W3C WebAuthn Level 3 (§7.2) policy + Rust core negative & positive tests
+# ---------------------------------------------------------------------------
+
+
+def _node_p256_keygen() -> tuple[str, str]:
+    script = (
+        "const crypto = require('node:crypto');"
+        "const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });"
+        "const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' });"
+        "const spkiB64Url = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');"
+        "process.stdout.write(JSON.stringify({ privPem, spkiB64Url }));"
+    )
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    data = json.loads(proc.stdout)
+    return str(data["privPem"]), extract_cose_es256_pubkey_sec1(str(data["spkiB64Url"]))
+
+
+def _node_p256_sign_assertion(
+    *,
+    private_key_pem: str,
+    rp_id: str,
+    client_data_json: str,
+    flags: int = 0x05,
+    sign_count: int = 1,
+    trailing_hex: str = "",
+) -> dict[str, str]:
+    script = (
+        "const crypto = require('node:crypto');"
+        "const cfg = JSON.parse(process.argv[1]);"
+        "const rpIdHash = crypto.createHash('sha256').update(cfg.rpId, 'utf8').digest();"
+        "const sc = Buffer.alloc(4); sc.writeUInt32BE(cfg.signCount, 0);"
+        "const trailing = cfg.trailingHex ? Buffer.from(cfg.trailingHex, 'hex') : Buffer.alloc(0);"
+        "const authData = Buffer.concat([rpIdHash, Buffer.from([cfg.flags]), sc, trailing]);"
+        "const cdHash = crypto.createHash('sha256').update(cfg.clientDataJSON, 'utf8').digest();"
+        "const sig = crypto.sign('sha256', Buffer.concat([authData, cdHash]), cfg.privateKeyPem);"
+        "process.stdout.write(JSON.stringify({"
+        "  authenticator_data_hex: authData.toString('hex'),"
+        "  client_data_json: cfg.clientDataJSON,"
+        "  signature_hex: sig.toString('hex')"
+        "}));"
+    )
+    cfg = json.dumps(
+        {
+            "privateKeyPem": private_key_pem,
+            "rpId": rp_id,
+            "clientDataJSON": client_data_json,
+            "flags": flags,
+            "signCount": sign_count,
+            "trailingHex": trailing_hex,
+        }
+    )
+    proc = subprocess.run(["node", "-e", script, cfg], capture_output=True, text=True, check=True)
+    return dict(json.loads(proc.stdout))
+
+
+def test_webauthn_policy_validation_and_serialization() -> None:
+    pol = WebAuthnPolicy(
+        expected_rp_id="crab.example",
+        expected_origin="https://crab.example",
+        allow_subdomains=True,
+        stored_sign_count=5,
+        expected_backup_eligible=True,
+    )
+    assert pol.to_core_dict() == {
+        "expected_rp_id": "crab.example",
+        "expected_origins": ["https://crab.example"],
+        "allow_subdomains": True,
+        "require_uv": True,
+        "allow_cross_origin": False,
+        "expected_top_origins": [],
+        "stored_sign_count": 5,
+        "expected_backup_eligible": True,
+    }
+
+    with pytest.raises(ValueError):
+        WebAuthnPolicy(expected_rp_id="", expected_origin="https://crab.example")
+    with pytest.raises(ValueError):
+        WebAuthnPolicy(expected_rp_id="crab.example")
+    with pytest.raises(ValueError):
+        WebAuthnPolicy(
+            expected_rp_id="crab.example",
+            expected_origin="https://crab.example",
+            allow_cross_origin=True,
+        )
+    with pytest.raises(ValueError):
+        WebAuthnPolicy(
+            expected_rp_id="crab.example",
+            expected_origin="https://crab.example",
+            stored_sign_count=-1,
+        )
+
+
+def test_verify_webauthn_l3_negatives_and_positives() -> None:
+    priv_pem, pub_sec1 = _node_p256_keygen()
+    challenge = compute_webauthn_challenge(_sample_payload())
+    policy = WebAuthnPolicy(expected_rp_id="crab.example", expected_origin="https://crab.example")
+
+    # Happy path with non-canonical whitespace & unknown browser extension field.
+    raw_cd = (
+        f'{{"type" : "webauthn.get", "challenge" : "{challenge}", '
+        '"origin" : "https://crab.example", "other_keys_can_be_added_here": {"ext": 1}}'
+    )
+    good = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=raw_cd,
+        flags=0x05,
+        sign_count=1,
+    )
+    assert verify_webauthn(good, pub_sec1, challenge, policy) == (True, None)
+
+    # 1. Wrong rpIdHash
+    bad_rpid = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="evil.example",
+        client_data_json=raw_cd,
+    )
+    ok, err = verify_webauthn(bad_rpid, pub_sec1, challenge, policy)
+    assert ok is False and err is not None and "rpIdHash" in err
+
+    # 2. Wrong origin port :9443
+    bad_port = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=json.dumps(
+            {
+                "type": "webauthn.get",
+                "challenge": challenge,
+                "origin": "https://crab.example:9443",
+            }
+        ),
+    )
+    assert verify_webauthn(bad_port, pub_sec1, challenge, policy)[0] is False
+
+    # 3. Wrong scheme http://
+    bad_scheme = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=json.dumps(
+            {
+                "type": "webauthn.get",
+                "challenge": challenge,
+                "origin": "http://crab.example",
+            }
+        ),
+    )
+    assert verify_webauthn(bad_scheme, pub_sec1, challenge, policy)[0] is False
+
+    # 4. Subdomain suffix spoof hermit-crab.example rejected even with allow_subdomains=True
+    sub_policy = WebAuthnPolicy(
+        expected_rp_id="crab.example",
+        expected_origin="https://crab.example",
+        allow_subdomains=True,
+    )
+    spoof_sub = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=json.dumps(
+            {
+                "type": "webauthn.get",
+                "challenge": challenge,
+                "origin": "https://hermit-crab.example",
+            }
+        ),
+    )
+    assert verify_webauthn(spoof_sub, pub_sec1, challenge, sub_policy)[0] is False
+
+    # Legitimate subdomain app.crab.example accepted
+    good_sub = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=json.dumps(
+            {
+                "type": "webauthn.get",
+                "challenge": challenge,
+                "origin": "https://app.crab.example",
+            }
+        ),
+    )
+    assert verify_webauthn(good_sub, pub_sec1, challenge, sub_policy) == (True, None)
+
+    # 5. crossOrigin: true & unexpected topOrigin rejected by default
+    cross_origin = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=json.dumps(
+            {
+                "type": "webauthn.get",
+                "challenge": challenge,
+                "origin": "https://crab.example",
+                "crossOrigin": True,
+                "topOrigin": "https://embedder.example",
+            }
+        ),
+    )
+    assert verify_webauthn(cross_origin, pub_sec1, challenge, policy)[0] is False
+    allow_cross = WebAuthnPolicy(
+        expected_rp_id="crab.example",
+        expected_origin="https://crab.example",
+        allow_cross_origin=True,
+        expected_top_origins=["https://embedder.example"],
+    )
+    assert verify_webauthn(cross_origin, pub_sec1, challenge, allow_cross) == (True, None)
+
+    # 6. Duplicate key in clientDataJSON rejected
+    dup_key = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=(
+            f'{{"type":"webauthn.get","challenge":"bad","challenge":"{challenge}",'
+            '"origin":"https://crab.example"}'
+        ),
+    )
+    assert verify_webauthn(dup_key, pub_sec1, challenge, policy)[0] is False
+
+    # 7. flags = 0x00 and BS=1 && BE=0 rejected
+    no_flags = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=raw_cd,
+        flags=0x00,
+    )
+    assert verify_webauthn(no_flags, pub_sec1, challenge, policy)[0] is False
+
+    bs_no_be = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=raw_cd,
+        flags=0x15,  # UP | UV | BS (BE=0)
+    )
+    ok, err = verify_webauthn(bs_no_be, pub_sec1, challenge, policy)
+    assert ok is False and err is not None and "backup" in err.lower()
+
+    # 8. signCount: stored=5, received=0 rejected (|| guard); 0, 0 accepted
+    sc0 = _node_p256_sign_assertion(
+        private_key_pem=priv_pem,
+        rp_id="crab.example",
+        client_data_json=raw_cd,
+        sign_count=0,
+    )
+    sc0_policy = WebAuthnPolicy(
+        expected_rp_id="crab.example",
+        expected_origin="https://crab.example",
+        stored_sign_count=0,
+    )
+    assert verify_webauthn(sc0, pub_sec1, challenge, sc0_policy) == (True, None)
+
+    sc5_policy = WebAuthnPolicy(
+        expected_rp_id="crab.example",
+        expected_origin="https://crab.example",
+        stored_sign_count=5,
+    )
+    ok, err = verify_webauthn(sc0, pub_sec1, challenge, sc5_policy)
+    assert ok is False and err is not None and "signCount" in err
+
+    # 9. 1-bit signature flip rejected
+    flipped = dict(good)
+    sig_bytes = bytearray.fromhex(flipped["signature_hex"])
+    sig_bytes[-1] ^= 0x01
+    flipped["signature_hex"] = sig_bytes.hex()
+    assert verify_webauthn(flipped, pub_sec1, challenge, policy)[0] is False
+
+
+def test_weak_ed25519_small_order_pubkeys_rejected_in_python_bindings() -> None:
+    issuer = AttestationIssuer.generate("ci-runner")
+    att = issuer.attest(
+        predicate="tests_passed",
+        entity_key="payments",
+        state_hash="sha256:abc",
+        run_id="r1",
+        seq=1,
+        exp=1_900_000_000,
+        nonce="weak-key-1",
+    )
+    rcpt_payload = {
+        "action_hash": "a" * 64,
+        "allowed": True,
+        "entity_key": "payments",
+        "executed_at": 1_765_000_000,
+        "proof_bundle_hash": "b" * 64,
+        "receipt_nonce": "rcpt-1",
+        "receiver_id": "srv-1",
+        "state_hash": "sha256:abc",
+        "tool": "deploy.prod",
+        "verdict_hash": "c" * 64,
+    }
+    sk, _pk = qadar_core.keygen()
+    signed_rcpt = json.loads(qadar_core.sign_receipt_json(sk, json.dumps(rcpt_payload)))
+
+    for weak_pk in (
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    ):
+        att_res = json.loads(
+            qadar_core.verify_attestation_json(json.dumps(att), weak_pk, 1_765_000_000)
+        )
+        assert att_res["valid"] is False
+        assert "weak" in (att_res["error"] or "").lower()
+
+        rcpt_ok, rcpt_err = verify_receipt(signed_rcpt, weak_pk)
+        assert rcpt_ok is False
+        assert rcpt_err is not None and "weak" in rcpt_err.lower()

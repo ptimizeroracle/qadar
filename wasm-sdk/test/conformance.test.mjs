@@ -11,6 +11,8 @@ import {
   evaluateTrace,
   parseProofHeader,
   verifyAttestation,
+  verifyReceipt,
+  verifyWebAuthn,
   wasmVersion,
 } from "../src/verifier.mjs";
 import { DEPLOY_PROD_RULE, PROOF_REJECTED_CODE } from "../src/mcp_receiver.mjs";
@@ -478,4 +480,334 @@ test("Test 2: Live MCP Receiver E2E over stdio JSON-RPC (4 attacks + happy path)
   }
 
   assert.equal(stderrOutput, "", `Unexpected stderr output from MCP receiver: ${stderrOutput}`);
+});
+
+// ============================================================================
+// Test 3: W3C WebAuthn Level 3 (§7.2) + Ed25519 Weak-Key Guard in Rust WASM
+// ============================================================================
+function generateNodeP256Keypair() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+  });
+  const spkiDer = publicKey.export({ type: "spki", format: "der" });
+  assert.equal(spkiDer.length, 91, "Uncompressed P-256 SPKI DER must be 91 bytes");
+  const sec1Hex = spkiDer.subarray(26).toString("hex");
+  assert.equal(sec1Hex.length, 130);
+  assert.ok(sec1Hex.startsWith("04"));
+  return { privateKey, sec1Hex };
+}
+
+function signNodeWebAuthnAssertion({
+  privateKey,
+  rpId,
+  clientDataJSON,
+  flags = 0x05,
+  signCount = 1,
+  trailingHex = "",
+  forceHighS = false,
+}) {
+  const rpIdHash = crypto.createHash("sha256").update(rpId, "utf8").digest();
+  const sc = Buffer.alloc(4);
+  sc.writeUInt32BE(signCount, 0);
+  const trailing = trailingHex ? Buffer.from(trailingHex, "hex") : Buffer.alloc(0);
+  const authData = Buffer.concat([rpIdHash, Buffer.from([flags]), sc, trailing]);
+  const cdHash = crypto.createHash("sha256").update(clientDataJSON, "utf8").digest();
+  const signedData = Buffer.concat([authData, cdHash]);
+  let sig = crypto.sign("sha256", signedData, privateKey);
+
+  if (forceHighS) {
+    // Convert DER -> ieee-p1363 raw (r||s), negate s mod n if needed so s > n/2, re-encode DER.
+    const raw = crypto.sign("sha256", signedData, { key: privateKey, dsaEncoding: "ieee-p1363" });
+    const n = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+    const halfN = n >> 1n;
+    const rBytes = raw.subarray(0, 32);
+    let sVal = BigInt(`0x${raw.subarray(32, 64).toString("hex")}`);
+    if (sVal <= halfN) {
+      sVal = n - sVal;
+    }
+    const sHex = sVal.toString(16).padStart(64, "0");
+    const sBytes = Buffer.from(sHex, "hex");
+    const encInt = (buf) => {
+      let i = 0;
+      while (i < buf.length - 1 && buf[i] === 0) i += 1;
+      let trimmed = buf.subarray(i);
+      if (trimmed[0] & 0x80) {
+        trimmed = Buffer.concat([Buffer.from([0x00]), trimmed]);
+      }
+      return Buffer.concat([Buffer.from([0x02, trimmed.length]), trimmed]);
+    };
+    const body = Buffer.concat([encInt(rBytes), encInt(sBytes)]);
+    sig = Buffer.concat([Buffer.from([0x30, body.length]), body]);
+  }
+
+  return {
+    authenticator_data_hex: authData.toString("hex"),
+    client_data_json: clientDataJSON,
+    signature_hex: sig.toString("hex"),
+  };
+}
+
+test("Test 3: WebAuthn Level 3 (§7.2) hardening, high-S compatibility, and Ed25519 weak-key guard in WASM", () => {
+  const { privateKey, sec1Hex } = generateNodeP256Keypair();
+  const challenge = crypto.createHash("sha256").update("wasm-webauthn-payload").digest("base64url");
+  const policy = {
+    expected_rp_id: "crab.example",
+    expected_origins: ["https://crab.example"],
+  };
+
+  // 1. Valid DER assertion with non-canonical whitespace & unknown extension key.
+  const rawCd = `{"type" : "webauthn.get", "challenge" : "${challenge}", "origin" : "https://crab.example", "other_keys_can_be_added_here": {"ext": true}}`;
+  const good = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: rawCd,
+    flags: 0x05,
+    signCount: 1,
+  });
+  assert.deepEqual(verifyWebAuthn(good, sec1Hex, challenge, policy), { valid: true, error: null });
+
+  // 2. Valid high-S DER signature accepted (p256 NORMALIZE_S = false).
+  const highS = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: rawCd,
+    flags: 0x05,
+    signCount: 2,
+    forceHighS: true,
+  });
+  assert.deepEqual(verifyWebAuthn(highS, sec1Hex, challenge, policy), { valid: true, error: null });
+
+  // 3. Negative vectors: rpIdHash, wrong port :9443, wrong scheme, subdomain spoof,
+  //    crossOrigin: true, unexpected topOrigin, duplicate JSON keys, flags=0x00, BS&&!BE,
+  //    signCount (stored=5/received=0 rejected, 0/0 accepted), 1-bit signature flip.
+  const badRpId = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "evil.example",
+    clientDataJSON: rawCd,
+  });
+  assert.equal(verifyWebAuthn(badRpId, sec1Hex, challenge, policy).valid, false);
+
+  const badPort = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: JSON.stringify({
+      type: "webauthn.get",
+      challenge,
+      origin: "https://crab.example:9443",
+    }),
+  });
+  assert.equal(verifyWebAuthn(badPort, sec1Hex, challenge, policy).valid, false);
+
+  const badScheme = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: JSON.stringify({
+      type: "webauthn.get",
+      challenge,
+      origin: "http://crab.example",
+    }),
+  });
+  assert.equal(verifyWebAuthn(badScheme, sec1Hex, challenge, policy).valid, false);
+
+  const subPolicy = { ...policy, allow_subdomains: true };
+  const spoofSub = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: JSON.stringify({
+      type: "webauthn.get",
+      challenge,
+      origin: "https://hermit-crab.example",
+    }),
+  });
+  assert.equal(verifyWebAuthn(spoofSub, sec1Hex, challenge, subPolicy).valid, false);
+
+  const goodSub = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: JSON.stringify({
+      type: "webauthn.get",
+      challenge,
+      origin: "https://app.crab.example",
+    }),
+  });
+  assert.deepEqual(verifyWebAuthn(goodSub, sec1Hex, challenge, subPolicy), {
+    valid: true,
+    error: null,
+  });
+
+  const crossOrigin = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: JSON.stringify({
+      type: "webauthn.get",
+      challenge,
+      origin: "https://crab.example",
+      crossOrigin: true,
+      topOrigin: "https://embedder.example",
+    }),
+  });
+  assert.equal(verifyWebAuthn(crossOrigin, sec1Hex, challenge, policy).valid, false);
+
+  const dupKey = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: `{"type":"webauthn.get","challenge":"bad","challenge":"${challenge}","origin":"https://crab.example"}`,
+  });
+  assert.equal(verifyWebAuthn(dupKey, sec1Hex, challenge, policy).valid, false);
+
+  const noFlags = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: rawCd,
+    flags: 0x00,
+  });
+  assert.equal(verifyWebAuthn(noFlags, sec1Hex, challenge, policy).valid, false);
+
+  const bsNoBe = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: rawCd,
+    flags: 0x15,
+  });
+  assert.equal(verifyWebAuthn(bsNoBe, sec1Hex, challenge, policy).valid, false);
+
+  const sc0 = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: rawCd,
+    signCount: 0,
+  });
+  assert.deepEqual(
+    verifyWebAuthn(sc0, sec1Hex, challenge, { ...policy, stored_sign_count: 0 }),
+    { valid: true, error: null },
+  );
+  assert.equal(
+    verifyWebAuthn(sc0, sec1Hex, challenge, { ...policy, stored_sign_count: 5 }).valid,
+    false,
+  );
+
+  const flipped = structuredClone(good);
+  const sigBuf = Buffer.from(flipped.signature_hex, "hex");
+  sigBuf[sigBuf.length - 1] ^= 0x01;
+  flipped.signature_hex = sigBuf.toString("hex");
+  assert.equal(verifyWebAuthn(flipped, sec1Hex, challenge, policy).valid, false);
+
+  // 4. QadarWasmGuard + verifyAttestation fail closed when webauthnPolicy is omitted,
+  //    and accept when configured.
+  const ciIssuer = generateNodeEd25519Issuer("ci-runner");
+  const ciAtt = ciIssuer.signAttestation({
+    predicate: "tests_passed",
+    entity_key: "payments",
+    state_hash: "sha:hw123",
+    run_id: "run-hw",
+    seq: 1,
+    exp: 1900000000,
+    nonce: "ci-hw-1",
+  });
+  const humanPayload = {
+    action_hash: "",
+    entity_key: "payments",
+    exp: 1900000000,
+    issuer: "human-approver",
+    nonce: "hu-hw-1",
+    predicate: "human_approved",
+    run_id: "run-hw",
+    seq: 2,
+    state_hash: "sha:hw123",
+    status: "ok",
+  };
+  const payloadChallenge = crypto
+    .createHash("sha256")
+    .update(Buffer.from(JSON.stringify(humanPayload), "utf8"))
+    .digest("base64url");
+  const hwAssertion = signNodeWebAuthnAssertion({
+    privateKey,
+    rpId: "crab.example",
+    clientDataJSON: JSON.stringify({
+      type: "webauthn.get",
+      challenge: payloadChallenge,
+      origin: "https://crab.example",
+      crossOrigin: false,
+    }),
+    flags: 0x05,
+    signCount: 1,
+  });
+  const hwEnvelope = {
+    payload: humanPayload,
+    signature_hex: "",
+    alg: "webauthn-es256",
+    kid: "yubikey-1",
+    webauthn: hwAssertion,
+  };
+
+  assert.equal(verifyAttestation(hwEnvelope, sec1Hex, SPEC_NOW_EPOCH).valid, false);
+  assert.deepEqual(verifyAttestation(hwEnvelope, sec1Hex, SPEC_NOW_EPOCH, policy), {
+    valid: true,
+    error: null,
+  });
+
+  const guardNoPolicy = new QadarWasmGuard({
+    trustedIssuers: {
+      "ci-runner": ciIssuer.publicKeyHex,
+      "human-approver#yubikey-1": sec1Hex,
+    },
+    rules: [DEPLOY_PROD_RULE],
+  });
+  const deniedNoPolicy = guardNoPolicy.verify({
+    tool: "deploy.prod",
+    entityKey: "payments",
+    stateHash: "sha:hw123",
+    proof: { attestations: [ciAtt, hwEnvelope] },
+    nowEpoch: SPEC_NOW_EPOCH,
+  });
+  assert.equal(deniedNoPolicy.allowed, false);
+  assert.equal(deniedNoPolicy.rejected_attestations.length, 1);
+
+  const guardWithPolicy = new QadarWasmGuard({
+    trustedIssuers: {
+      "ci-runner": ciIssuer.publicKeyHex,
+      "human-approver#yubikey-1": sec1Hex,
+    },
+    rules: [DEPLOY_PROD_RULE],
+    webauthnPolicy: policy,
+  });
+  const allowedWithPolicy = guardWithPolicy.verify({
+    tool: "deploy.prod",
+    entityKey: "payments",
+    stateHash: "sha:hw123",
+    proof: { attestations: [ciAtt, hwEnvelope] },
+    nowEpoch: SPEC_NOW_EPOCH,
+  });
+  assert.equal(allowedWithPolicy.allowed, true);
+  assert.equal(allowedWithPolicy.accepted_attestation_count, 2);
+
+  // 5. Weak Ed25519 small-order public keys rejected in verifyAttestation & verifyReceipt.
+  const dummyReceipt = {
+    payload: {
+      action_hash: "a".repeat(64),
+      allowed: true,
+      entity_key: "payments",
+      executed_at: SPEC_NOW_EPOCH,
+      proof_bundle_hash: "b".repeat(64),
+      receipt_nonce: "rn-1",
+      receiver_id: "srv-1",
+      state_hash: "sha:hw123",
+      tool: "deploy.prod",
+      verdict_hash: "c".repeat(64),
+    },
+    signature_hex: "00".repeat(64),
+  };
+  for (const weakPk of [
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  ]) {
+    const attWeak = verifyAttestation(SPEC_VECTOR_1, weakPk, SPEC_NOW_EPOCH);
+    assert.equal(attWeak.valid, false);
+    assert.match(attWeak.error ?? "", /weak/i);
+
+    const rcptWeak = verifyReceipt(dummyReceipt, weakPk);
+    assert.equal(rcptWeak.valid, false);
+    assert.match(rcptWeak.error ?? "", /weak/i);
+  }
 });

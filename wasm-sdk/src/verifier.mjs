@@ -106,19 +106,57 @@ export function parseProofHeader(headerVal) {
   return parseProofBundleJson(decodedStr);
 }
 
+function normalizePolicyJson(policy) {
+  if (typeof policy === "string") {
+    return policy;
+  }
+  if (isPlainObject(policy)) {
+    const normalized = { ...policy };
+    if (
+      typeof normalized.expected_origin === "string" &&
+      normalized.expected_origins === undefined
+    ) {
+      normalized.expected_origins = [normalized.expected_origin];
+      delete normalized.expected_origin;
+    }
+    return JSON.stringify(normalized);
+  }
+  throw new TypeError("invalid webauthn policy: expected object or JSON string");
+}
+
+function normalizePolicyObject(policy) {
+  if (policy === null || policy === undefined) {
+    return null;
+  }
+  if (!isPlainObject(policy)) {
+    throw new TypeError("webauthnPolicy must be a plain object or null");
+  }
+  const normalized = structuredClone(policy);
+  if (
+    typeof normalized.expected_origin === "string" &&
+    normalized.expected_origins === undefined
+  ) {
+    normalized.expected_origins = [normalized.expected_origin];
+    delete normalized.expected_origin;
+  }
+  return normalized;
+}
+
 /**
- * Verify a single Ed25519 SignedAttestation envelope against a pinned hex
- * public key and verification epoch using qadar-core WASM.
+ * Verify a single SignedAttestation envelope (Ed25519 or WebAuthn P-256)
+ * against a pinned hex public key and verification epoch using qadar-core WASM.
  *
  * Fail-closed: returns `{ valid: false, error: "..." }` on any invalid input,
- * bad signature, or expired timestamp (`exp <= nowEpoch`).
+ * weak Ed25519 key, missing WebAuthn policy, bad signature, or expired timestamp
+ * (`exp <= nowEpoch`).
  *
  * @param {string | Record<string, unknown>} envelope
  * @param {string} pubkeyHex
  * @param {number | bigint} nowEpoch
+ * @param {string | Record<string, unknown> | null | undefined} [webauthnPolicy]
  * @returns {{ valid: boolean, error: string | null }}
  */
-export function verifyAttestation(envelope, pubkeyHex, nowEpoch) {
+export function verifyAttestation(envelope, pubkeyHex, nowEpoch, webauthnPolicy = undefined) {
   let envelopeJson;
   if (typeof envelope === "string") {
     envelopeJson = envelope;
@@ -139,7 +177,91 @@ export function verifyAttestation(envelope, pubkeyHex, nowEpoch) {
     return { valid: false, error: err.message };
   }
 
-  const raw = qadarCore.wasm_verify_attestation_json(envelopeJson, pubkeyHex, epochBigInt);
+  let policyJson;
+  if (webauthnPolicy !== undefined && webauthnPolicy !== null) {
+    try {
+      policyJson = normalizePolicyJson(webauthnPolicy);
+    } catch (err) {
+      return { valid: false, error: err.message };
+    }
+  }
+
+  const raw = qadarCore.wasm_verify_attestation_json(
+    envelopeJson,
+    pubkeyHex,
+    epochBigInt,
+    policyJson,
+  );
+  return JSON.parse(raw);
+}
+
+/**
+ * Verify a WebAuthn P-256 (ES256) assertion against a pinned SEC1 public key
+ * and a W3C WebAuthn Level 3 (§7.2) policy using qadar-core WASM.
+ *
+ * Fail-closed: returns `{ valid: false, error: "..." }` on any invalid input,
+ * policy violation, or bad P-256 signature.
+ *
+ * @param {string | Record<string, unknown>} assertion
+ * @param {string} pubkeySec1Hex
+ * @param {string} expectedChallengeB64url
+ * @param {string | Record<string, unknown>} policy
+ * @returns {{ valid: boolean, error: string | null }}
+ */
+export function verifyWebAuthn(assertion, pubkeySec1Hex, expectedChallengeB64url, policy) {
+  let assertionJson;
+  if (typeof assertion === "string") {
+    assertionJson = assertion;
+  } else if (isPlainObject(assertion)) {
+    assertionJson = JSON.stringify(assertion);
+  } else {
+    return { valid: false, error: "invalid assertion: expected object or JSON string" };
+  }
+
+  if (typeof pubkeySec1Hex !== "string") {
+    return { valid: false, error: "invalid pubkeySec1Hex: expected string" };
+  }
+  if (typeof expectedChallengeB64url !== "string") {
+    return { valid: false, error: "invalid expectedChallengeB64url: expected string" };
+  }
+
+  let policyJson;
+  try {
+    policyJson = normalizePolicyJson(policy);
+  } catch (err) {
+    return { valid: false, error: err.message };
+  }
+
+  const raw = qadarCore.wasm_verify_webauthn_json(
+    assertionJson,
+    pubkeySec1Hex,
+    expectedChallengeB64url,
+    policyJson,
+  );
+  return JSON.parse(raw);
+}
+
+/**
+ * Verify a signed bilateral execution receipt against the receiver's Ed25519
+ * public key hex using qadar-core WASM.
+ *
+ * @param {string | Record<string, unknown>} receipt
+ * @param {string} pubkeyHex
+ * @returns {{ valid: boolean, error: string | null }}
+ */
+export function verifyReceipt(receipt, pubkeyHex) {
+  let receiptJson;
+  if (typeof receipt === "string") {
+    receiptJson = receipt;
+  } else if (isPlainObject(receipt)) {
+    receiptJson = JSON.stringify(receipt);
+  } else {
+    return { valid: false, error: "invalid receipt: expected object or JSON string" };
+  }
+  if (typeof pubkeyHex !== "string") {
+    return { valid: false, error: "invalid pubkeyHex: expected string" };
+  }
+  const raw = qadarCore.wasm_verify_receipt_json(receiptJson, pubkeyHex);
   return JSON.parse(raw);
 }
 
@@ -166,9 +288,13 @@ export function evaluateTrace(events, rules) {
  */
 export class QadarWasmGuard {
   /**
-   * @param {{ trustedIssuers?: Record<string, string>, rules?: Array<Record<string, unknown>> }} options
+   * @param {{
+   *   trustedIssuers?: Record<string, string>,
+   *   rules?: Array<Record<string, unknown>>,
+   *   webauthnPolicy?: Record<string, unknown> | null,
+   * }} options
    */
-  constructor({ trustedIssuers = {}, rules = [] } = {}) {
+  constructor({ trustedIssuers = {}, rules = [], webauthnPolicy = null } = {}) {
     if (!isPlainObject(trustedIssuers)) {
       throw new TypeError("trustedIssuers must be a plain object mapping issuerId -> pubkeyHex");
     }
@@ -181,6 +307,8 @@ export class QadarWasmGuard {
       this.trustedIssuers[String(k)] = String(v);
     }
     this.rules = structuredClone(rules);
+    /** @type {Record<string, unknown> | null} */
+    this.webauthnPolicy = normalizePolicyObject(webauthnPolicy);
     /** @type {Map<string, [string, string]>} */
     this._consumedNonces = new Map();
   }
@@ -221,6 +349,7 @@ export class QadarWasmGuard {
     eventId = "target_action",
     actionHash = "",
     contextEvents = [],
+    webauthnPolicy = undefined,
   }) {
     const failClosed = (ruleId, message) => ({
       allowed: false,
@@ -281,6 +410,16 @@ export class QadarWasmGuard {
       return 0;
     });
 
+    let effectiveWebAuthnPolicy;
+    try {
+      effectiveWebAuthnPolicy =
+        webauthnPolicy !== undefined
+          ? normalizePolicyObject(webauthnPolicy)
+          : this.webauthnPolicy;
+    } catch (err) {
+      return failClosed("invalid_webauthn_policy", err.message);
+    }
+
     const request = {
       trusted_issuers: this.trustedIssuers,
       attestations,
@@ -297,6 +436,9 @@ export class QadarWasmGuard {
       consumed_nonces: sortedConsumed,
       context_events: contextEvents,
     };
+    if (effectiveWebAuthnPolicy !== null) {
+      request.webauthn_policy = effectiveWebAuthnPolicy;
+    }
 
     let rawOutcome;
     try {

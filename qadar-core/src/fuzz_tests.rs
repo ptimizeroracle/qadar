@@ -25,7 +25,8 @@ use crate::temporal::{
 use crate::verify::{verify_action, TargetAction, VerifyActionRequest};
 use crate::webauthn::{
     p256_pubkey_sec1_hex_from_secret, payload_challenge_b64url, sign_webauthn_assertion,
-    verify_webauthn_assertion, WebAuthnAssertion, AUTH_DATA_FLAG_UP, AUTH_DATA_FLAG_UV,
+    verify_webauthn_assertion, WebAuthnAssertion, WebAuthnPolicy, AUTH_DATA_FLAG_UP,
+    AUTH_DATA_FLAG_UV,
 };
 
 const FUZZ_CASES: u32 = 100;
@@ -161,11 +162,16 @@ proptest! {
             client_data_json,
             signature_hex: hex::encode(&sig_bytes),
         };
+        let mut policy = WebAuthnPolicy::new(
+            "fuzz.example",
+            vec!["https://fuzz.example".to_string()],
+        );
+        policy.require_uv = require_uv;
         let res = verify_webauthn_assertion(
             &assertion,
             &hex::encode(&pk_bytes),
             &challenge,
-            require_uv,
+            &policy,
         );
         prop_assert!(res.is_err());
     }
@@ -250,6 +256,7 @@ proptest! {
             now_epoch,
             consumed_nonces: vec![],
             context_events: vec![forged_ctx],
+            webauthn_policy: None,
         };
 
         let out = verify_action(&req);
@@ -383,7 +390,11 @@ proptest! {
         let idx = byte_idx % wa_sig.len();
         wa_sig[idx] ^= bit_mask;
         wa.signature_hex = hex::encode(wa_sig);
-        prop_assert!(verify_webauthn_assertion(&wa, &p256_pk, &challenge, true).is_err());
+        let wa_policy = WebAuthnPolicy::new(
+            "qadar.local",
+            vec!["https://qadar.local".to_string()],
+        );
+        prop_assert!(verify_webauthn_assertion(&wa, &p256_pk, &challenge, &wa_policy).is_err());
 
         // 3. Bilateral execution receipt bit flip.
         let r_payload = ExecutionReceiptPayload {

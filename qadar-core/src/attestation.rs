@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ir::EventStatus;
-use crate::webauthn::{payload_challenge_b64url, verify_webauthn_assertion, WebAuthnAssertion};
+use crate::webauthn::{
+    payload_challenge_b64url, verify_webauthn_assertion, WebAuthnAssertion, WebAuthnPolicy,
+};
 
 /// Supported signature algorithm identifier for Ed25519 attestations.
 pub const ALG_ED25519: &str = "ed25519";
@@ -29,10 +31,14 @@ pub enum AttestationError {
     InvalidSignatureLength { expected: usize, actual: usize },
     #[error("invalid Ed25519 public key: {0}")]
     InvalidPublicKey(String),
+    #[error("Ed25519 public key is weak (small-order point)")]
+    WeakPublicKey,
     #[error("Ed25519 signature verification failed")]
     SignatureVerificationFailed,
     #[error("unsupported attestation algorithm: {0}")]
     UnsupportedAlgorithm(String),
+    #[error("missing WebAuthnPolicy for webauthn-es256 attestation")]
+    MissingWebAuthnPolicy,
     #[error("missing webauthn assertion payload for webauthn-es256 attestation")]
     MissingWebAuthnAssertion,
     #[error("webauthn verification failed: {0}")]
@@ -131,17 +137,32 @@ pub fn sign_attestation(
 /// (32-byte Ed25519 key for `""`/`"ed25519"`, or SEC1 P-256 key for
 /// `"webauthn-es256"`) and current Unix epoch timestamp.
 ///
-/// Fail-closed on:
-/// - unsupported `alg` value
-/// - malformed hex or wrong key/signature lengths
-/// - invalid/non-canonical public key
-/// - invalid or malleable signature (`verify_strict` for Ed25519, strict
-///   WebAuthn P-256 with `require_uv = true` for `"webauthn-es256"`)
-/// - expired attestation (`payload.exp <= now_epoch`)
+/// Delegates to [`verify_attestation_with_policy`] with `webauthn_policy = None`
+/// (which fails closed on `"webauthn-es256"` attestations).
 pub fn verify_attestation(
     attestation: &SignedAttestation,
     expected_pubkey_hex: &str,
     now_epoch: u64,
+) -> Result<(), AttestationError> {
+    verify_attestation_with_policy(attestation, expected_pubkey_hex, now_epoch, None)
+}
+
+/// Verify a [`SignedAttestation`] with an optional [`WebAuthnPolicy`] for
+/// `"webauthn-es256"` hardware passkey attestations.
+///
+/// Fail-closed on:
+/// - unsupported `alg` value
+/// - malformed hex or wrong key/signature lengths
+/// - invalid, non-canonical, or weak/small-order Ed25519 public key (`vk.is_weak()`)
+/// - missing [`WebAuthnPolicy`] when `alg == "webauthn-es256"`
+/// - invalid or malleable signature (`verify_strict` for Ed25519, full W3C
+///   WebAuthn Level 3 §7.2 verification for `"webauthn-es256"`)
+/// - expired attestation (`payload.exp <= now_epoch`)
+pub fn verify_attestation_with_policy(
+    attestation: &SignedAttestation,
+    expected_pubkey_hex: &str,
+    now_epoch: u64,
+    webauthn_policy: Option<&WebAuthnPolicy>,
 ) -> Result<(), AttestationError> {
     let msg = canonical_payload_bytes(&attestation.payload)?;
 
@@ -157,6 +178,9 @@ pub fn verify_attestation(
             })?;
             let verifying_key = VerifyingKey::from_bytes(&pub_bytes)
                 .map_err(|e| AttestationError::InvalidPublicKey(e.to_string()))?;
+            if verifying_key.is_weak() {
+                return Err(AttestationError::WeakPublicKey);
+            }
 
             let sig_raw = hex::decode(attestation.signature_hex.trim())
                 .map_err(|e| AttestationError::InvalidHex(e.to_string()))?;
@@ -173,13 +197,19 @@ pub fn verify_attestation(
                 .map_err(|_| AttestationError::SignatureVerificationFailed)?;
         }
         ALG_WEBAUTHN_ES256 => {
+            let policy = webauthn_policy.ok_or(AttestationError::MissingWebAuthnPolicy)?;
             let assertion = attestation
                 .webauthn
                 .as_ref()
                 .ok_or(AttestationError::MissingWebAuthnAssertion)?;
             let expected_challenge = payload_challenge_b64url(&msg);
-            verify_webauthn_assertion(assertion, expected_pubkey_hex, &expected_challenge, true)
-                .map_err(|e| AttestationError::WebAuthnFailed(e.to_string()))?;
+            let _verified = verify_webauthn_assertion(
+                assertion,
+                expected_pubkey_hex,
+                &expected_challenge,
+                policy,
+            )
+            .map_err(|e| AttestationError::WebAuthnFailed(e.to_string()))?;
         }
         other => {
             return Err(AttestationError::UnsupportedAlgorithm(other.to_string()));
@@ -311,5 +341,64 @@ mod tests {
                 actual: 2
             })
         ));
+    }
+
+    #[test]
+    fn weak_ed25519_small_order_pubkeys_are_rejected_immediately() {
+        let (sk, _pk) = generate_keypair();
+        let env = sign_attestation(&sk, &sample_payload()).expect("sign");
+
+        // Identity point (order 1), order-4 point (all zeros), and EIGHT_TORSION[4] (order 2).
+        for weak_pk in [
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        ] {
+            assert_eq!(
+                verify_attestation(&env, weak_pk, 1_765_000_000),
+                Err(AttestationError::WeakPublicKey),
+                "weak Ed25519 pubkey {weak_pk} must return WeakPublicKey"
+            );
+        }
+    }
+
+    #[test]
+    fn webauthn_es256_requires_policy_and_verifies_with_policy() {
+        use crate::webauthn::{
+            p256_pubkey_sec1_hex_from_secret, sign_webauthn_assertion, AUTH_DATA_FLAG_UP,
+            AUTH_DATA_FLAG_UV,
+        };
+
+        let p256_sk = "7777777777777777777777777777777777777777777777777777777777777777";
+        let p256_pk = p256_pubkey_sec1_hex_from_secret(p256_sk).unwrap();
+        let payload = sample_payload();
+        let challenge = payload_challenge_b64url(&canonical_payload_bytes(&payload).unwrap());
+        let assertion = sign_webauthn_assertion(
+            p256_sk,
+            "qadar.local",
+            "https://qadar.local",
+            &challenge,
+            AUTH_DATA_FLAG_UP | AUTH_DATA_FLAG_UV,
+            1,
+            true,
+        )
+        .unwrap();
+        let env = SignedAttestation {
+            payload,
+            signature_hex: String::new(),
+            alg: ALG_WEBAUTHN_ES256.to_string(),
+            kid: "hw-1".to_string(),
+            webauthn: Some(assertion),
+        };
+
+        // Missing policy fails closed.
+        assert_eq!(
+            verify_attestation(&env, &p256_pk, 1_765_000_000),
+            Err(AttestationError::MissingWebAuthnPolicy)
+        );
+
+        // Matching policy succeeds.
+        let policy = WebAuthnPolicy::new("qadar.local", vec!["https://qadar.local".to_string()]);
+        assert!(verify_attestation_with_policy(&env, &p256_pk, 1_765_000_000, Some(&policy)).is_ok());
     }
 }

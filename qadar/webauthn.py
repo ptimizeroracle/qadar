@@ -24,11 +24,14 @@ import json
 import secrets
 import threading
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
+
+from qadar import _native as qadar_core
 
 # Fixed 26-byte ASN.1 DER SubjectPublicKeyInfo prefix for an EC P-256
 # (OID 1.2.840.10045.2.1 / prime256v1 OID 1.2.840.10045.3.1.7) uncompressed key:
@@ -43,6 +46,213 @@ _P256_SPKI_DER_LENGTH = 91
 _SEC1_UNCOMPRESSED_PREFIX = 0x04
 _SEC1_UNCOMPRESSED_LENGTH = 65
 _MAX_REQUEST_BODY_BYTES = 1_048_576  # 1 MiB fail-closed cap
+_MIN_AUTHENTICATOR_DATA_LEN = 37
+_AUTH_DATA_FLAG_UP = 0x01
+_AUTH_DATA_FLAG_UV = 0x04
+_AUTH_DATA_FLAG_BE = 0x08
+_AUTH_DATA_FLAG_BS = 0x10
+_AUTH_DATA_FLAG_AT = 0x40
+_AUTH_DATA_FLAG_ED = 0x80
+_MAX_U32 = 0xFFFF_FFFF
+
+_WEBAUTHN_POLICY_ALLOWED_KEYS = frozenset(
+    {
+        "expected_rp_id",
+        "expected_origins",
+        "expected_origin",
+        "allow_subdomains",
+        "require_uv",
+        "allow_cross_origin",
+        "expected_top_origins",
+        "stored_sign_count",
+        "expected_backup_eligible",
+    }
+)
+
+
+def _no_duplicate_keys_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON object_pairs_hook that fails closed on duplicate object keys."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        result[key] = value
+    return result
+
+
+@dataclass(frozen=True)
+class WebAuthnPolicy:
+    """Relying Party policy for W3C WebAuthn Level 3 (§7.2) verification."""
+
+    expected_rp_id: str
+    expected_origins: tuple[str, ...] = ()
+    allow_subdomains: bool = False
+    require_uv: bool = True
+    allow_cross_origin: bool = False
+    expected_top_origins: tuple[str, ...] = ()
+    stored_sign_count: int | None = None
+    expected_backup_eligible: bool | None = None
+
+    def __init__(
+        self,
+        expected_rp_id: str,
+        expected_origins: Sequence[str] | None = None,
+        *,
+        expected_origin: str | None = None,
+        allow_subdomains: bool = False,
+        require_uv: bool = True,
+        allow_cross_origin: bool = False,
+        expected_top_origins: Sequence[str] = (),
+        stored_sign_count: int | None = None,
+        expected_backup_eligible: bool | None = None,
+    ) -> None:
+        if not isinstance(expected_rp_id, str) or not expected_rp_id.strip():
+            raise ValueError("expected_rp_id must be a non-empty string")
+        if not isinstance(allow_subdomains, bool):
+            raise TypeError("allow_subdomains must be a bool")
+        if not isinstance(require_uv, bool):
+            raise TypeError("require_uv must be a bool")
+        if not isinstance(allow_cross_origin, bool):
+            raise TypeError("allow_cross_origin must be a bool")
+
+        origins: list[str] = []
+        if expected_origin is not None:
+            if not isinstance(expected_origin, str) or not expected_origin:
+                raise ValueError("expected_origin must be a non-empty string")
+            origins.append(expected_origin)
+        if expected_origins is not None:
+            if isinstance(expected_origins, (str, bytes, bytearray)):
+                raise TypeError("expected_origins must be a sequence of origin strings")
+            for item in expected_origins:
+                if not isinstance(item, str) or not item:
+                    raise ValueError("each entry in expected_origins must be a non-empty string")
+                if item not in origins:
+                    origins.append(item)
+
+        if not origins and not allow_subdomains:
+            raise ValueError(
+                "expected_origins (or expected_origin) must be non-empty unless "
+                "allow_subdomains is True"
+            )
+
+        if isinstance(expected_top_origins, (str, bytes, bytearray)):
+            raise TypeError("expected_top_origins must be a sequence of origin strings")
+        top_origins: list[str] = []
+        for item in expected_top_origins:
+            if not isinstance(item, str) or not item:
+                raise ValueError("each entry in expected_top_origins must be a non-empty string")
+            if item not in top_origins:
+                top_origins.append(item)
+
+        if allow_cross_origin and not top_origins:
+            raise ValueError(
+                "expected_top_origins must be non-empty when allow_cross_origin is True"
+            )
+
+        if stored_sign_count is not None and (
+            isinstance(stored_sign_count, bool)
+            or not isinstance(stored_sign_count, int)
+            or not (0 <= stored_sign_count <= _MAX_U32)
+        ):
+            raise ValueError("stored_sign_count must be None or an integer in 0..=4294967295")
+
+        if expected_backup_eligible is not None and not isinstance(expected_backup_eligible, bool):
+            raise TypeError("expected_backup_eligible must be None or a bool")
+
+        object.__setattr__(self, "expected_rp_id", expected_rp_id)
+        object.__setattr__(self, "expected_origins", tuple(origins))
+        object.__setattr__(self, "allow_subdomains", allow_subdomains)
+        object.__setattr__(self, "require_uv", require_uv)
+        object.__setattr__(self, "allow_cross_origin", allow_cross_origin)
+        object.__setattr__(self, "expected_top_origins", tuple(top_origins))
+        object.__setattr__(self, "stored_sign_count", stored_sign_count)
+        object.__setattr__(self, "expected_backup_eligible", expected_backup_eligible)
+
+    def to_core_dict(self) -> dict[str, Any]:
+        """Return the canonical ``WebAuthnPolicy`` dict expected by ``qadar_core``."""
+        return {
+            "expected_rp_id": self.expected_rp_id,
+            "expected_origins": list(self.expected_origins),
+            "allow_subdomains": self.allow_subdomains,
+            "require_uv": self.require_uv,
+            "allow_cross_origin": self.allow_cross_origin,
+            "expected_top_origins": list(self.expected_top_origins),
+            "stored_sign_count": self.stored_sign_count,
+            "expected_backup_eligible": self.expected_backup_eligible,
+        }
+
+
+def coerce_webauthn_policy_dict(policy: WebAuthnPolicy | Mapping[str, Any]) -> dict[str, Any]:
+    """Validate and normalize a :class:`WebAuthnPolicy` or policy mapping for ``qadar_core``."""
+    if isinstance(policy, WebAuthnPolicy):
+        return policy.to_core_dict()
+    if not isinstance(policy, Mapping):
+        raise TypeError("webauthn_policy must be a WebAuthnPolicy or mapping")
+
+    unknown = sorted(set(policy.keys()) - _WEBAUTHN_POLICY_ALLOWED_KEYS)
+    if unknown:
+        raise ValueError(f"unknown WebAuthnPolicy fields: {unknown}")
+
+    if "expected_rp_id" not in policy:
+        raise ValueError("WebAuthnPolicy mapping requires 'expected_rp_id'")
+
+    normalized = WebAuthnPolicy(
+        expected_rp_id=policy["expected_rp_id"],
+        expected_origins=policy.get("expected_origins"),
+        expected_origin=policy.get("expected_origin"),
+        allow_subdomains=policy.get("allow_subdomains", False),
+        require_uv=policy.get("require_uv", True),
+        allow_cross_origin=policy.get("allow_cross_origin", False),
+        expected_top_origins=policy.get("expected_top_origins", ()),
+        stored_sign_count=policy.get("stored_sign_count"),
+        expected_backup_eligible=policy.get("expected_backup_eligible"),
+    )
+    return normalized.to_core_dict()
+
+
+def verify_webauthn(
+    assertion: Mapping[str, Any] | str,
+    pubkey_sec1_hex: str,
+    expected_challenge_b64url: str,
+    policy: WebAuthnPolicy | Mapping[str, Any],
+) -> tuple[bool, str | None]:
+    """Verify a WebAuthn P-256 assertion via ``qadar_core.verify_webauthn_json``.
+
+    Fail-closed: returns ``(True, None)`` only when every W3C WebAuthn Level 3
+    §7.2 policy check and the P-256 ECDSA signature pass; otherwise returns
+    ``(False, error_message)``.
+    """
+    if isinstance(assertion, str):
+        assertion_json = assertion
+    elif isinstance(assertion, Mapping):
+        try:
+            assertion_json = json.dumps(dict(assertion), separators=(",", ":"))
+        except (TypeError, ValueError) as exc:
+            return False, f"invalid assertion JSON: {exc}"
+    else:
+        return False, "assertion must be a mapping or JSON string"
+
+    if not isinstance(pubkey_sec1_hex, str) or not pubkey_sec1_hex.strip():
+        return False, "pubkey_sec1_hex must be a non-empty hex string"
+    if not isinstance(expected_challenge_b64url, str) or not expected_challenge_b64url:
+        return False, "expected_challenge_b64url must be a non-empty string"
+
+    try:
+        policy_dict = coerce_webauthn_policy_dict(policy)
+        policy_json = json.dumps(policy_dict, separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        return False, f"invalid WebAuthnPolicy: {exc}"
+
+    raw_outcome = qadar_core.verify_webauthn_json(
+        assertion_json,
+        pubkey_sec1_hex,
+        expected_challenge_b64url,
+        policy_json,
+    )
+    parsed = json.loads(raw_outcome)
+    valid = bool(parsed.get("valid", False))
+    error = parsed.get("error")
+    return valid, (None if error is None else str(error))
 
 
 @dataclass(frozen=True)
@@ -588,8 +798,11 @@ class WebAuthnApprovalServer:
 
                 raw_body = self.rfile.read(content_length)
                 try:
-                    parsed = json.loads(raw_body.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    parsed = json.loads(
+                        raw_body.decode("utf-8"),
+                        object_pairs_hook=_no_duplicate_keys_hook,
+                    )
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
                         {"error": f"malformed JSON body: {exc}"},
@@ -712,8 +925,11 @@ class WebAuthnApprovalServer:
                     return
 
                 try:
-                    parsed_client_data = json.loads(client_data_json)
-                except json.JSONDecodeError as exc:
+                    parsed_client_data = json.loads(
+                        client_data_json,
+                        object_pairs_hook=_no_duplicate_keys_hook,
+                    )
+                except (json.JSONDecodeError, ValueError) as exc:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
                         {"error": f"malformed clientDataJSON: {exc}"},
@@ -742,6 +958,82 @@ class WebAuthnApprovalServer:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
                         {"error": "clientDataJSON.challenge does not match expected challenge"},
+                    )
+                    return
+
+                cd_origin = parsed_client_data.get("origin")
+                if not isinstance(cd_origin, str) or cd_origin != owner.url:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": f"clientDataJSON.origin must equal {owner.url!r}"},
+                    )
+                    return
+
+                if "crossOrigin" in parsed_client_data:
+                    cd_cross_origin = parsed_client_data["crossOrigin"]
+                    if cd_cross_origin is not None and cd_cross_origin is not False:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "clientDataJSON.crossOrigin must be false"},
+                        )
+                        return
+
+                if (
+                    "topOrigin" in parsed_client_data
+                    and parsed_client_data["topOrigin"] is not None
+                ):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "clientDataJSON.topOrigin is not allowed"},
+                    )
+                    return
+
+                auth_data = bytes.fromhex(auth_data_hex)
+                if len(auth_data) < _MIN_AUTHENTICATOR_DATA_LEN:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "authenticatorData must be at least 37 bytes"},
+                    )
+                    return
+
+                flags = auth_data[32]
+                at_set = bool(flags & _AUTH_DATA_FLAG_AT)
+                ed_set = bool(flags & _AUTH_DATA_FLAG_ED)
+                if not at_set and not ed_set and len(auth_data) != _MIN_AUTHENTICATOR_DATA_LEN:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "authenticatorData must be 37 bytes when AT and ED are clear"},
+                    )
+                    return
+
+                expected_rp_id_hash = hashlib.sha256(owner._rp_id.encode("utf-8")).digest()
+                if not hmac.compare_digest(auth_data[:32], expected_rp_id_hash):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "authenticatorData rpIdHash mismatch"},
+                    )
+                    return
+
+                if not (flags & _AUTH_DATA_FLAG_UP):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "authenticatorData missing User Presence (UP) flag"},
+                    )
+                    return
+
+                if not (flags & _AUTH_DATA_FLAG_UV):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "authenticatorData missing User Verification (UV) flag"},
+                    )
+                    return
+
+                be_set = bool(flags & _AUTH_DATA_FLAG_BE)
+                bs_set = bool(flags & _AUTH_DATA_FLAG_BS)
+                if bs_set and not be_set:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "authenticatorData has inconsistent backup flags (BS=1, BE=0)"},
                     )
                     return
 

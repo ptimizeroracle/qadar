@@ -39,7 +39,7 @@ wasm-bindgen = { version = "=0.2.130", optional = true }
 getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.8"
 proptest = "1.11"
 
 [[bench]]

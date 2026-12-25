@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/qadar-banner.png" alt="Qadar — Proof-Carrying Agent Actions" width="760" />
+</p>
+
 # Qadar
 
 **Stop prompt-injected AI agents from running `deploy` or `refund` without cryptographic proof.**

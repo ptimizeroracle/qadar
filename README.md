@@ -8,6 +8,39 @@ The same `#![forbid(unsafe_code)]` Rust core compiles to a Python `abi3` wheel v
 
 ---
 
+## Install
+
+### Python (single unified `abi3` wheel)
+
+Install `qadar` and its bundled Rust verification kernel (`qadar.qadar_core` / backward-compatible `qadar_core`) in one command on Python 3.10–3.13:
+
+```bash
+pip install qadar
+python -c "import qadar, qadar_core; print(qadar.__version__, qadar_core.__version__)"
+```
+
+### Build from source (`maturin`)
+
+Requires Rust `>= 1.83` and `maturin>=1.9.4,<2.0`:
+
+```bash
+pip install .
+# Or build a standalone release abi3 wheel directly:
+maturin build --release --locked --out dist
+```
+
+### Node.js / WebAssembly (`wasm-sdk/`)
+
+Compile `qadar-core` to zero-dependency WebAssembly (`--profile wasm-release` + `wasm-bindgen`) and run the conformance and MCP receiver tests:
+
+```bash
+cd wasm-sdk
+npm run build
+npm test
+```
+
+---
+
 ## Architecture
 
 ```mermaid

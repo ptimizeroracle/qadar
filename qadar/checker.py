@@ -8,8 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import qadar_core
-
+from qadar import _native as qadar_core
 from qadar.dsl import resolve_rules
 from qadar.ir import CanonicalEvent, load_trace
 

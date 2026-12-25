@@ -31,7 +31,7 @@ from qadar.pca import (
 from qadar.store import InMemoryNonceStore, NonceStore, SQLiteNonceStore
 from qadar.webauthn import WebAuthnApprovalServer, compute_webauthn_challenge
 
-__version__ = "0.2.0.dev0"
+__version__ = "0.2.0"
 
 __all__ = [
     "BUILTIN_PACKS",

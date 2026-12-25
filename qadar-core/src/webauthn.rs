@@ -285,6 +285,7 @@ fn default_require_uv() -> bool {
 
 /// Relying Party policy governing W3C WebAuthn Level 3 (§7.2) verification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WebAuthnPolicy {
     /// Expected Relying Party ID (canonical lowercase domain, e.g. `"localhost"`, `"qadar.local"`).
     pub expected_rp_id: String,
@@ -559,7 +560,7 @@ pub fn verify_webauthn_assertion(
     }
 
     // 2. Decode authenticatorData and enforce L3 §6.1 / §7.2 layout, rpIdHash,
-    //    UP/UV/BE/BS flags, and signCount clone check.
+    //    and UP/UV/BE/BS flags.
     let auth_data = hex::decode(assertion.authenticator_data_hex.trim())
         .map_err(|e| WebAuthnError::InvalidHex(e.to_string()))?;
     if auth_data.len() < MIN_AUTHENTICATOR_DATA_LEN {
@@ -609,16 +610,6 @@ pub fn verify_webauthn_assertion(
         });
     }
 
-    // signCount clone check: run whenever received != 0 || stored != 0 (NEVER &&).
-    let sign_count = u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
-    let stored_sign_count = policy.stored_sign_count.unwrap_or(0);
-    if (sign_count != 0 || stored_sign_count != 0) && sign_count <= stored_sign_count {
-        return Err(WebAuthnError::SignCountRegression {
-            stored: stored_sign_count,
-            received: sign_count,
-        });
-    }
-
     // 3. Parse SEC1 P-256 public key (on-curve validation via p256).
     let pub_bytes = hex::decode(pubkey_sec1_hex.trim())
         .map_err(|e| WebAuthnError::InvalidHex(e.to_string()))?;
@@ -631,22 +622,35 @@ pub fn verify_webauthn_assertion(
         .map_err(|e| WebAuthnError::InvalidHex(e.to_string()))?;
     let signature = parse_p256_signature(&sig_bytes)?;
 
-    // 5. Verify P-256 ECDSA over `authenticatorData || SHA-256(raw_clientDataJSON)`.
+    // 5. Verify P-256 ECDSA over `authenticatorData || SHA-256(raw_clientDataJSON)` (§7.2 step 20).
     let client_data_hash = Sha256::digest(assertion.client_data_json.as_bytes());
     let mut signed_data = Vec::with_capacity(auth_data.len() + client_data_hash.len());
     signed_data.extend_from_slice(&auth_data);
     signed_data.extend_from_slice(&client_data_hash);
 
-    match verifying_key.verify(&signed_data, &signature) {
-        Ok(()) => Ok(VerifiedWebAuthnAssertion {
-            sign_count,
-            flags,
-            backup_eligible: be,
-            backup_state: bs,
-            rp_id_hash,
-        }),
-        Err(_) => Err(WebAuthnError::SignatureVerificationFailed),
+    verifying_key
+        .verify(&signed_data, &signature)
+        .map_err(|_| WebAuthnError::SignatureVerificationFailed)?;
+
+    // 6. Post-verification signCount clone check (§7.2 step 21): MUST run strictly
+    //    after signature verification so unauthenticated forged assertions cannot
+    //    probe `stored_sign_count`. Guard uses `||` (NEVER `&&`).
+    let sign_count = u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
+    let stored_sign_count = policy.stored_sign_count.unwrap_or(0);
+    if (sign_count != 0 || stored_sign_count != 0) && sign_count <= stored_sign_count {
+        return Err(WebAuthnError::SignCountRegression {
+            stored: stored_sign_count,
+            received: sign_count,
+        });
     }
+
+    Ok(VerifiedWebAuthnAssertion {
+        sign_count,
+        flags,
+        backup_eligible: be,
+        backup_state: bs,
+        rp_id_hash,
+    })
 }
 
 /// Attempt ASN.1 DER decoding first (standard W3C WebAuthn L3 §6.5.5 wire format),
@@ -1282,7 +1286,9 @@ mod tests {
         .unwrap();
         assert!(verify_webauthn_assertion(&sc6, &pk_hex, &challenge, &sc5_policy).is_ok());
 
-        // 8. 1-bit signature flip and wrong key rejected.
+        // 8. 1-bit signature flip and wrong key rejected, AND forged assertion with
+        //    regressing signCount MUST return SignatureVerificationFailed (step 20
+        //    before step 21 — no unauthenticated stored_sign_count oracle).
         let mut flipped = sc6.clone();
         let mut sig_bytes = hex::decode(&flipped.signature_hex).unwrap();
         let last = sig_bytes.len() - 1;
@@ -1291,8 +1297,24 @@ mod tests {
         assert!(verify_webauthn_assertion(&flipped, &pk_hex, &challenge, &policy).is_err());
 
         assert_eq!(
+            verify_webauthn_assertion(&sc0, &pk2_hex, &challenge, &sc5_policy),
+            Err(WebAuthnError::SignatureVerificationFailed)
+        );
+
+        assert_eq!(
             verify_webauthn_assertion(&sc6, &pk2_hex, &challenge, &policy),
             Err(WebAuthnError::SignatureVerificationFailed)
+        );
+
+        // 8b. Unknown JSON policy fields (e.g. camelCase typos) MUST fail closed.
+        let bad_policy_json = r#"{
+            "expected_rp_id": "qadar.local",
+            "expected_origins": ["https://qadar.local"],
+            "storedSignCount": 5
+        }"#;
+        assert!(
+            serde_json::from_str::<WebAuthnPolicy>(bad_policy_json).is_err(),
+            "WebAuthnPolicy must deny unknown fields"
         );
 
         // 9. Wrong type ("webauthn.create") and truncated authData (< 37 bytes).

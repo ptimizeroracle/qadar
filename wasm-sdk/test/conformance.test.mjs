@@ -692,6 +692,35 @@ test("Test 3: WebAuthn Level 3 (§7.2) hardening, high-S compatibility, and Ed25
   flipped.signature_hex = sigBuf.toString("hex");
   assert.equal(verifyWebAuthn(flipped, sec1Hex, challenge, policy).valid, false);
 
+  // Forged signature + regressing signCount MUST fail on signature (step 20 before step 21).
+  const forgedSc0 = structuredClone(sc0);
+  const sc0SigBuf = Buffer.from(forgedSc0.signature_hex, "hex");
+  sc0SigBuf[sc0SigBuf.length - 1] ^= 0x01;
+  forgedSc0.signature_hex = sc0SigBuf.toString("hex");
+  const forgedSc0Res = verifyWebAuthn(forgedSc0, sec1Hex, challenge, {
+    ...policy,
+    stored_sign_count: 5,
+  });
+  assert.equal(forgedSc0Res.valid, false);
+  assert.doesNotMatch(forgedSc0Res.error ?? "", /signCount/i);
+  assert.match(forgedSc0Res.error ?? "", /signature/i);
+
+  // Unknown camelCase policy fields MUST fail closed via #[serde(deny_unknown_fields)].
+  const unknownFieldRes = verifyWebAuthn(good, sec1Hex, challenge, {
+    ...policy,
+    storedSignCount: 5,
+  });
+  assert.equal(unknownFieldRes.valid, false);
+  assert.match(unknownFieldRes.error ?? "", /unknown field/i);
+
+  // Providing both expected_origin and expected_origins merges cleanly and succeeds.
+  const mergedOriginRes = verifyWebAuthn(good, sec1Hex, challenge, {
+    expected_rp_id: "crab.example",
+    expected_origin: "https://other.example",
+    expected_origins: ["https://crab.example"],
+  });
+  assert.deepEqual(mergedOriginRes, { valid: true, error: null });
+
   // 4. QadarWasmGuard + verifyAttestation fail closed when webauthnPolicy is omitted,
   //    and accept when configured.
   const ciIssuer = generateNodeEd25519Issuer("ci-runner");

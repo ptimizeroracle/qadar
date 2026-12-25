@@ -290,7 +290,7 @@ A conformant PCAA receiver MUST evaluate every incoming `SignedAttestation` thro
 | 6 | `action_hash_mismatch` | `payload.action_hash` is non-empty AND `payload.action_hash != target_action.action_hash`. |
 | 7 | `state_hash_mismatch` | `rule.match_state_hash == true` AND (`target_action.state_hash` is empty OR `attestation.state_hash != target_action.state_hash`). |
 
-**Nonce Consumption:** When `verify_action` returns `allowed = true`, the receiver MUST atomically record all accepted `(issuer, nonce)` pairs into a durable `consumed_nonces` store (e.g., SQLite WAL with `BEGIN IMMEDIATE` + `INSERT OR IGNORE`) so the same bundle or individual attestations cannot be replayed across concurrent requests or server restarts.
+**Nonce Consumption:** When `verify_action` returns `allowed = true`, the receiver MUST atomically record all accepted `(issuer, nonce)` pairs into a durable `consumed_nonces` store (e.g., SQLite WAL with `BEGIN IMMEDIATE` + `INSERT ... ON CONFLICT(issuer, nonce) DO NOTHING`) so the same bundle or individual attestations cannot be replayed across concurrent requests or server restarts.
 
 ### 5.2 CWE-915 Clamping of Untrusted Context Events
 

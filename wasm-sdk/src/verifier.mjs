@@ -106,20 +106,38 @@ export function parseProofHeader(headerVal) {
   return parseProofBundleJson(decodedStr);
 }
 
+function normalizePolicyRecord(policy) {
+  const normalized = structuredClone(policy);
+  if (Object.hasOwn(normalized, "expected_origin")) {
+    const single = normalized.expected_origin;
+    if (single !== undefined && single !== null) {
+      if (typeof single !== "string" || single.length === 0) {
+        throw new TypeError("invalid webauthn policy: expected_origin must be a non-empty string");
+      }
+      const merged = [single];
+      if (normalized.expected_origins !== undefined) {
+        if (!Array.isArray(normalized.expected_origins)) {
+          throw new TypeError("invalid webauthn policy: expected_origins must be an array");
+        }
+        for (const item of normalized.expected_origins) {
+          if (!merged.includes(item)) {
+            merged.push(item);
+          }
+        }
+      }
+      normalized.expected_origins = merged;
+    }
+    delete normalized.expected_origin;
+  }
+  return normalized;
+}
+
 function normalizePolicyJson(policy) {
   if (typeof policy === "string") {
     return policy;
   }
   if (isPlainObject(policy)) {
-    const normalized = { ...policy };
-    if (
-      typeof normalized.expected_origin === "string" &&
-      normalized.expected_origins === undefined
-    ) {
-      normalized.expected_origins = [normalized.expected_origin];
-      delete normalized.expected_origin;
-    }
-    return JSON.stringify(normalized);
+    return JSON.stringify(normalizePolicyRecord(policy));
   }
   throw new TypeError("invalid webauthn policy: expected object or JSON string");
 }
@@ -131,15 +149,7 @@ function normalizePolicyObject(policy) {
   if (!isPlainObject(policy)) {
     throw new TypeError("webauthnPolicy must be a plain object or null");
   }
-  const normalized = structuredClone(policy);
-  if (
-    typeof normalized.expected_origin === "string" &&
-    normalized.expected_origins === undefined
-  ) {
-    normalized.expected_origins = [normalized.expected_origin];
-    delete normalized.expected_origin;
-  }
-  return normalized;
+  return normalizePolicyRecord(policy);
 }
 
 /**

@@ -251,6 +251,12 @@ def test_ci_workflow_builds_single_wheel_and_avoids_legacy_core_install() -> Non
     assert "maturin build" in jobs["test"]
     assert "RUNNER_TEMP" in jobs["test"]
     assert "tomli" in jobs["test"]
+    assert '"3.13"' in jobs["test"]
+
+    uses_refs = re.findall(r"^\s*-?\s*uses:\s*([^\s#]+)", ci_text, re.MULTILINE)
+    assert uses_refs, "ci.yml must declare GitHub Actions uses: entries"
+    for ref in uses_refs:
+        assert re.search(r"@[0-9a-f]{40}$", ref), f"ci.yml action not SHA-pinned: {ref}"
 
 
 def test_release_workflow_enforces_multi_os_abi3_and_scoped_oidc() -> None:
@@ -277,12 +283,14 @@ def test_release_workflow_enforces_multi_os_abi3_and_scoped_oidc() -> None:
     assert "pypi" in publish_job
     assert "pypa/gh-action-pypi-publish" in publish_job
 
-    # Multi-OS abi3 matrix, GNU_STACK check, sdist, and out-of-tree smoke tests.
+    # Multi-OS abi3 matrix, GNU_STACK check (pipefail-safe), sdist, and out-of-tree smoke tests.
     assert "PyO3/maturin-action" in rel_text
     assert "maturin-version:" in rel_text
     assert "--compatibility pypi" in rel_text
     assert "manylinux" in rel_text
     assert "GNU_STACK" in rel_text
+    assert 'readelf -lW "$so" | grep' not in rel_text
+    assert 'readelf_out="$(readelf -lW "$so")"' in rel_text
     assert "x86_64-unknown-linux-gnu" in rel_text
     assert "aarch64-unknown-linux-gnu" in rel_text
     assert "aarch64-apple-darwin" in rel_text
@@ -290,7 +298,18 @@ def test_release_workflow_enforces_multi_os_abi3_and_scoped_oidc() -> None:
     assert "x86_64-pc-windows-msvc" in rel_text
     assert "command: sdist" in rel_text
     assert "RUNNER_TEMP" in rel_text
-    assert '"3.10"' in rel_text and '"3.12"' in rel_text
+    assert '"3.10"' in rel_text and '"3.12"' in rel_text and '"3.13"' in rel_text
+
+    uses_refs = re.findall(r"^\s*-?\s*uses:\s*([^\s#]+)", rel_text, re.MULTILINE)
+    assert uses_refs, "release.yml must declare GitHub Actions uses: entries"
+    for ref in uses_refs:
+        assert re.search(r"@[0-9a-f]{40}$", ref), f"release.yml action not SHA-pinned: {ref}"
+
+    # Verify site.ENABLE_USER_SITE guard and targeted SQLite ON CONFLICT upsert.
+    assert "ENABLE_USER_SITE" in NATIVE_BRIDGE_PATH.read_text(encoding="utf-8")
+    store_src = (REPO_ROOT / "qadar" / "store.py").read_text(encoding="utf-8")
+    assert "ON CONFLICT(issuer, nonce) DO NOTHING" in store_src
+    assert "INSERT OR IGNORE" not in store_src
 
 
 def test_readme_documents_install_commands() -> None:

@@ -5,8 +5,9 @@ with two thread-safe implementations:
 
 - :class:`InMemoryNonceStore`: fast in-memory store protected by a :class:`threading.Lock`.
 - :class:`SQLiteNonceStore`: crash-durable SQLite store configured with WAL journaling,
-  ``synchronous=FULL``, ``busy_timeout=5000``, and atomic ``INSERT OR IGNORE`` replay
-  protection inside ``BEGIN IMMEDIATE`` write transactions.
+  ``synchronous=FULL``, ``busy_timeout=5000``, and atomic
+  ``INSERT ... ON CONFLICT(issuer, nonce) DO NOTHING`` replay protection inside
+  ``BEGIN IMMEDIATE`` write transactions.
 """
 
 from __future__ import annotations
@@ -205,7 +206,8 @@ class SQLiteNonceStore:
     and ``PRAGMA busy_timeout=5000``. Write operations run inside explicit
     ``BEGIN IMMEDIATE`` transactions so concurrent threads and processes serialize
     cleanly without lock-upgrade deadlocks, and replay checks execute atomically
-    via ``INSERT OR IGNORE`` on ``PRIMARY KEY (issuer, nonce)``.
+    via ``INSERT ... ON CONFLICT(issuer, nonce) DO NOTHING`` on
+    ``PRIMARY KEY (issuer, nonce)``.
     """
 
     def __init__(self, db_path: str | Path) -> None:
@@ -314,9 +316,10 @@ class SQLiteNonceStore:
         with self._write_tx() as cur:
             cur.execute(
                 """
-                INSERT OR IGNORE INTO consumed_nonces
+                INSERT INTO consumed_nonces
                     (issuer, nonce, exp_epoch, recorded_at)
                 VALUES (?, ?, ?, ?)
+                ON CONFLICT(issuer, nonce) DO NOTHING
                 """,
                 (issuer, nonce, int(exp_epoch), recorded_at),
             )

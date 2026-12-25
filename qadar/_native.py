@@ -29,7 +29,7 @@ def _candidate_search_roots() -> list[Path]:
     if hasattr(site, "getsitepackages"):
         with contextlib.suppress(OSError):
             raw_entries.extend(site.getsitepackages())
-    if hasattr(site, "getusersitepackages"):
+    if getattr(site, "ENABLE_USER_SITE", False) and hasattr(site, "getusersitepackages"):
         with contextlib.suppress(OSError):
             user_site = site.getusersitepackages()
             if isinstance(user_site, str):

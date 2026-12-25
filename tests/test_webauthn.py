@@ -902,6 +902,35 @@ def test_verify_webauthn_l3_negatives_and_positives() -> None:
     flipped["signature_hex"] = sig_bytes.hex()
     assert verify_webauthn(flipped, pub_sec1, challenge, policy)[0] is False
 
+    # 10. Forged signature + regressing signCount (0 <= 5) MUST fail on signature
+    #     first (W3C WebAuthn L3 §7.2 step 20 before step 21 — no stored_sign_count oracle).
+    forged_sc0 = dict(sc0)
+    sc0_sig = bytearray.fromhex(forged_sc0["signature_hex"])
+    sc0_sig[-1] ^= 0x01
+    forged_sc0["signature_hex"] = sc0_sig.hex()
+    ok, err = verify_webauthn(forged_sc0, pub_sec1, challenge, sc5_policy)
+    assert ok is False and err is not None
+    assert "signCount" not in err
+    assert "signature" in err.lower()
+
+    # 11. Unknown policy fields (e.g. camelCase storedSignCount) fail closed in Rust core.
+    bad_raw = json.loads(
+        qadar_core.verify_webauthn_json(
+            json.dumps(good),
+            pub_sec1,
+            challenge,
+            json.dumps(
+                {
+                    "expected_rp_id": "crab.example",
+                    "expected_origins": ["https://crab.example"],
+                    "storedSignCount": 5,
+                }
+            ),
+        )
+    )
+    assert bad_raw["valid"] is False
+    assert "unknown field" in (bad_raw["error"] or "").lower()
+
 
 def test_weak_ed25519_small_order_pubkeys_rejected_in_python_bindings() -> None:
     issuer = AttestationIssuer.generate("ci-runner")

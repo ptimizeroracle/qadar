@@ -98,8 +98,18 @@ export function createMcpHandler({
   nowEpoch = null,
   rules = [DEPLOY_PROD_RULE],
   webauthnPolicy = null,
+  expectedAud = "",
+  maxTtlSecs = null,
+  nonceStore = null,
 }) {
-  const guard = new QadarWasmGuard({ trustedIssuers, rules, webauthnPolicy });
+  const guard = new QadarWasmGuard({
+    trustedIssuers,
+    rules,
+    webauthnPolicy,
+    expectedAud,
+    maxTtlSecs,
+    nonceStore,
+  });
   const version = wasmVersion();
 
   return function handleMessage(msg) {

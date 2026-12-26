@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   QadarWasmGuard,
+  computeActionHash,
   evaluateTrace,
   parseProofHeader,
   verifyAttestation,
@@ -15,6 +16,11 @@ import {
   verifyWebAuthn,
   wasmVersion,
 } from "../src/verifier.mjs";
+import {
+  ProofRejectedError,
+  guardMcpToolHandler,
+  wrapMcpServer,
+} from "../src/mcp_middleware.mjs";
 import { DEPLOY_PROD_RULE, PROOF_REJECTED_CODE } from "../src/mcp_receiver.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -997,4 +1003,167 @@ test("Test 4: PCAA v0.2 audience binding, match_action_hash, maxTtlSecs, and sha
   });
   assert.equal(resReplay.allowed, false);
   assert.equal(resReplay.rejected_attestations[0].reason, "replay_nonce");
+});
+
+// ============================================================================
+// Test 5: MCP Middleware (wrapMcpServer / guardMcpToolHandler / computeActionHash)
+// ============================================================================
+test("Test 5: @modelcontextprotocol/sdk middleware, Streamable HTTP header, and computeActionHash", async () => {
+  // Deterministic nested sorted-key hash parity.
+  const h1 = computeActionHash({ order_id: "ORD-99", meta: { z: 1, a: 2 }, amount_cents: 500 });
+  const h2 = computeActionHash({ amount_cents: 500, meta: { a: 2, z: 1 }, order_id: "ORD-99" });
+  assert.equal(h1, h2);
+  assert.match(h1, /^sha256:[0-9a-f]{64}$/);
+  // Exact SHA-256 of '{"amount_cents":500,"order_id":"ORD-99"}'
+  assert.equal(
+    computeActionHash({ order_id: "ORD-99", amount_cents: 500 }),
+    "sha256:" +
+      crypto
+        .createHash("sha256")
+        .update('{"amount_cents":500,"order_id":"ORD-99"}', "utf8")
+        .digest("hex"),
+  );
+
+  const humanIssuer = generateNodeEd25519Issuer("human-approver");
+  const refundRule = {
+    rule_id: "proof_carrying_refund",
+    description: "billing.refund requires human_approved bound to exact action_hash",
+    trigger: { tool: "billing.refund" },
+    require: {
+      op: "once",
+      child: {
+        op: "atom",
+        matcher: {
+          kind: "attestation",
+          tool: "human_approved",
+          status: "ok",
+          issuer: "human-approver",
+          require_verified_sig: true,
+        },
+      },
+    },
+    match_state_hash: false,
+    match_action_hash: true,
+  };
+
+  const guard = new QadarWasmGuard({
+    trustedIssuers: { "human-approver": humanIssuer.publicKeyHex },
+    rules: [refundRule],
+    expectedAud: "https://billing.prod",
+    maxTtlSecs: 300,
+  });
+
+  // Minimal McpServer duck-type mirroring @modelcontextprotocol/sdk registerTool().
+  const handlers = new Map();
+  const mockServer = {
+    registerTool(name, _config, cb) {
+      handlers.set(name, cb);
+    },
+  };
+
+  let sideEffectCount = 0;
+  wrapMcpServer(mockServer, guard, {
+    "billing.refund": {
+      entity: (args) => String(args.order_id),
+      actionHash: (args) =>
+        computeActionHash({ amount_cents: args.amount_cents, order_id: args.order_id }),
+      nowEpoch: () => SPEC_NOW_EPOCH,
+    },
+  });
+
+  mockServer.registerTool("billing.refund", { description: "Refund order" }, async (args) => {
+    sideEffectCount += 1;
+    return { content: [{ type: "text", text: `refunded:${args.order_id}:${args.amount_cents}` }] };
+  });
+
+  const refundHandler = handlers.get("billing.refund");
+  assert.equal(typeof refundHandler, "function");
+
+  // 1. Missing proof -> throws ProofRejectedError (-32001), side effect never executes.
+  await assert.rejects(
+    () => refundHandler({ order_id: "ORD-99", amount_cents: 500 }, {}),
+    (err) => {
+      assert.ok(err instanceof ProofRejectedError);
+      assert.equal(err.code, PROOF_REJECTED_CODE);
+      assert.equal(err.data.missing_proof, true);
+      return true;
+    },
+  );
+  assert.equal(sideEffectCount, 0);
+
+  // 2. Parameter-swap ($5 proof used on $50,000 refund) -> throws -32001.
+  const att5 = humanIssuer.signAttestation({
+    predicate: "human_approved",
+    entity_key: "ORD-99",
+    action_hash: computeActionHash({ amount_cents: 500, order_id: "ORD-99" }),
+    aud: "https://billing.prod",
+    exp: SPEC_NOW_EPOCH + 120,
+    nonce: "mw-n1",
+  });
+  await assert.rejects(
+    () =>
+      refundHandler(
+        { order_id: "ORD-99", amount_cents: 5000000 },
+        { _meta: { qadar_proof: { attestations: [att5] } } },
+      ),
+    (err) => {
+      assert.ok(err instanceof ProofRejectedError);
+      assert.equal(err.code, PROOF_REJECTED_CODE);
+      assert.equal(err.data.rejected_attestations[0].reason, "action_hash_mismatch");
+      return true;
+    },
+  );
+  assert.equal(sideEffectCount, 0);
+
+  // 3. Exact valid proof via extra._meta.qadar_proof -> executes side effect.
+  const okRes = await refundHandler(
+    { order_id: "ORD-99", amount_cents: 500 },
+    { _meta: { qadar_proof: { attestations: [att5] } } },
+  );
+  assert.equal(okRes.content[0].text, "refunded:ORD-99:500");
+  assert.equal(sideEffectCount, 1);
+
+  // 4. Replay -> throws -32001 (replay_nonce).
+  await assert.rejects(
+    () =>
+      refundHandler(
+        { order_id: "ORD-99", amount_cents: 500 },
+        { _meta: { qadar_proof: { attestations: [att5] } } },
+      ),
+    (err) => {
+      assert.ok(err instanceof ProofRejectedError);
+      assert.equal(err.data.rejected_attestations[0].reason, "replay_nonce");
+      return true;
+    },
+  );
+  assert.equal(sideEffectCount, 1);
+
+  // 5. Streamable HTTP X-Qadar-Proof header extraction via guardMcpToolHandler directly.
+  const attHttp = humanIssuer.signAttestation({
+    predicate: "human_approved",
+    entity_key: "ORD-100",
+    action_hash: computeActionHash({ amount_cents: 250, order_id: "ORD-100" }),
+    aud: "https://billing.prod",
+    exp: SPEC_NOW_EPOCH + 120,
+    nonce: "mw-http-1",
+  });
+  const headerVal = Buffer.from(JSON.stringify({ attestations: [attHttp] }), "utf8").toString(
+    "base64url",
+  );
+  const directGuarded = guardMcpToolHandler(
+    guard,
+    {
+      tool: "billing.refund",
+      entity: (args) => String(args.order_id),
+      actionHash: (args) =>
+        computeActionHash({ amount_cents: args.amount_cents, order_id: args.order_id }),
+      nowEpoch: () => SPEC_NOW_EPOCH,
+    },
+    (args) => ({ refunded: args.order_id }),
+  );
+  const httpRes = await directGuarded(
+    { order_id: "ORD-100", amount_cents: 250 },
+    { requestInfo: { headers: { "x-qadar-proof": headerVal } } },
+  );
+  assert.deepEqual(httpRes, { refunded: "ORD-100" });
 });

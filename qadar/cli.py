@@ -29,6 +29,7 @@ from qadar import _native as qadar_core
 from qadar.attester import attest_command, load_issuer_from_key_file, save_keypair
 from qadar.checker import check_file
 from qadar.ir import TraceParseError
+from qadar.mcp_wrap import run_mcp_wrap
 from qadar.pca import ProofBundle, compute_action_hash
 from qadar.webauthn import WebAuthnApprovalServer, build_approval_payload
 
@@ -275,6 +276,33 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=300.0,
         help="Seconds to wait for Touch ID / Passkey registration (default: 300).",
+    )
+
+    mcp_wrap_parser = subparsers.add_parser(
+        "mcp-wrap",
+        help="Wrap a stdio MCP server and inject params._meta.qadar_proof out-of-band.",
+    )
+    mcp_wrap_parser.add_argument(
+        "--proof",
+        required=True,
+        help="Path to ProofBundle JSON (or X-Qadar-Proof header) file reloaded on tools/call.",
+    )
+    mcp_wrap_parser.add_argument(
+        "--tool",
+        action="append",
+        dest="tools",
+        default=[],
+        help="Restrict injection to specific MCP tool name(s) (repeatable; default: all tools).",
+    )
+    mcp_wrap_parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite an existing params._meta.qadar_proof if already sent by the client.",
+    )
+    mcp_wrap_parser.add_argument(
+        "cmd",
+        nargs=argparse.REMAINDER,
+        help="Downstream MCP server command to wrap (separate from flags with --).",
     )
 
     return parser
@@ -599,6 +627,25 @@ def _handle_enroll_passkey(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_mcp_wrap(args: argparse.Namespace) -> int:
+    cmd = list(args.cmd)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        print("qadar: error: mcp-wrap requires a downstream MCP command after --", file=sys.stderr)
+        return 2
+    try:
+        return run_mcp_wrap(
+            cmd,
+            proof_path=args.proof,
+            tools=args.tools,
+            overwrite=args.overwrite,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the ``qadar`` CLI."""
     parser = _build_parser()
@@ -618,6 +665,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _handle_approve(args)
     if args.command == "enroll-passkey":
         return _handle_enroll_passkey(args)
+    if args.command == "mcp-wrap":
+        return _handle_mcp_wrap(args)
 
     return 2
 

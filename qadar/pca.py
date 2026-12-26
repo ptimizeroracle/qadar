@@ -442,7 +442,7 @@ class ActionGuard:
         tool: str,
         entity_key: str,
         state_hash: str = "",
-        proof: ProofBundle | Sequence[Mapping[str, Any]] | None = None,
+        proof: ProofBundle | Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
         now_epoch: int | None = None,
         run_id: str = "",
         event_id: str = "target_action",
@@ -459,6 +459,15 @@ class ActionGuard:
             attestations: list[dict[str, Any]] = []
         elif isinstance(proof, ProofBundle):
             attestations = list(proof.attestations)
+        elif isinstance(proof, Mapping):
+            raw_atts = proof.get("attestations")
+            if not isinstance(raw_atts, list) or not all(
+                isinstance(item, Mapping) for item in raw_atts
+            ):
+                raise ValueError(
+                    "Malformed ProofBundle mapping: 'attestations' must be a list of objects"
+                )
+            attestations = [dict(item) for item in raw_atts]
         else:
             attestations = [dict(item) for item in proof]
 

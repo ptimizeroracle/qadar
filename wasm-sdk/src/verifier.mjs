@@ -2,6 +2,7 @@
  * Zero-dependency Node.js/WASM Proof-Carrying Agent Action verifier backed by
  * qadar-core compiled to wasm32-unknown-unknown.
  */
+import crypto from "node:crypto";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -13,6 +14,49 @@ const MAX_U64 = (1n << 64n) - 1n;
 
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function canonicalizeValue(value) {
+  if (value === null) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new TypeError("computeActionHash does not allow NaN or Infinity");
+    }
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeValue(item)).join(",")}]`;
+  }
+  if (isPlainObject(value)) {
+    const keys = Object.keys(value).sort();
+    const parts = [];
+    for (const key of keys) {
+      if (value[key] === undefined) continue;
+      parts.push(`${JSON.stringify(key)}:${canonicalizeValue(value[key])}`);
+    }
+    return `{${parts.join(",")}}`;
+  }
+  throw new TypeError(`Unsupported value type in computeActionHash: ${typeof value}`);
+}
+
+/**
+ * Compute a deterministic `sha256:<64-hex>` digest over canonical sorted-key
+ * compact JSON action parameters (byte-identical to Python `compute_action_hash`).
+ *
+ * @param {Record<string, unknown>} params
+ * @returns {string}
+ */
+export function computeActionHash(params) {
+  if (!isPlainObject(params)) {
+    throw new TypeError("params must be a plain object");
+  }
+  const canonical = canonicalizeValue(params);
+  const hex = crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
+  return `sha256:${hex}`;
 }
 
 function toU64BigInt(value, fieldName) {

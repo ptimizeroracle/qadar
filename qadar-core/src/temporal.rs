@@ -680,6 +680,11 @@ pub struct RuleSpec {
     /// visible to this rule.
     #[serde(default)]
     pub match_state_hash: bool,
+    /// In Proof-Carrying Action mode: if `true`, only attestations whose
+    /// `action_hash` matches the target action's non-empty `action_hash` are
+    /// visible to this rule (rejects wildcard empty `action_hash` fail-closed).
+    #[serde(default)]
+    pub match_action_hash: bool,
     /// Optional fallback invalidator matcher for minimal witness extraction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub witness_invalidator: Option<EventMatcher>,
@@ -1037,6 +1042,7 @@ mod tests {
                 }),
             },
             match_state_hash: false,
+            match_action_hash: false,
             witness_invalidator: None,
         };
 
@@ -1066,6 +1072,7 @@ mod tests {
                 }),
             },
             match_state_hash: false,
+            match_action_hash: false,
             witness_invalidator: None,
         };
 

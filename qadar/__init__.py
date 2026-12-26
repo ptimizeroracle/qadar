@@ -26,6 +26,7 @@ from qadar.pca import (
     ProofRejectedError,
     RejectedAttestation,
     Verdict,
+    compute_action_hash,
     verify_receipt,
 )
 from qadar.store import InMemoryNonceStore, NonceStore, SQLiteNonceStore
@@ -70,6 +71,7 @@ __all__ = [
     "check_events",
     "check_file",
     "compile_rules_toml",
+    "compute_action_hash",
     "compute_git_tree_hash",
     "compute_webauthn_challenge",
     "load_trace",

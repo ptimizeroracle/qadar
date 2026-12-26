@@ -64,6 +64,25 @@ class Verdict:
     receipt: dict[str, Any] | None = None
 
 
+def compute_action_hash(params: Mapping[str, Any]) -> str:
+    """Compute a deterministic ``sha256:<64-hex>`` digest over canonical JSON action parameters.
+
+    Binds high-stakes action arguments (for example refund amount, currency,
+    recipient, and order ID) so an approval minted for one parameter set cannot
+    be replayed against swapped parameters.
+    """
+    if not isinstance(params, Mapping):
+        raise TypeError("params must be a mapping")
+    canonical = json.dumps(
+        dict(params),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    return f"sha256:{hashlib.sha256(canonical).hexdigest()}"
+
+
 def verify_receipt(
     receipt: dict[str, Any],
     receiver_pubkey_hex: str,
@@ -179,10 +198,11 @@ class AttestationIssuer:
         nonce: str = "",
         status: str = "ok",
         action_hash: str = "",
+        aud: str = "",
         kid: str = "",
     ) -> dict[str, Any]:
         """Mint an Ed25519-signed capability attestation envelope."""
-        payload = {
+        payload: dict[str, Any] = {
             "action_hash": action_hash,
             "entity_key": entity_key,
             "exp": int(exp),
@@ -194,6 +214,8 @@ class AttestationIssuer:
             "state_hash": state_hash,
             "status": status,
         }
+        if aud:
+            payload["aud"] = str(aud)
         signed_json = qadar_core.sign_attestation_json(
             self._signing_key_hex,
             json.dumps(payload),
@@ -309,7 +331,13 @@ class ActionGuard:
         receiver_id: str = "",
         receiver_signing_key: str = "",
         webauthn_policy: WebAuthnPolicy | Mapping[str, Any] | None = None,
+        expected_aud: str = "",
+        max_ttl_secs: int | None = None,
     ) -> None:
+        if max_ttl_secs is not None and (
+            isinstance(max_ttl_secs, bool) or not isinstance(max_ttl_secs, int) or max_ttl_secs < 0
+        ):
+            raise ValueError("max_ttl_secs must be None or a non-negative integer")
         self.trusted_issuers: dict[str, str] = {str(k): str(v) for k, v in trusted_issuers.items()}
         self.rules: list[dict[str, Any]] = resolve_rules(rules)
         self._nonce_store: NonceStore = (
@@ -320,6 +348,8 @@ class ActionGuard:
         self.webauthn_policy: dict[str, Any] | None = (
             None if webauthn_policy is None else coerce_webauthn_policy_dict(webauthn_policy)
         )
+        self.expected_aud: str = str(expected_aud)
+        self.max_ttl_secs: int | None = max_ttl_secs
 
     @property
     def nonce_store(self) -> NonceStore:
@@ -419,6 +449,8 @@ class ActionGuard:
         action_hash: str = "",
         context_events: Sequence[CanonicalEvent | Mapping[str, Any]] | None = None,
         webauthn_policy: WebAuthnPolicy | Mapping[str, Any] | None = None,
+        expected_aud: str | None = None,
+        max_ttl_secs: int | None = None,
     ) -> Verdict:
         """Verify a proposed side-effecting tool action against its proof bundle."""
         effective_now = int(time.time()) if now_epoch is None else int(now_epoch)
@@ -443,8 +475,30 @@ class ActionGuard:
             if webauthn_policy is not None
             else self.webauthn_policy
         )
+        effective_aud = self.expected_aud if expected_aud is None else str(expected_aud)
+        effective_max_ttl = self.max_ttl_secs if max_ttl_secs is None else max_ttl_secs
+        if effective_max_ttl is not None and (
+            isinstance(effective_max_ttl, bool)
+            or not isinstance(effective_max_ttl, int)
+            or effective_max_ttl < 0
+        ):
+            raise ValueError("max_ttl_secs must be None or a non-negative integer")
 
-        active_nonces = self._nonce_store.all_active(effective_now)
+        # O(k) bundle-only replay pre-check: inspect only (issuer, nonce) pairs
+        # present in this ProofBundle rather than serializing the entire store.
+        bundle_consumed_nonces: list[list[str]] = []
+        checked_keys: set[tuple[str, str]] = set()
+        for att in attestations:
+            payload = att.get("payload")
+            if isinstance(payload, Mapping):
+                issuer = str(payload.get("issuer", ""))
+                nonce = str(payload.get("nonce", ""))
+                key = (issuer, nonce)
+                if issuer and nonce and key not in checked_keys:
+                    checked_keys.add(key)
+                    if self._nonce_store.contains(issuer, nonce, effective_now):
+                        bundle_consumed_nonces.append([issuer, nonce])
+
         request: dict[str, Any] = {
             "trusted_issuers": self.trusted_issuers,
             "attestations": attestations,
@@ -458,11 +512,15 @@ class ActionGuard:
             },
             "rules": self.rules,
             "now_epoch": effective_now,
-            "consumed_nonces": [[issuer, nonce] for issuer, nonce in active_nonces],
+            "consumed_nonces": bundle_consumed_nonces,
             "context_events": serialized_context,
         }
         if effective_webauthn_policy is not None:
             request["webauthn_policy"] = effective_webauthn_policy
+        if effective_aud:
+            request["expected_aud"] = effective_aud
+        if effective_max_ttl is not None:
+            request["max_ttl_secs"] = effective_max_ttl
 
         raw_outcome = qadar_core.verify_action_json(json.dumps(request))
         parsed = json.loads(raw_outcome)
@@ -474,12 +532,13 @@ class ActionGuard:
         allowed = bool(parsed["allowed"])
         accepted_count = int(parsed.get("accepted_attestation_count", 0))
 
-        # Atomically record all accepted (issuer, nonce, exp) tuples once the
-        # action is authorized. If a concurrent thread or process already
-        # claimed a nonce, fail closed and reject the action.
+        # Atomically record all accepted (issuer, nonce, exp) tuples as a single
+        # all-or-nothing batch once the action is authorized. If a concurrent
+        # thread or process already claimed any nonce in the bundle, roll back
+        # cleanly without burning sibling nonces and reject fail-closed.
         if allowed:
             rejected_indices = {r.index for r in rejected}
-            race_rejected: list[RejectedAttestation] = []
+            accepted_entries: list[tuple[int, str, str, str, int]] = []
             for idx, att in enumerate(attestations):
                 if idx in rejected_indices:
                     continue
@@ -490,13 +549,42 @@ class ActionGuard:
                     predicate = str(payload.get("predicate", ""))
                     exp = int(payload.get("exp", 0))
                     if issuer and nonce:
-                        recorded = self._nonce_store.record(
+                        accepted_entries.append((idx, issuer, predicate, nonce, exp))
+
+            race_rejected: list[RejectedAttestation] = []
+            if accepted_entries:
+                if hasattr(self._nonce_store, "record_batch"):
+                    ok, conflict = self._nonce_store.record_batch(
+                        [(iss, n, exp) for _, iss, _, n, exp in accepted_entries],
+                        now_epoch=effective_now,
+                    )
+                    if not ok and conflict is not None:
+                        c_issuer, c_nonce = conflict
+                        matched = next(
+                            (
+                                (idx, pred)
+                                for idx, iss, pred, n, _ in accepted_entries
+                                if iss == c_issuer and n == c_nonce
+                            ),
+                            (0, ""),
+                        )
+                        race_rejected.append(
+                            RejectedAttestation(
+                                index=matched[0],
+                                issuer=c_issuer,
+                                predicate=matched[1],
+                                nonce=c_nonce,
+                                reason="replay_nonce",
+                            )
+                        )
+                else:
+                    for idx, issuer, predicate, nonce, exp in accepted_entries:
+                        if not self._nonce_store.record(
                             issuer,
                             nonce,
                             exp,
                             now_epoch=effective_now,
-                        )
-                        if not recorded:
+                        ):
                             race_rejected.append(
                                 RejectedAttestation(
                                     index=idx,
@@ -554,6 +642,7 @@ class ActionGuard:
         tool: str,
         entity: Callable[..., str] | str,
         state_hash: Callable[..., str] | str = "",
+        action_hash: Callable[..., str] | str = "",
         proof_arg: str = "proof",
         now_epoch: Callable[[], int] | None = None,
     ) -> Callable[[_F], _F]:
@@ -569,6 +658,7 @@ class ActionGuard:
 
         entity_resolver = _build_field_resolver(entity, proof_arg)
         state_hash_resolver = _build_field_resolver(state_hash, proof_arg)
+        action_hash_resolver = _build_field_resolver(action_hash, proof_arg)
 
         def decorator(fn: _F) -> _F:
             sig = inspect.signature(fn)
@@ -596,6 +686,7 @@ class ActionGuard:
 
                 resolved_entity = entity_resolver(args, kwargs)
                 resolved_state_hash = state_hash_resolver(args, kwargs)
+                resolved_action_hash = action_hash_resolver(args, kwargs)
 
                 parsed_proof: ProofBundle | Sequence[Mapping[str, Any]] | None
                 if raw_proof is None:
@@ -629,6 +720,7 @@ class ActionGuard:
                     tool=tool,
                     entity_key=resolved_entity,
                     state_hash=resolved_state_hash,
+                    action_hash=resolved_action_hash,
                     proof=parsed_proof,
                     now_epoch=now_epoch() if now_epoch is not None else None,
                 )

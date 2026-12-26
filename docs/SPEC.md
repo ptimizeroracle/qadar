@@ -1,6 +1,6 @@
-# PCAA v0.1 — Proof-Carrying Agent Actions Wire Specification
+# PCAA v0.2 — Proof-Carrying Agent Actions Wire Specification
 
-> **Status:** Draft v0.1 (Reference Implementation: `qadar-core` v0.2 / `qadar` v0.2)  
+> **Status:** Draft v0.2 (Backwards-compatible superset of v0.1; Reference Implementation: `qadar-core` / `qadar`)  
 > **Target Audience:** MCP Security Interest Group, OWASP Agentic AI Security Initiative, Tool-Server & Agent-Runtime Implementers  
 > **Normative Keywords:** The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in RFC 2119.
 
@@ -22,36 +22,38 @@ Current AI agent security architectures place policy enforcement on the **caller
 **Proof-Carrying Agent Actions (PCAA)** inverts the enforcement boundary from the untrusted agent to the **receiving effect server** (e.g., `deploy.prod`, `issue_refund`, `wire_transfer`, `merge_pr`, `delete_db`):
 
 - **Trusted Upstream Issuers** (CI runners, test harnesses, KYC/Auth services, human Touch ID / WebAuthn passkey or CLI approvers) hold independent Ed25519 or P-256 (WebAuthn ES256) signing keys and mint **Signed Capability Attestations** bound to `(issuer, predicate, entity_key, state_hash, action_hash, seq, exp, nonce)`.
-- **Untrusted Agent / Harness** acts strictly as an untrusted **carrier** of a `ProofBundle`. It MAY read, reorder, drop, or forward attestations, but it CANNOT forge signatures, alter bound `state_hash`/`entity_key`/`exp` fields, replay consumed nonces, or promote untrusted context events to `verified_sig`.
-- **Receiving Effect Server** pins trusted issuer public keys (including `<issuer>#<kid>` entries for zero-downtime key rotation) and runs a deterministic, fail-closed verifier (`verify_action`) that validates signatures, freshness, replay protection, state/action hash binding, and **Past-Time First-Order Linear Temporal Logic (Past-Time FO-LTL)** preconditions *before* executing any side effect, optionally emitting a signed bilateral `ExecutionReceipt`.
+- **Untrusted Agent / Harness** acts strictly as an untrusted **carrier** of a `ProofBundle`. It MAY read, reorder, drop, or forward attestations, but it CANNOT forge signatures, alter bound `state_hash`/`action_hash`/`aud`/`entity_key`/`exp` fields, replay consumed nonces, or promote untrusted context events to `verified_sig`.
+- **Carrier-Drop Threat Boundary (Explicit Limit):** Because the carrier is untrusted, it MAY omit optional `context_events` (such as local `Edit` or `compaction` records). Receiver-side security policies MUST therefore rely on **positive cryptographic proof requirements** (such as `match_state_hash: true` bound to a live working-tree digest or `match_action_hash: true` bound to exact action parameters) rather than assuming an untrusted carrier reported every negative event.
+- **Receiving Effect Server** pins trusted issuer public keys (including `<issuer>#<kid>` entries for zero-downtime key rotation), enforces audience (`expected_aud`) and maximum remaining TTL (`max_ttl_secs`) bounds, and runs a deterministic, fail-closed verifier (`verify_action`) that validates signatures, freshness, replay protection, state/action hash binding, and **Past-Time First-Order Linear Temporal Logic (Past-Time FO-LTL)** preconditions *before* executing any side effect, optionally emitting a signed bilateral `ExecutionReceipt`.
 
 ---
 
 ## 2. Canonical `AttestationPayload` Schema & Envelope
 
-### 2.1 `AttestationPayload` (10 Fields, Strict Alphabetical Order)
+### 2.1 `AttestationPayload` (10 Required Fields + Optional `aud`, Strict Alphabetical Order)
 
-An `AttestationPayload` is a JSON object containing **exactly 10 fields**. To guarantee deterministic cross-language canonicalization without external JCS libraries, keys MUST be serialized in **strict UTF-8 lexicographical (alphabetical) order**:
+An `AttestationPayload` is a JSON object containing the 10 PCAA v0.1 fields plus the optional PCAA v0.2 `aud` field. To guarantee deterministic cross-language canonicalization without external JCS libraries, keys MUST be serialized in **strict UTF-8 lexicographical (alphabetical) order**, and `aud` MUST be omitted when empty (`""`) so all v0.1 signatures remain byte-identical:
 
 | # | Field | JSON Type | Default | Description |
 |---|---|---|---|---|
-| 1 | `action_hash` | `string` | `""` | Optional cryptographic binding to a specific target action payload hash; `""` means unbound. |
-| 2 | `entity_key` | `string` | *(required)* | Scoped entity identifier (e.g., `"payments"`, `"ORD-99"`, `"repo:main"`). Temporal formulas evaluate independently per `entity_key`. |
-| 3 | `exp` | `uint64` | *(required)* | Expiration timestamp in Unix epoch seconds. Attestation is valid strictly while `exp > now_epoch`. |
-| 4 | `issuer` | `string` | *(required)* | Stable identifier of the signing service (e.g., `"ci-runner"`, `"human-approver"`), mapped to a pinned Ed25519 public key on the receiver. |
-| 5 | `nonce` | `string` | *(required)* | Issuer-unique non-empty string for single-use replay protection across `(issuer, nonce)`. |
-| 6 | `predicate` | `string` | *(required)* | Capability or precondition fact attested by `issuer` (e.g., `"tests_passed"`, `"human_approved"`, `"kyc_verified"`). |
-| 7 | `run_id` | `string` | *(required)* | Trajectory or workflow run identifier. |
-| 8 | `seq` | `uint64` | *(required)* | Monotonic sequence number used for deterministic chronological ordering `(seq, event_id)`. |
-| 9 | `state_hash` | `string` | `""` | Optional artifact/commit/state digest binding (e.g., `"sha256:..."`, `"sha:def456"`); `""` if unbound. |
-| 10 | `status` | `string` | *(required)* | Canonical status enum: `"ok"`, `"error"`, `"denied"`, or `"unknown"`. |
+| 1 | `action_hash` | `string` | `""` | Optional cryptographic binding to a specific target action payload hash; `""` means unbound (rejected when a rule sets `match_action_hash: true`). |
+| 2 | `aud` | `string` | `""` *(omitted when empty)* | Optional PCAA v0.2 receiver audience URI/ID (e.g., `"https://deploy.prod.internal"`). MUST match `VerifyActionRequest.expected_aud` exactly (blocks cross-environment staging-to-prod replay). |
+| 3 | `entity_key` | `string` | *(required)* | Scoped entity identifier (e.g., `"payments"`, `"ORD-99"`, `"repo:main"`). Temporal formulas evaluate independently per `entity_key`. |
+| 4 | `exp` | `uint64` | *(required)* | Expiration timestamp in Unix epoch seconds. Attestation is valid strictly while `exp > now_epoch` (and `exp - now_epoch <= max_ttl_secs` when configured). |
+| 5 | `issuer` | `string` | *(required)* | Stable identifier of the signing service (e.g., `"ci-runner"`, `"human-approver"`), mapped to a pinned Ed25519 or P-256 public key on the receiver. |
+| 6 | `nonce` | `string` | *(required)* | Issuer-unique non-empty string for single-use replay protection across `(issuer, nonce)`. |
+| 7 | `predicate` | `string` | *(required)* | Capability or precondition fact attested by `issuer` (e.g., `"tests_passed"`, `"human_approved"`, `"kyc_verified"`). |
+| 8 | `run_id` | `string` | *(required)* | Trajectory or workflow run identifier. |
+| 9 | `seq` | `uint64` | *(required)* | Monotonic sequence number used for deterministic chronological ordering `(seq, event_id)`. |
+| 10 | `state_hash` | `string` | `""` | Optional artifact/commit/state digest binding (e.g., `"sha256:..."`, `"sha:def456"`); `""` if unbound. |
+| 11 | `status` | `string` | *(required)* | Canonical status enum: `"ok"`, `"error"`, `"denied"`, or `"unknown"`. |
 
 ### 2.2 Canonical Serialization
 
 To compute the signing input bytes (`canonical_payload_bytes`):
 
-1. Serialize all 10 fields of `AttestationPayload` as a single **compact UTF-8 JSON object** with:
-   - Keys in exact alphabetical order (`action_hash`, `entity_key`, `exp`, `issuer`, `nonce`, `predicate`, `run_id`, `seq`, `state_hash`, `status`).
+1. Serialize all active fields of `AttestationPayload` as a single **compact UTF-8 JSON object** with:
+   - Keys in exact alphabetical order (`action_hash`, optional `aud` if non-empty, `entity_key`, `exp`, `issuer`, `nonce`, `predicate`, `run_id`, `seq`, `state_hash`, `status`).
    - Zero insignificant whitespace (separators `,` and `:` with no spaces or newlines).
    - Standard RFC 8259 JSON string escaping and base-10 unsigned integers for `exp` and `seq`.
 2. Implementations MUST sign and verify the exact UTF-8 byte sequence of this compact JSON object.
@@ -270,6 +272,7 @@ A `RuleSpec` defines a policy contract:
 - `trigger` (`EventMatcher | null`): if present, `require` is checked when `trigger` matches (while temporal state advances on every event for that entity).
 - `require` (`FormulaExpr`): Past-Time FO-LTL formula that MUST hold at the triggered event.
 - `match_state_hash` (`bool`, default `false`): when `true`, an admitted attestation is visible to this rule **only if** `target_action.state_hash` is non-empty AND `attestation.state_hash == target_action.state_hash`. Stale attestations from earlier commits/artifacts are excluded before temporal evaluation.
+- `match_action_hash` (`bool`, default `false`): when `true`, an admitted attestation is visible to this rule **only if** `target_action.action_hash` is non-empty AND `attestation.action_hash == target_action.action_hash`. Wildcard empty `action_hash: ""` attestations are excluded fail-closed before temporal evaluation.
 - `witness_invalidator` (`EventMatcher | null`): optional matcher used to extract minimal witness event IDs (e.g., `[invalidating_event_id, violating_event_id]`) on violation.
 
 ---
@@ -285,12 +288,14 @@ A conformant PCAA receiver MUST evaluate every incoming `SignedAttestation` thro
 | 1 | `unknown_issuer` | Lookup key (`"<issuer>#<kid>"` when `kid` is non-empty, else `"<issuer>"`) is not present in the receiver's pinned `trusted_issuers` map (no silent fallback when `kid` is set). |
 | 2 | `empty_nonce` | `payload.nonce.trim()` is empty. |
 | 3 | `invalid_signature` | Strict signature or policy check fails (Ed25519 `is_weak()` rejection + `verify_strict` for `""`/`"ed25519"`, or missing `WebAuthnPolicy` / W3C WebAuthn L3 §7.2 `rpIdHash`, `(scheme, host, port)` `origin`, `crossOrigin`/`topOrigin`, `UP`/`UV`/`BE`/`BS`, `signCount`, and P-256 ES256 checks for `"webauthn-es256"`), unsupported `alg`, or malformed key/signature encoding. |
-| 4 | `expired` | `payload.exp <= now_epoch` (inclusive boundary: `exp == now_epoch` MUST be rejected). |
-| 5 | `replay_nonce` | `(payload.issuer, payload.nonce)` already appeared earlier in the same `ProofBundle` OR is present in the receiver's `consumed_nonces` store. |
-| 6 | `action_hash_mismatch` | `payload.action_hash` is non-empty AND `payload.action_hash != target_action.action_hash`. |
-| 7 | `state_hash_mismatch` | `rule.match_state_hash == true` AND (`target_action.state_hash` is empty OR `attestation.state_hash != target_action.state_hash`). |
+| 4 | `audience_mismatch` | `payload.aud != request.expected_aud` (bidirectional fail-closed: scoped receivers reject unscoped v0.1 proofs and cross-environment proofs; unscoped receivers reject proofs scoped to another audience). |
+| 5 | `expired` | `payload.exp <= now_epoch` (inclusive boundary: `exp == now_epoch` MUST be rejected). |
+| 6 | `ttl_exceeded` | `request.max_ttl_secs` is configured (`Some(cap)`) AND `(payload.exp - now_epoch) > cap`. Bounds replay-store retention windows against over-long attestations. |
+| 7 | `replay_nonce` | `(payload.issuer, payload.nonce)` already appeared earlier in the same `ProofBundle` OR is present in the receiver's `consumed_nonces` store. |
+| 8 | `action_hash_mismatch` | Either (`payload.action_hash` is non-empty AND `payload.action_hash != target_action.action_hash`), OR (`rule.match_action_hash == true` AND (`target_action.action_hash` is empty OR `attestation.action_hash != target_action.action_hash`)). |
+| 9 | `state_hash_mismatch` | `rule.match_state_hash == true` AND (`target_action.state_hash` is empty OR `attestation.state_hash != target_action.state_hash`). |
 
-**Nonce Consumption:** When `verify_action` returns `allowed = true`, the receiver MUST atomically record all accepted `(issuer, nonce)` pairs into a durable `consumed_nonces` store (e.g., SQLite WAL with `BEGIN IMMEDIATE` + `INSERT ... ON CONFLICT(issuer, nonce) DO NOTHING`) so the same bundle or individual attestations cannot be replayed across concurrent requests or server restarts.
+**Atomic Nonce Consumption & O(k) Lookup:** Receivers SHOULD query their nonce store only for the $k$ `(issuer, nonce)` pairs present in the incoming `ProofBundle` (O(k) lookups rather than dumping all active nonces). When `verify_action` returns `allowed = true`, the receiver MUST atomically record all accepted `(issuer, nonce)` pairs in a **single all-or-nothing transaction** (e.g., SQLite WAL `BEGIN IMMEDIATE` + `INSERT ... ON CONFLICT(issuer, nonce) DO NOTHING` with `ROLLBACK` on any conflict) so concurrent replays never partially burn sibling nonces from a rejected multi-attestation bundle.
 
 ### 5.2 CWE-915 Clamping of Untrusted Context Events
 
@@ -299,12 +304,13 @@ If a request supplies optional `context_events`, the receiver MUST apply `clamp_
 - If `event.trust_tier == "verified_sig"`, clamp it unconditionally to `"untrusted"`.
 - All other variants (`"user"`, `"system"`, `"untrusted"`) are preserved as-is, and NEVER satisfy `require_verified_sig: true`.
 
-### 5.3 Capacity-Overflow Fail-Closed Latching
+### 5.3 Capacity-Overflow Fail-Closed Latching & DoS Boundary
 
 To guarantee $O(1)$ bounded memory per `(formula_node, entity_slot)` and prevent resource-exhaustion or silent-eviction attacks, the streaming Past-Time FO-LTL monitor uses a fixed entity table (`MAX_DYNAMIC_ENTITIES = 1024` in the dynamic evaluator):
 
 - When distinct `entity_key` values exceed capacity, the monitor MUST latch `overflow = true` and return `false` (violation) on the overflowing event and every subsequent event.
-- Implementations MUST NOT silently evict an existing entity slot.
+- Implementations MUST NOT silently evict an existing entity slot (LRU/FIFO eviction would allow fail-open amnesia under entity flooding).
+- **Per-Request Isolation:** In receiver-side `verify_action` calls, a fresh monitor instance is created per request, so an attacker cannot poison other callers' requests via entity-table saturation; receivers SHOULD still bound incoming HTTP/MCP request body sizes and `context_events` length at the transport layer to limit per-request CPU work.
 
 ### 5.4 Rule Compilation & Parse Failure
 

@@ -257,6 +257,8 @@ def attest_command(
     ttl_seconds: int = 3600,
     now_epoch: int | None = None,
     nonce: str | None = None,
+    action_hash: str = "",
+    aud: str = "",
 ) -> AttestCommandResult:
     """Execute ``cmd`` in ``repo_dir`` and mint an Ed25519 attestation on clean pass.
 
@@ -299,6 +301,8 @@ def attest_command(
             seq=seq,
             exp=effective_now + int(ttl_seconds),
             nonce=effective_nonce,
+            action_hash=action_hash,
+            aud=aud,
         )
 
     return AttestCommandResult(

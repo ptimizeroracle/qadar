@@ -897,7 +897,7 @@ def test_cli_approve_end_to_end_with_hardware_signature(tmp_path: Path) -> None:
         url_line = proc.stderr.readline()
         challenge_line = proc.stderr.readline()
 
-        url_match = re.search(r"http://127\.0\.0\.1:(\d+)/", url_line)
+        url_match = re.search(r"http://localhost:(\d+)/", url_line)
         assert url_match is not None, f"Unexpected stderr url line: {url_line!r}"
         port = int(url_match.group(1))
         base_url = f"http://127.0.0.1:{port}"

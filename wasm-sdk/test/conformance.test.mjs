@@ -77,10 +77,12 @@ function generateNodeEd25519Issuer(issuerId) {
       nonce,
       status = "ok",
       action_hash = "",
+      aud = "",
     }) {
-      // Exact 10-field alphabetical order per docs/SPEC.md §2.1 & §2.2.
+      // Exact alphabetical order per docs/SPEC.md §2.1 & §2.2 (aud omitted when empty).
       const canonicalPayload = {
         action_hash,
+        ...(aud ? { aud } : {}),
         entity_key,
         exp,
         issuer: issuerId,
@@ -839,4 +841,160 @@ test("Test 3: WebAuthn Level 3 (§7.2) hardening, high-S compatibility, and Ed25
     assert.equal(rcptWeak.valid, false);
     assert.match(rcptWeak.error ?? "", /weak/i);
   }
+});
+
+// ============================================================================
+// Test 4: PCAA v0.2 (expectedAud, match_action_hash, maxTtlSecs, nonceStore)
+// ============================================================================
+test("Test 4: PCAA v0.2 audience binding, match_action_hash, maxTtlSecs, and shared nonceStore in WASM", () => {
+  const humanIssuer = generateNodeEd25519Issuer("human-approver");
+  const refundRule = {
+    rule_id: "proof_carrying_refund",
+    description: "billing.refund requires human_approved bound to exact action_hash",
+    trigger: { tool: "billing.refund" },
+    require: {
+      op: "once",
+      child: {
+        op: "atom",
+        matcher: {
+          kind: "attestation",
+          tool: "human_approved",
+          status: "ok",
+          issuer: "human-approver",
+          require_verified_sig: true,
+        },
+      },
+    },
+    match_state_hash: false,
+    match_action_hash: true,
+  };
+
+  // Shared external nonce store adapter (simulating Redis / Postgres / Durable Objects).
+  const backing = new Map();
+  let containsCalls = 0;
+  const sharedStore = {
+    contains(issuer, nonce, nowEpoch) {
+      containsCalls += 1;
+      const exp = backing.get(`${issuer}\0${nonce}`);
+      return exp !== undefined && exp > nowEpoch;
+    },
+    recordBatch(entries, _nowEpoch) {
+      const seen = new Set();
+      for (const [issuer, nonce] of entries) {
+        const k = `${issuer}\0${nonce}`;
+        if (backing.has(k) || seen.has(k)) {
+          return { ok: false, conflict: [issuer, nonce] };
+        }
+        seen.add(k);
+      }
+      for (const [issuer, nonce, exp] of entries) {
+        backing.set(`${issuer}\0${nonce}`, exp);
+      }
+      return { ok: true, conflict: null };
+    },
+  };
+
+  const guardA = new QadarWasmGuard({
+    trustedIssuers: { "human-approver": humanIssuer.publicKeyHex },
+    rules: [refundRule],
+    expectedAud: "https://billing.prod",
+    maxTtlSecs: 300,
+    nonceStore: sharedStore,
+  });
+  const guardB = new QadarWasmGuard({
+    trustedIssuers: { "human-approver": humanIssuer.publicKeyHex },
+    rules: [refundRule],
+    expectedAud: "https://billing.prod",
+    maxTtlSecs: 300,
+    nonceStore: sharedStore,
+  });
+
+  const hash5 = "sha256:refund5usd";
+  const hash50k = "sha256:refund50000usd";
+
+  // 1. Cross-environment staging -> prod replay blocked (audience_mismatch).
+  const stagingAtt = humanIssuer.signAttestation({
+    predicate: "human_approved",
+    entity_key: "ORD-99",
+    action_hash: hash5,
+    aud: "https://billing.staging",
+    exp: SPEC_NOW_EPOCH + 120,
+    nonce: "n-staging",
+  });
+  const resStaging = guardA.verify({
+    tool: "billing.refund",
+    entityKey: "ORD-99",
+    actionHash: hash5,
+    proof: [stagingAtt],
+    nowEpoch: SPEC_NOW_EPOCH,
+  });
+  assert.equal(resStaging.allowed, false);
+  assert.equal(resStaging.rejected_attestations[0].reason, "audience_mismatch");
+
+  // 2. Wildcard action_hash="" rejected by match_action_hash=true.
+  const wildAtt = humanIssuer.signAttestation({
+    predicate: "human_approved",
+    entity_key: "ORD-99",
+    action_hash: "",
+    aud: "https://billing.prod",
+    exp: SPEC_NOW_EPOCH + 120,
+    nonce: "n-wild",
+  });
+  const resWild = guardA.verify({
+    tool: "billing.refund",
+    entityKey: "ORD-99",
+    actionHash: hash50k,
+    proof: [wildAtt],
+    nowEpoch: SPEC_NOW_EPOCH,
+  });
+  assert.equal(resWild.allowed, false);
+  assert.equal(resWild.violations.length, 1);
+
+  // 3. Excessive TTL rejected (ttl_exceeded).
+  const longTtlAtt = humanIssuer.signAttestation({
+    predicate: "human_approved",
+    entity_key: "ORD-99",
+    action_hash: hash5,
+    aud: "https://billing.prod",
+    exp: SPEC_NOW_EPOCH + 301,
+    nonce: "n-long",
+  });
+  const resLong = guardA.verify({
+    tool: "billing.refund",
+    entityKey: "ORD-99",
+    actionHash: hash5,
+    proof: [longTtlAtt],
+    nowEpoch: SPEC_NOW_EPOCH,
+  });
+  assert.equal(resLong.allowed, false);
+  assert.equal(resLong.rejected_attestations[0].reason, "ttl_exceeded");
+
+  // 4. Valid bound approval accepted on guardA; replaying on guardB blocked via sharedStore!
+  const validAtt = humanIssuer.signAttestation({
+    predicate: "human_approved",
+    entity_key: "ORD-99",
+    action_hash: hash5,
+    aud: "https://billing.prod",
+    exp: SPEC_NOW_EPOCH + 300,
+    nonce: "n-valid-5",
+  });
+  const resOk = guardA.verify({
+    tool: "billing.refund",
+    entityKey: "ORD-99",
+    actionHash: hash5,
+    proof: [validAtt],
+    nowEpoch: SPEC_NOW_EPOCH,
+  });
+  assert.equal(resOk.allowed, true);
+  assert.ok(containsCalls >= 1);
+
+  const resReplay = guardB.verify({
+    tool: "billing.refund",
+    entityKey: "ORD-99",
+    actionHash: hash5,
+    proof: [validAtt],
+    nowEpoch: SPEC_NOW_EPOCH,
+  });
+  assert.equal(resReplay.allowed, false);
+  assert.equal(resReplay.rejected_attestations[0].reason, "replay_nonce");
 });

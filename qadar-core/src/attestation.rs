@@ -58,6 +58,8 @@ pub enum AttestationError {
 pub struct AttestationPayload {
     #[serde(default)]
     pub action_hash: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aud: String,
     pub entity_key: String,
     pub exp: u64,
     pub issuer: String,
@@ -233,6 +235,7 @@ mod tests {
     fn sample_payload() -> AttestationPayload {
         AttestationPayload {
             action_hash: String::new(),
+            aud: String::new(),
             entity_key: "payments".to_string(),
             exp: 1_900_000_000,
             issuer: "ci-runner".to_string(),
@@ -251,6 +254,20 @@ mod tests {
         let text = String::from_utf8(bytes).expect("utf8");
         let expected = concat!(
             r#"{"action_hash":"","entity_key":"payments","exp":1900000000,"#,
+            r#""issuer":"ci-runner","nonce":"n-0001","predicate":"tests_passed","#,
+            r#""run_id":"run-42","seq":2,"state_hash":"sha256:abc123","status":"ok"}"#
+        );
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn canonical_json_includes_aud_alphabetically_when_present() {
+        let mut payload = sample_payload();
+        payload.aud = "https://deploy.prod.internal".to_string();
+        let bytes = canonical_payload_bytes(&payload).expect("serialize");
+        let text = String::from_utf8(bytes).expect("utf8");
+        let expected = concat!(
+            r#"{"action_hash":"","aud":"https://deploy.prod.internal","entity_key":"payments","exp":1900000000,"#,
             r#""issuer":"ci-runner","nonce":"n-0001","predicate":"tests_passed","#,
             r#""run_id":"run-42","seq":2,"state_hash":"sha256:abc123","status":"ok"}"#
         );

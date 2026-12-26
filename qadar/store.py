@@ -17,7 +17,7 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Protocol, runtime_checkable
@@ -77,6 +77,20 @@ class NonceStore(Protocol):
 
         Returns ``True`` if newly recorded (first use admitted) or ``False`` if the
         ``(issuer, nonce)`` pair was already consumed (replay rejected).
+        """
+        ...
+
+    def record_batch(
+        self,
+        entries: Sequence[tuple[str, str, int]],
+        now_epoch: int | None = None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        """Atomically record a batch of ``(issuer, nonce, exp_epoch)`` tuples.
+
+        Commits all entries or rolls back the entire batch on the first conflict
+        so multi-attestation bundles never partially consume nonces.
+        Returns ``(True, None)`` on success, or ``(False, (issuer, nonce))`` on
+        replay conflict.
         """
         ...
 
@@ -151,6 +165,37 @@ class InMemoryNonceStore:
                 return False
             self._nonces[key] = (int(exp_epoch), recorded_at)
             return True
+
+    def record_batch(
+        self,
+        entries: Sequence[tuple[str, str, int]],
+        now_epoch: int | None = None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        if not entries:
+            return True, None
+        recorded_at = int(time.time()) if now_epoch is None else int(now_epoch)
+        if type(self).record is not InMemoryNonceStore.record:
+            # Preserve custom subclass overrides of `record()` while rolling back
+            # any already-inserted keys on conflict.
+            inserted: list[tuple[str, str]] = []
+            for issuer, nonce, exp_epoch in entries:
+                if not self.record(issuer, nonce, exp_epoch, now_epoch=recorded_at):
+                    with self._lock:
+                        for prev_key in inserted:
+                            self._nonces.pop(prev_key, None)
+                    return False, (issuer, nonce)
+                inserted.append((issuer, nonce))
+            return True, None
+        seen_in_batch: set[tuple[str, str]] = set()
+        with self._lock:
+            for issuer, nonce, _exp_epoch in entries:
+                key = (issuer, nonce)
+                if key in self._nonces or key in seen_in_batch:
+                    return False, key
+                seen_in_batch.add(key)
+            for issuer, nonce, exp_epoch in entries:
+                self._nonces[(issuer, nonce)] = (int(exp_epoch), recorded_at)
+            return True, None
 
     def all_active(self, now_epoch: int) -> list[tuple[str, str]]:
         now = int(now_epoch)
@@ -324,6 +369,39 @@ class SQLiteNonceStore:
                 (issuer, nonce, int(exp_epoch), recorded_at),
             )
             return cur.rowcount == 1
+
+    def record_batch(
+        self,
+        entries: Sequence[tuple[str, str, int]],
+        now_epoch: int | None = None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        if not entries:
+            return True, None
+        recorded_at = int(time.time()) if now_epoch is None else int(now_epoch)
+        with self._lock:
+            self._ensure_open()
+            with contextlib.closing(self._conn.cursor()) as cur:
+                cur.execute("BEGIN IMMEDIATE")
+                try:
+                    for issuer, nonce, exp_epoch in entries:
+                        cur.execute(
+                            """
+                            INSERT INTO consumed_nonces
+                                (issuer, nonce, exp_epoch, recorded_at)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(issuer, nonce) DO NOTHING
+                            """,
+                            (issuer, nonce, int(exp_epoch), recorded_at),
+                        )
+                        if cur.rowcount != 1:
+                            cur.execute("ROLLBACK")
+                            return False, (issuer, nonce)
+                    cur.execute("COMMIT")
+                    return True, None
+                except BaseException:
+                    if self._conn.in_transaction:
+                        cur.execute("ROLLBACK")
+                    raise
 
     def all_active(self, now_epoch: int) -> list[tuple[str, str]]:
         now = int(now_epoch)

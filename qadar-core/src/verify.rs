@@ -67,6 +67,16 @@ pub struct VerifyActionRequest {
     /// `alg == "webauthn-es256"` attestation fails closed when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webauthn_policy: Option<WebAuthnPolicy>,
+    /// Optional audience scope (PCAA v0.2). Every admitted attestation must
+    /// satisfy `att.payload.aud == req.expected_aud` (fail-closed in both
+    /// directions: scoped receivers reject unscoped proofs, and unscoped
+    /// receivers reject proofs scoped to another audience).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expected_aud: String,
+    /// Optional maximum remaining TTL in seconds (`exp - now_epoch <= max_ttl_secs`).
+    /// Prevents over-long attestations from bloating replay-store retention windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ttl_secs: Option<u64>,
 }
 
 /// Record of an attestation rejected during cryptographic/freshness validation.
@@ -94,7 +104,9 @@ pub enum AdmissionRejection {
     UnknownIssuer,
     EmptyNonce,
     InvalidSignature,
+    AudienceMismatch,
     Expired,
+    TtlExceeded,
     ReplayNonce,
     ActionHashMismatch,
     StateHashMismatch,
@@ -107,7 +119,9 @@ impl AdmissionRejection {
             Self::UnknownIssuer => "unknown_issuer",
             Self::EmptyNonce => "empty_nonce",
             Self::InvalidSignature => "invalid_signature",
+            Self::AudienceMismatch => "audience_mismatch",
             Self::Expired => "expired",
+            Self::TtlExceeded => "ttl_exceeded",
             Self::ReplayNonce => "replay_nonce",
             Self::ActionHashMismatch => "action_hash_mismatch",
             Self::StateHashMismatch => "state_hash_mismatch",
@@ -119,16 +133,22 @@ impl AdmissionRejection {
 ///
 /// Strictly fail-closed: returns `Ok(())` if and only if every precondition
 /// holds simultaneously (trusted issuer, non-empty non-replayed nonce, valid
-/// signature, `exp > now_epoch`, matching `action_hash`, and matching
-/// `state_hash` whenever `state_hash_required` is `true`).
+/// signature, matching audience, `exp > now_epoch`, remaining TTL within
+/// `max_ttl_secs` when `max_ttl_active` is `true`, matching `action_hash`
+/// whenever `action_hash_required` is `true`, and matching `state_hash`
+/// whenever `state_hash_required` is `true`).
 #[allow(clippy::too_many_arguments)]
 pub const fn evaluate_attestation_admission(
     issuer_trusted: bool,
     sig_valid: bool,
     exp: u64,
     now_epoch: u64,
+    max_ttl_active: bool,
+    max_ttl_secs: u64,
+    aud_matches: bool,
     nonce_present: bool,
     nonce_replayed: bool,
+    action_hash_required: bool,
     action_hash_matches: bool,
     state_hash_required: bool,
     state_hash_matches: bool,
@@ -142,13 +162,19 @@ pub const fn evaluate_attestation_admission(
     if !sig_valid {
         return Err(AdmissionRejection::InvalidSignature);
     }
+    if !aud_matches {
+        return Err(AdmissionRejection::AudienceMismatch);
+    }
     if exp <= now_epoch {
         return Err(AdmissionRejection::Expired);
+    }
+    if max_ttl_active && (exp - now_epoch) > max_ttl_secs {
+        return Err(AdmissionRejection::TtlExceeded);
     }
     if nonce_replayed {
         return Err(AdmissionRejection::ReplayNonce);
     }
-    if !action_hash_matches {
+    if action_hash_required && !action_hash_matches {
         return Err(AdmissionRejection::ActionHashMismatch);
     }
     if state_hash_required && !state_hash_matches {
@@ -172,8 +198,12 @@ pub const fn clamp_context_trust_tier(claimed: TrustTier) -> TrustTier {
 /// Verify a Proof-Carrying Action request (strictly fail-closed).
 pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
     let mut rejected_attestations = Vec::new();
-    let mut accepted_events: Vec<CanonicalEvent> = Vec::new();
+    let mut accepted_events: Vec<(CanonicalEvent, String)> = Vec::new();
     let mut seen_nonces: HashSet<(String, String)> = req.consumed_nonces.iter().cloned().collect();
+    let (max_ttl_active, max_ttl_secs) = match req.max_ttl_secs {
+        Some(limit) => (true, limit),
+        None => (false, 0),
+    };
 
     for (index, att) in req.attestations.iter().enumerate() {
         let issuer = &att.payload.issuer;
@@ -215,6 +245,7 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
 
         let nonce_key = (issuer.clone(), nonce.clone());
         let nonce_replayed = seen_nonces.contains(&nonce_key);
+        let aud_matches = att.payload.aud == req.expected_aud;
         let action_hash_matches = att.payload.action_hash.is_empty()
             || att.payload.action_hash == req.target_action.action_hash;
 
@@ -223,8 +254,12 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
             sig_valid,
             att.payload.exp,
             req.now_epoch,
+            max_ttl_active,
+            max_ttl_secs,
+            aud_matches,
             nonce_present,
             nonce_replayed,
+            true,
             action_hash_matches,
             false,
             true,
@@ -247,19 +282,22 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
 
         seen_nonces.insert(nonce_key);
 
-        accepted_events.push(CanonicalEvent {
-            seq: att.payload.seq,
-            event_id: format!("att:{}:{}", att.payload.issuer, att.payload.nonce),
-            run_id: att.payload.run_id.clone(),
-            kind: EventKind::Attestation,
-            tool: att.payload.predicate.clone(),
-            entity_key: att.payload.entity_key.clone(),
-            status: att.payload.status,
-            state_hash: att.payload.state_hash.clone(),
-            issuer: att.payload.issuer.clone(),
-            trust_tier: TrustTier::VerifiedSig,
-            ts_epoch: att.payload.exp,
-        });
+        accepted_events.push((
+            CanonicalEvent {
+                seq: att.payload.seq,
+                event_id: format!("att:{}:{}", att.payload.issuer, att.payload.nonce),
+                run_id: att.payload.run_id.clone(),
+                kind: EventKind::Attestation,
+                tool: att.payload.predicate.clone(),
+                entity_key: att.payload.entity_key.clone(),
+                status: att.payload.status,
+                state_hash: att.payload.state_hash.clone(),
+                issuer: att.payload.issuer.clone(),
+                trust_tier: TrustTier::VerifiedSig,
+                ts_epoch: att.payload.exp,
+            },
+            att.payload.action_hash.clone(),
+        ));
     }
 
     let accepted_attestation_count = accepted_events.len();
@@ -278,22 +316,30 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
 
     let mut violations = Vec::new();
 
-    // Evaluate each rule independently so `rule.match_state_hash` filters
-    // stale-SHA attestations strictly for rules that require state-hash binding.
+    // Evaluate each rule independently so `rule.match_state_hash` and
+    // `rule.match_action_hash` filter stale-SHA or wildcard-action-hash
+    // attestations strictly for rules that require those bindings.
     for rule in &req.rules {
         let mut trace: Vec<CanonicalEvent> = Vec::new();
 
-        for ev in &accepted_events {
+        for (ev, ev_action_hash) in &accepted_events {
             let target_sha = req.target_action.state_hash.as_str();
             let state_hash_matches = !target_sha.is_empty() && ev.state_hash == target_sha;
+            let target_action_hash = req.target_action.action_hash.as_str();
+            let rule_action_hash_matches =
+                !target_action_hash.is_empty() && ev_action_hash.as_str() == target_action_hash;
             if evaluate_attestation_admission(
                 true,
                 true,
                 ev.ts_epoch,
                 req.now_epoch,
+                false,
+                0,
+                true,
                 true,
                 false,
-                true,
+                rule.match_action_hash,
+                rule_action_hash_matches,
                 rule.match_state_hash,
                 state_hash_matches,
             )
@@ -395,6 +441,7 @@ mod tests {
                 right: Box::new(human_ok),
             },
             match_state_hash: true,
+            match_action_hash: false,
             witness_invalidator: None,
         }
     }
@@ -413,6 +460,7 @@ mod tests {
     fn mk_att(spec: AttSpec<'_>) -> SignedAttestation {
         let payload = AttestationPayload {
             action_hash: String::new(),
+            aud: String::new(),
             entity_key: spec.entity_key.to_string(),
             exp: spec.exp,
             issuer: spec.issuer.to_string(),
@@ -472,6 +520,8 @@ mod tests {
             consumed_nonces: vec![],
             context_events: vec![],
             webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
 
         let out = verify_action(&req);
@@ -528,6 +578,8 @@ mod tests {
             consumed_nonces: vec![],
             context_events: vec![],
             webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
 
         let out = verify_action(&req);
@@ -582,6 +634,8 @@ mod tests {
             consumed_nonces: vec![],
             context_events: vec![],
             webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
 
         let out = verify_action(&req);
@@ -641,6 +695,8 @@ mod tests {
             consumed_nonces: vec![],
             context_events: vec![forged],
             webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
 
         let out = verify_action(&req);
@@ -699,6 +755,8 @@ mod tests {
             consumed_nonces: vec![],
             context_events: vec![],
             webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
         let out_ok = verify_action(&req_ok);
         assert!(out_ok.allowed);
@@ -733,6 +791,8 @@ mod tests {
             consumed_nonces: vec![],
             context_events: vec![],
             webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
         let out_bad = verify_action(&req_bad);
         assert!(!out_bad.allowed);
@@ -758,6 +818,7 @@ mod tests {
 
         let human_payload = AttestationPayload {
             action_hash: String::new(),
+            aud: String::new(),
             entity_key: "payments".to_string(),
             exp: 2_000_000_000,
             issuer: "human-approver".to_string(),
@@ -820,6 +881,8 @@ mod tests {
             consumed_nonces: vec![],
             context_events: vec![],
             webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
         let out_missing = verify_action(&req_missing_policy);
         assert!(!out_missing.allowed);
@@ -856,6 +919,8 @@ mod tests {
             consumed_nonces: vec![],
             context_events: vec![],
             webauthn_policy: Some(policy.clone()),
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
 
         let out = verify_action(&req);
@@ -893,9 +958,269 @@ mod tests {
             consumed_nonces: vec![],
             context_events: vec![],
             webauthn_policy: Some(policy),
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
         let out_tampered = verify_action(&req_tampered);
         assert!(!out_tampered.allowed);
         assert_eq!(out_tampered.rejected_attestations.len(), 1);
+    }
+
+    #[test]
+    fn audience_binding_blocks_cross_environment_and_unscoped_replays() {
+        let (ci_sk, ci_pk) = generate_keypair();
+        let (hu_sk, hu_pk) = generate_keypair();
+        let mut trusted = BTreeMap::new();
+        trusted.insert("ci-runner".to_string(), ci_pk);
+        trusted.insert("human-approver".to_string(), hu_pk);
+
+        let mk_scoped = |sk: &str, issuer: &str, pred: &str, nonce: &str, aud: &str| {
+            let payload = AttestationPayload {
+                action_hash: String::new(),
+                aud: aud.to_string(),
+                entity_key: "payments".to_string(),
+                exp: 2_000_000_000,
+                issuer: issuer.to_string(),
+                nonce: nonce.to_string(),
+                predicate: pred.to_string(),
+                run_id: "r1".to_string(),
+                seq: 1,
+                state_hash: "sha:def456".to_string(),
+                status: EventStatus::Ok,
+            };
+            sign_attestation(sk, &payload).expect("sign")
+        };
+
+        let target = TargetAction {
+            tool: "deploy.prod".to_string(),
+            entity_key: "payments".to_string(),
+            state_hash: "sha:def456".to_string(),
+            run_id: "r1".to_string(),
+            event_id: "deploy-aud".to_string(),
+            action_hash: String::new(),
+        };
+
+        // 1. Matching audience ("https://deploy.prod") -> ALLOWED.
+        let req_ok = VerifyActionRequest {
+            trusted_issuers: trusted.clone(),
+            attestations: vec![
+                mk_scoped(&ci_sk, "ci-runner", "tests_passed", "n1", "https://deploy.prod"),
+                mk_scoped(&hu_sk, "human-approver", "human_approved", "n2", "https://deploy.prod"),
+            ],
+            target_action: target.clone(),
+            rules: vec![deploy_rule()],
+            now_epoch: 1_765_000_000,
+            consumed_nonces: vec![],
+            context_events: vec![],
+            webauthn_policy: None,
+            expected_aud: "https://deploy.prod".to_string(),
+            max_ttl_secs: None,
+        };
+        assert!(verify_action(&req_ok).allowed);
+
+        // 2. Staging attestation replayed against prod receiver -> REJECTED (audience_mismatch).
+        let req_staging_to_prod = VerifyActionRequest {
+            attestations: vec![
+                mk_scoped(&ci_sk, "ci-runner", "tests_passed", "n3", "https://deploy.staging"),
+                mk_scoped(&hu_sk, "human-approver", "human_approved", "n4", "https://deploy.prod"),
+            ],
+            ..req_ok.clone()
+        };
+        let out_staging = verify_action(&req_staging_to_prod);
+        assert!(!out_staging.allowed);
+        assert_eq!(out_staging.rejected_attestations.len(), 1);
+        assert_eq!(out_staging.rejected_attestations[0].reason, "audience_mismatch");
+
+        // 3. Unscoped v0.1 attestation replayed against scoped receiver -> REJECTED.
+        let req_unscoped_to_scoped = VerifyActionRequest {
+            attestations: vec![
+                mk_scoped(&ci_sk, "ci-runner", "tests_passed", "n5", ""),
+                mk_scoped(&hu_sk, "human-approver", "human_approved", "n6", "https://deploy.prod"),
+            ],
+            ..req_ok.clone()
+        };
+        let out_unscoped = verify_action(&req_unscoped_to_scoped);
+        assert!(!out_unscoped.allowed);
+        assert_eq!(out_unscoped.rejected_attestations[0].reason, "audience_mismatch");
+
+        // 4. Scoped attestation replayed against unscoped receiver -> REJECTED.
+        let req_scoped_to_unscoped = VerifyActionRequest {
+            expected_aud: String::new(),
+            ..req_ok
+        };
+        let out_s2u = verify_action(&req_scoped_to_unscoped);
+        assert!(!out_s2u.allowed);
+        assert_eq!(out_s2u.rejected_attestations.len(), 2);
+        assert_eq!(out_s2u.rejected_attestations[0].reason, "audience_mismatch");
+    }
+
+    #[test]
+    fn match_action_hash_blocks_wildcard_and_parameter_swap() {
+        let (hu_sk, hu_pk) = generate_keypair();
+        let mut trusted = BTreeMap::new();
+        trusted.insert("human-approver".to_string(), hu_pk);
+
+        let refund_rule = RuleSpec {
+            rule_id: "proof_carrying_refund".to_string(),
+            description: "refund requires human_approved bound to exact action_hash".to_string(),
+            trigger: Some(EventMatcher {
+                tool: Some("billing.refund".to_string()),
+                ..Default::default()
+            }),
+            require: FormulaExpr::Once {
+                child: Box::new(FormulaExpr::Atom {
+                    matcher: EventMatcher {
+                        kind: Some(EventKind::Attestation),
+                        tool: Some("human_approved".to_string()),
+                        status: Some(EventStatus::Ok),
+                        issuer: Some("human-approver".to_string()),
+                        require_verified_sig: true,
+                        ..Default::default()
+                    },
+                }),
+            },
+            match_state_hash: false,
+            match_action_hash: true,
+            witness_invalidator: None,
+        };
+
+        let mk_refund_att = |action_hash: &str, nonce: &str| {
+            let payload = AttestationPayload {
+                action_hash: action_hash.to_string(),
+                aud: String::new(),
+                entity_key: "ORD-99".to_string(),
+                exp: 2_000_000_000,
+                issuer: "human-approver".to_string(),
+                nonce: nonce.to_string(),
+                predicate: "human_approved".to_string(),
+                run_id: "r1".to_string(),
+                seq: 1,
+                state_hash: String::new(),
+                status: EventStatus::Ok,
+            };
+            sign_attestation(&hu_sk, &payload).expect("sign")
+        };
+
+        let base_req = |att: SignedAttestation, target_hash: &str| VerifyActionRequest {
+            trusted_issuers: trusted.clone(),
+            attestations: vec![att],
+            target_action: TargetAction {
+                tool: "billing.refund".to_string(),
+                entity_key: "ORD-99".to_string(),
+                state_hash: String::new(),
+                run_id: "r1".to_string(),
+                event_id: "refund-1".to_string(),
+                action_hash: target_hash.to_string(),
+            },
+            rules: vec![refund_rule.clone()],
+            now_epoch: 1_765_000_000,
+            consumed_nonces: vec![],
+            context_events: vec![],
+            webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
+        };
+
+        // 1. Exact matching action_hash -> ALLOWED.
+        assert!(verify_action(&base_req(mk_refund_att("sha256:5usd", "n1"), "sha256:5usd")).allowed);
+
+        // 2. Wildcard empty action_hash -> BLOCKED by match_action_hash=true!
+        let out_wild = verify_action(&base_req(mk_refund_att("", "n2"), "sha256:50000usd"));
+        assert!(!out_wild.allowed);
+        assert_eq!(out_wild.violations.len(), 1);
+
+        // 3. Swapped parameter hash ($5 approved, $50,000 requested) -> REJECTED!
+        let out_swap = verify_action(&base_req(mk_refund_att("sha256:5usd", "n3"), "sha256:50000usd"));
+        assert!(!out_swap.allowed);
+        assert_eq!(out_swap.rejected_attestations[0].reason, "action_hash_mismatch");
+
+        // 4. Empty target action_hash -> fail-closed BLOCKED!
+        let out_empty_target = verify_action(&base_req(mk_refund_att("", "n4"), ""));
+        assert!(!out_empty_target.allowed);
+    }
+
+    #[test]
+    fn max_ttl_secs_rejects_excessive_expiry_and_allows_boundary() {
+        let (ci_sk, ci_pk) = generate_keypair();
+        let (hu_sk, hu_pk) = generate_keypair();
+        let mut trusted = BTreeMap::new();
+        trusted.insert("ci-runner".to_string(), ci_pk);
+        trusted.insert("human-approver".to_string(), hu_pk);
+
+        let now = 1_765_000_000u64;
+        let cap = 3600u64;
+
+        let req_boundary = VerifyActionRequest {
+            trusted_issuers: trusted.clone(),
+            attestations: vec![
+                mk_att(AttSpec {
+                    sk: &ci_sk,
+                    issuer: "ci-runner",
+                    predicate: "tests_passed",
+                    entity_key: "payments",
+                    state_hash: "sha:def456",
+                    seq: 1,
+                    exp: now + cap,
+                    nonce: "n1",
+                }),
+                mk_att(AttSpec {
+                    sk: &hu_sk,
+                    issuer: "human-approver",
+                    predicate: "human_approved",
+                    entity_key: "payments",
+                    state_hash: "sha:def456",
+                    seq: 2,
+                    exp: now + cap,
+                    nonce: "n2",
+                }),
+            ],
+            target_action: TargetAction {
+                tool: "deploy.prod".to_string(),
+                entity_key: "payments".to_string(),
+                state_hash: "sha:def456".to_string(),
+                run_id: "r1".to_string(),
+                event_id: "deploy-ttl-ok".to_string(),
+                action_hash: String::new(),
+            },
+            rules: vec![deploy_rule()],
+            now_epoch: now,
+            consumed_nonces: vec![],
+            context_events: vec![],
+            webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: Some(cap),
+        };
+        assert!(verify_action(&req_boundary).allowed);
+
+        // One second over max_ttl_secs -> REJECTED with ttl_exceeded.
+        let req_over = VerifyActionRequest {
+            attestations: vec![
+                mk_att(AttSpec {
+                    sk: &ci_sk,
+                    issuer: "ci-runner",
+                    predicate: "tests_passed",
+                    entity_key: "payments",
+                    state_hash: "sha:def456",
+                    seq: 1,
+                    exp: now + cap + 1,
+                    nonce: "n3",
+                }),
+                mk_att(AttSpec {
+                    sk: &hu_sk,
+                    issuer: "human-approver",
+                    predicate: "human_approved",
+                    entity_key: "payments",
+                    state_hash: "sha:def456",
+                    seq: 2,
+                    exp: now + cap,
+                    nonce: "n4",
+                }),
+            ],
+            ..req_boundary
+        };
+        let out_over = verify_action(&req_over);
+        assert!(!out_over.allowed);
+        assert_eq!(out_over.rejected_attestations.len(), 1);
+        assert_eq!(out_over.rejected_attestations[0].reason, "ttl_exceeded");
     }
 }

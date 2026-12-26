@@ -55,6 +55,7 @@ fn deploy_rule() -> RuleSpec {
             right: Box::new(no_edit_since_tests),
         },
         match_state_hash: true,
+        match_action_hash: false,
         witness_invalidator: None,
     }
 }
@@ -68,6 +69,7 @@ fn build_verify_request(num_attestations: usize) -> VerifyActionRequest {
         .map(|i| {
             let payload = AttestationPayload {
                 action_hash: String::new(),
+                aud: String::new(),
                 entity_key: "payments".to_string(),
                 exp: 2_000_000_000,
                 issuer: "ci-runner".to_string(),
@@ -98,6 +100,8 @@ fn build_verify_request(num_attestations: usize) -> VerifyActionRequest {
         consumed_nonces: vec![],
         context_events: vec![],
         webauthn_policy: None,
+        expected_aud: String::new(),
+        max_ttl_secs: None,
     }
 }
 

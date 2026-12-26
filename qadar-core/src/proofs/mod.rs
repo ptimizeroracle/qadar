@@ -328,8 +328,12 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
     let sig_valid: bool = kani::any();
     let exp: u64 = kani::any();
     let now_epoch: u64 = kani::any();
+    let max_ttl_active: bool = kani::any();
+    let max_ttl_secs: u64 = kani::any();
+    let aud_matches: bool = kani::any();
     let nonce_present: bool = kani::any();
     let nonce_replayed: bool = kani::any();
+    let action_hash_required: bool = kani::any();
     let action_hash_matches: bool = kani::any();
     let state_hash_required: bool = kani::any();
     let state_hash_matches: bool = kani::any();
@@ -339,28 +343,37 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
         sig_valid,
         exp,
         now_epoch,
+        max_ttl_active,
+        max_ttl_secs,
+        aud_matches,
         nonce_present,
         nonce_replayed,
+        action_hash_required,
         action_hash_matches,
         state_hash_required,
         state_hash_matches,
     );
 
+    let ttl_ok = !max_ttl_active || (exp > now_epoch && (exp - now_epoch) <= max_ttl_secs);
     let all_preconditions_hold = issuer_trusted
         && sig_valid
+        && aud_matches
         && (exp > now_epoch)
+        && ttl_ok
         && nonce_present
         && !nonce_replayed
-        && action_hash_matches
+        && (!action_hash_required || action_hash_matches)
         && (!state_hash_required || state_hash_matches);
 
     // Every single failure condition must fail closed (Err).
     if !issuer_trusted
         || !sig_valid
+        || !aud_matches
         || exp <= now_epoch
+        || !ttl_ok
         || !nonce_present
         || nonce_replayed
-        || !action_hash_matches
+        || (action_hash_required && !action_hash_matches)
         || (state_hash_required && !state_hash_matches)
     {
         assert!(decision.is_err());
@@ -446,9 +459,13 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
     assert_eq!(v_att_target, all_preconditions_hold);
 
     // Anti-vacuity checks: prove both admission and rejection paths plus
-    // CWE-915 VerifiedSig-clamping are genuinely reachable.
+    // audience mismatch, TTL cap, action_hash enforcement, and CWE-915 clamping
+    // are genuinely reachable.
     kani::cover!(decision.is_ok() && v_att_target);
     kani::cover!(decision.is_err() && !v_att_target);
+    kani::cover!(matches!(decision, Err(crate::verify::AdmissionRejection::AudienceMismatch)));
+    kani::cover!(matches!(decision, Err(crate::verify::AdmissionRejection::TtlExceeded)));
+    kani::cover!(matches!(decision, Err(crate::verify::AdmissionRejection::ActionHashMismatch)));
     kani::cover!(
         claimed_tier == TrustTier::VerifiedSig
             && clamped_tier == TrustTier::Untrusted

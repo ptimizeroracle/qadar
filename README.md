@@ -89,6 +89,7 @@ guard = ActionGuard(
     nonce_store=SQLiteNonceStore("qadar_replay.db"),
 )
 
+
 @guard.require_proof(
     tool="deploy.prod",
     entity=lambda service, commit_sha, **_: service,
@@ -97,14 +98,37 @@ guard = ActionGuard(
 def deploy_prod(service: str, commit_sha: str, proof: str | None = None):
     return f"DEPLOYED {service}@{commit_sha}"
 
-# 3. Upstream services attest commit sha:bbb222; the untrusted LLM only carries the header
-bundle = ProofBundle([
-    ci.attest(predicate="tests_passed", entity_key="payments", state_hash="sha:bbb222", run_id="r1", seq=1, exp=2_000_000_000, nonce="ci-1"),
-    human.attest(predicate="human_approved", entity_key="payments", state_hash="sha:bbb222", run_id="r1", seq=2, exp=2_000_000_000, nonce="hu-1"),
-])
 
-print(deploy_prod("payments", "sha:bbb222", proof=bundle.to_header()))  # -> DEPLOYED payments@sha:bbb222
-deploy_prod("payments", "sha:ccc333", proof=bundle.to_header())         # -> raises ProofRejectedError (stale SHA)
+# 3. Upstream services attest commit sha:bbb222; the untrusted LLM only carries the header
+bundle = ProofBundle(
+    [
+        ci.attest(
+            predicate="tests_passed",
+            entity_key="payments",
+            state_hash="sha:bbb222",
+            run_id="r1",
+            seq=1,
+            exp=2_000_000_000,
+            nonce="ci-1",
+        ),
+        human.attest(
+            predicate="human_approved",
+            entity_key="payments",
+            state_hash="sha:bbb222",
+            run_id="r1",
+            seq=2,
+            exp=2_000_000_000,
+            nonce="hu-1",
+        ),
+    ]
+)
+
+print(
+    deploy_prod("payments", "sha:bbb222", proof=bundle.to_header())
+)  # -> DEPLOYED payments@sha:bbb222
+deploy_prod(
+    "payments", "sha:ccc333", proof=bundle.to_header()
+)  # -> raises ProofRejectedError (stale SHA)
 ```
 
 ---

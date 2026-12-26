@@ -298,8 +298,9 @@ def build_approval_payload(
     exp: int,
     nonce: str | None = None,
     action_hash: str = "",
+    aud: str = "",
 ) -> dict[str, Any]:
-    """Build the canonical 10-field ``AttestationPayload`` per SPEC.md §2.1."""
+    """Build the canonical ``AttestationPayload`` per SPEC.md §2.1."""
     if not isinstance(issuer, str) or not issuer.strip():
         raise ValueError("issuer must be a non-empty string")
     if not isinstance(predicate, str) or not predicate.strip():
@@ -312,6 +313,8 @@ def build_approval_payload(
         raise ValueError("run_id must be a string")
     if not isinstance(action_hash, str):
         raise ValueError("action_hash must be a string")
+    if not isinstance(aud, str):
+        raise ValueError("aud must be a string")
     if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
         raise ValueError("seq must be a non-negative integer")
     if isinstance(exp, bool) or not isinstance(exp, int) or exp < 0:
@@ -324,7 +327,7 @@ def build_approval_payload(
             raise ValueError("nonce must be a non-empty string")
         resolved_nonce = nonce
 
-    return {
+    payload: dict[str, Any] = {
         "action_hash": action_hash,
         "entity_key": entity_key,
         "exp": exp,
@@ -336,6 +339,9 @@ def build_approval_payload(
         "state_hash": state_hash,
         "status": "ok",
     }
+    if aud:
+        payload["aud"] = aud
+    return payload
 
 
 def _decode_b64url_strict(raw: str) -> bytes:
@@ -698,6 +704,7 @@ class WebAuthnApprovalServer:
         self._lock = threading.Lock()
         self._credential_id: str | None = credential_id
         self._registered_credential: RegisteredCredential | None = None
+        self._registered_event = threading.Event()
         self._approval_envelope: dict[str, Any] | None = None
         self._approved_event = threading.Event()
 
@@ -885,6 +892,7 @@ class WebAuthnApprovalServer:
                 with owner._lock:
                     owner._credential_id = cred.credential_id
                     owner._registered_credential = cred
+                    owner._registered_event.set()
 
                 self._send_json(
                     HTTPStatus.OK,
@@ -1097,6 +1105,12 @@ class WebAuthnApprovalServer:
             httpd.server_close()
         if thread is not None and thread.is_alive():
             thread.join(timeout=2.0)
+
+    def wait_for_registration(self, timeout: float | None = None) -> RegisteredCredential | None:
+        """Block until a passkey credential registers via ``POST /api/register`` or ``timeout`` expires."""
+        if not self._registered_event.wait(timeout=timeout):
+            return None
+        return self.registered_credential
 
     def wait_for_approval(self, timeout: float | None = None) -> dict[str, Any] | None:
         """Block until a valid WebAuthn approval arrives or ``timeout`` expires."""

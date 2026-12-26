@@ -129,6 +129,30 @@ BUILTIN_PACKS: dict[str, list[dict[str, Any]]] = {
                 ),
             ),
             "match_state_hash": True,
+            "match_action_hash": False,
+        },
+    ],
+    "proof-carrying-refund": [
+        {
+            "rule_id": "proof_carrying_refund",
+            "description": (
+                "billing.refund requires cryptographically verified human_approved "
+                "(human-approver) bound to the exact target action_hash"
+            ),
+            "trigger": {"tool": "billing.refund"},
+            "require": _once(
+                _atom(
+                    {
+                        "kind": "attestation",
+                        "tool": "human_approved",
+                        "status": "ok",
+                        "issuer": "human-approver",
+                        "require_verified_sig": True,
+                    }
+                )
+            ),
+            "match_state_hash": False,
+            "match_action_hash": True,
         },
     ],
 }
@@ -243,6 +267,7 @@ def _compile_single_rule(raw_rule: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     description = str(raw_rule.get("description", ""))
     match_state_hash = bool(raw_rule.get("match_state_hash", False))
+    match_action_hash = bool(raw_rule.get("match_action_hash", False))
 
     # Build trigger matcher list (one RuleSpec per tool in when_tool / forbid)
     triggers: list[dict[str, Any] | None] = []
@@ -324,6 +349,7 @@ def _compile_single_rule(raw_rule: Mapping[str, Any]) -> list[dict[str, Any]]:
             "description": description,
             "require": require_expr,
             "match_state_hash": match_state_hash,
+            "match_action_hash": match_action_hash,
         }
         if trig is not None:
             rule_dict["trigger"] = trig

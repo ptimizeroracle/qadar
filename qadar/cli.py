@@ -29,8 +29,27 @@ from qadar import _native as qadar_core
 from qadar.attester import attest_command, load_issuer_from_key_file, save_keypair
 from qadar.checker import check_file
 from qadar.ir import TraceParseError
-from qadar.pca import ProofBundle
+from qadar.pca import ProofBundle, compute_action_hash
 from qadar.webauthn import WebAuthnApprovalServer, build_approval_payload
+
+
+def _resolve_action_hash_flags(action_hash: str | None, action_json: str | None) -> str:
+    if action_hash is not None and action_json is not None:
+        raise ValueError("specify at most one of --action-hash or --action-json")
+    if action_json is not None:
+        try:
+            parsed = json.loads(action_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid --action-json: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("--action-json must decode to a JSON object")
+        return compute_action_hash(parsed)
+    if action_hash is not None:
+        stripped = action_hash.strip()
+        if not stripped:
+            raise ValueError("--action-hash must be non-empty when provided")
+        return stripped
+    return ""
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -122,6 +141,21 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Attestation validity window in seconds (default: 3600).",
     )
     attest_parser.add_argument(
+        "--action-hash",
+        default=None,
+        help="Explicit target action hash bound into the attestation.",
+    )
+    attest_parser.add_argument(
+        "--action-json",
+        default=None,
+        help="JSON object of action parameters to hash canonically into action_hash.",
+    )
+    attest_parser.add_argument(
+        "--aud",
+        default="",
+        help="Audience scope (PCAA v0.2) binding the attestation to a target receiver.",
+    )
+    attest_parser.add_argument(
         "--out",
         default=None,
         help="Path to write or append the attestation into a ProofBundle JSON file.",
@@ -153,8 +187,23 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     approve_parser.add_argument(
         "--state-hash",
-        required=True,
+        default="",
         help="State hash bound into the attestation (e.g. sha256:...).",
+    )
+    approve_parser.add_argument(
+        "--action-hash",
+        default=None,
+        help="Explicit target action hash bound into the attestation.",
+    )
+    approve_parser.add_argument(
+        "--action-json",
+        default=None,
+        help="JSON object of action parameters to hash canonically into action_hash.",
+    )
+    approve_parser.add_argument(
+        "--aud",
+        default="",
+        help="Audience scope (PCAA v0.2) binding the approval to a target receiver.",
     )
     approve_parser.add_argument(
         "--kid",
@@ -194,6 +243,38 @@ def _build_parser() -> argparse.ArgumentParser:
         "--out",
         default=None,
         help="Path to write or append the webauthn-es256 attestation into a ProofBundle JSON file.",
+    )
+
+    enroll_parser = subparsers.add_parser(
+        "enroll-passkey",
+        help="Enroll a Touch ID / Passkey credential and emit receiver trusted_issuers JSON.",
+    )
+    enroll_parser.add_argument(
+        "--issuer",
+        required=True,
+        help="Issuer identifier (e.g. human-approver).",
+    )
+    enroll_parser.add_argument(
+        "--kid",
+        default="passkey-1",
+        help="Key ID (kid) for <issuer>#<kid> key pinning (default: passkey-1).",
+    )
+    enroll_parser.add_argument(
+        "--rp-id",
+        default="localhost",
+        help="WebAuthn Relying Party ID (default: localhost).",
+    )
+    enroll_parser.add_argument(
+        "--port",
+        type=int,
+        default=0,
+        help="Localhost TCP port to listen on (default: 0 for ephemeral port).",
+    )
+    enroll_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=300.0,
+        help="Seconds to wait for Touch ID / Passkey registration (default: 300).",
     )
 
     return parser
@@ -303,6 +384,7 @@ def _handle_attest_cmd(args: argparse.Namespace) -> int:
     run_id = args.run_id if args.run_id is not None else f"cli-{secrets.token_hex(8)}"
 
     try:
+        resolved_action_hash = _resolve_action_hash_flags(args.action_hash, args.action_json)
         issuer = load_issuer_from_key_file(args.issuer, args.key)
         result = attest_command(
             cmd,
@@ -313,6 +395,8 @@ def _handle_attest_cmd(args: argparse.Namespace) -> int:
             run_id=run_id,
             seq=args.seq,
             ttl_seconds=args.ttl,
+            action_hash=resolved_action_hash,
+            aud=args.aud,
         )
     except (ValueError, OSError) as exc:
         print(f"qadar: error: {exc}", file=sys.stderr)
@@ -358,11 +442,22 @@ def _handle_approve(args: argparse.Namespace) -> int:
     if args.timeout <= 0:
         print("qadar: error: --timeout must be a positive number", file=sys.stderr)
         return 2
-    if not args.state_hash or not args.state_hash.strip():
-        print("qadar: error: --state-hash must be a non-empty string", file=sys.stderr)
-        return 2
     if args.kid is not None and not args.kid.strip():
         print("qadar: error: --kid must be non-empty when provided", file=sys.stderr)
+        return 2
+
+    try:
+        resolved_action_hash = _resolve_action_hash_flags(args.action_hash, args.action_json)
+    except ValueError as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    state_hash = str(args.state_hash).strip()
+    if not state_hash and not resolved_action_hash:
+        print(
+            "qadar: error: specify at least one of --state-hash, --action-hash, or --action-json",
+            file=sys.stderr,
+        )
         return 2
 
     run_id = args.run_id if args.run_id is not None else f"cli-{secrets.token_hex(8)}"
@@ -373,10 +468,12 @@ def _handle_approve(args: argparse.Namespace) -> int:
             issuer=args.issuer,
             predicate=args.predicate,
             entity_key=args.entity,
-            state_hash=args.state_hash,
+            state_hash=state_hash,
             run_id=run_id,
             seq=args.seq,
             exp=exp,
+            action_hash=resolved_action_hash,
+            aud=args.aud,
         )
         server = WebAuthnApprovalServer(
             payload,
@@ -389,10 +486,9 @@ def _handle_approve(args: argparse.Namespace) -> int:
 
     try:
         with server:
-            approval_url = f"http://127.0.0.1:{server.port}/"
+            approval_url = f"{server.url}/"
             print(
-                f"Qadar Touch ID / Passkey approval URL: {approval_url} "
-                f"(WebAuthn rpId URL: {server.url}/)\n"
+                f"Qadar Touch ID / Passkey approval URL: {approval_url}\n"
                 f"Challenge: {server.challenge}",
                 file=sys.stderr,
                 flush=True,
@@ -434,6 +530,75 @@ def _handle_approve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_enroll_passkey(args: argparse.Namespace) -> int:
+    if args.timeout <= 0:
+        print("qadar: error: --timeout must be a positive number", file=sys.stderr)
+        return 2
+    if not args.kid or not args.kid.strip():
+        print("qadar: error: --kid must be a non-empty string", file=sys.stderr)
+        return 2
+
+    kid = args.kid.strip()
+    try:
+        placeholder = build_approval_payload(
+            issuer=args.issuer,
+            predicate="passkey_enrollment",
+            entity_key="enrollment",
+            state_hash="",
+            run_id=f"enroll-{secrets.token_hex(8)}",
+            seq=0,
+            exp=int(time.time()) + 300,
+        )
+        server = WebAuthnApprovalServer(
+            placeholder,
+            host="127.0.0.1",
+            port=args.port,
+            rp_id=args.rp_id,
+            rp_name="Qadar Passkey Enrollment",
+        )
+    except (ValueError, TypeError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        with server:
+            enroll_url = f"{server.url}/"
+            print(
+                f"Qadar Passkey Enrollment URL: {enroll_url}\n"
+                f"Click '1. Register Touch ID / Passkey' in your browser.",
+                file=sys.stderr,
+                flush=True,
+            )
+            cred = server.wait_for_registration(timeout=args.timeout)
+    except OSError as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    if cred is None:
+        print(
+            f"qadar: enroll-passkey timed out after {args.timeout:g}s waiting for registration",
+            file=sys.stderr,
+        )
+        return 1
+
+    issuer_key = f"{args.issuer}#{kid}"
+    summary = {
+        "credential_id": cred.credential_id,
+        "enrolled": True,
+        "issuer": args.issuer,
+        "kid": kid,
+        "public_key_sec1_hex": cred.public_key_sec1_hex,
+        "trusted_issuers": {issuer_key: cred.public_key_sec1_hex},
+        "webauthn_policy": {
+            "expected_origins": [server.url],
+            "expected_rp_id": args.rp_id,
+            "require_uv": True,
+        },
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the ``qadar`` CLI."""
     parser = _build_parser()
@@ -451,6 +616,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _handle_attest_cmd(args)
     if args.command == "approve":
         return _handle_approve(args)
+    if args.command == "enroll-passkey":
+        return _handle_enroll_passkey(args)
 
     return 2
 

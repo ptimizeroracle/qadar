@@ -52,6 +52,7 @@ fn deploy_verified_rule() -> RuleSpec {
             }),
         },
         match_state_hash: true,
+        match_action_hash: false,
         witness_invalidator: None,
     }
 }
@@ -115,6 +116,7 @@ proptest! {
         let att = SignedAttestation {
             payload: AttestationPayload {
                 action_hash: String::new(),
+                aud: String::new(),
                 entity_key,
                 exp,
                 issuer: "untrusted-fuzz".to_string(),
@@ -199,6 +201,7 @@ proptest! {
         let forged_att = SignedAttestation {
             payload: AttestationPayload {
                 action_hash: String::new(),
+                aud: String::new(),
                 entity_key: "payments".to_string(),
                 exp: now_epoch.saturating_add(3600),
                 issuer: "ci-runner".to_string(),
@@ -257,6 +260,8 @@ proptest! {
             consumed_nonces: vec![],
             context_events: vec![forged_ctx],
             webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
         };
 
         let out = verify_action(&req);
@@ -356,6 +361,7 @@ proptest! {
         let (sk, pk) = generate_keypair();
         let payload = AttestationPayload {
             action_hash: String::new(),
+            aud: String::new(),
             entity_key: "payments".to_string(),
             exp: 2_000_000_000,
             issuer: "ci-runner".to_string(),

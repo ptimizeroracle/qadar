@@ -292,9 +292,10 @@ export function evaluateTrace(events, rules) {
 /**
  * Receiver-side stateful Proof-Carrying Action guard backed by qadar-core WASM.
  *
- * Pins trusted issuer Ed25519 public keys, tracks consumed `(issuer, nonce)` pairs
- * across calls to block replay attacks, and delegates cryptographic + temporal
- * verification to `wasm_verify_action_json`.
+ * Pins trusted issuer Ed25519 / P-256 public keys, tracks consumed
+ * `(issuer, nonce)` pairs via an O(k) lookup + atomic batch commit (using an
+ * in-memory store by default or a caller-supplied `nonceStore` adapter), and
+ * delegates cryptographic + temporal verification to `wasm_verify_action_json`.
  */
 export class QadarWasmGuard {
   /**
@@ -302,14 +303,42 @@ export class QadarWasmGuard {
    *   trustedIssuers?: Record<string, string>,
    *   rules?: Array<Record<string, unknown>>,
    *   webauthnPolicy?: Record<string, unknown> | null,
+   *   expectedAud?: string,
+   *   maxTtlSecs?: number | bigint | null,
+   *   nonceStore?: {
+   *     contains: (issuer: string, nonce: string, nowEpoch: number) => boolean,
+   *     recordBatch: (entries: Array<[string, string, number]>, nowEpoch: number) => { ok: boolean, conflict?: [string, string] | null },
+   *   } | null,
    * }} options
    */
-  constructor({ trustedIssuers = {}, rules = [], webauthnPolicy = null } = {}) {
+  constructor({
+    trustedIssuers = {},
+    rules = [],
+    webauthnPolicy = null,
+    expectedAud = "",
+    maxTtlSecs = null,
+    nonceStore = null,
+  } = {}) {
     if (!isPlainObject(trustedIssuers)) {
       throw new TypeError("trustedIssuers must be a plain object mapping issuerId -> pubkeyHex");
     }
     if (!Array.isArray(rules)) {
       throw new TypeError("rules must be an array of RuleSpec objects");
+    }
+    if (typeof expectedAud !== "string") {
+      throw new TypeError("expectedAud must be a string");
+    }
+    if (maxTtlSecs !== null && maxTtlSecs !== undefined) {
+      toU64BigInt(maxTtlSecs, "maxTtlSecs");
+    }
+    if (
+      nonceStore !== null &&
+      nonceStore !== undefined &&
+      (!isPlainObject(nonceStore) ||
+        typeof nonceStore.contains !== "function" ||
+        typeof nonceStore.recordBatch !== "function")
+    ) {
+      throw new TypeError("nonceStore must provide contains(issuer, nonce, nowEpoch) and recordBatch(entries, nowEpoch)");
     }
     /** @type {Record<string, string>} */
     this.trustedIssuers = {};
@@ -319,12 +348,38 @@ export class QadarWasmGuard {
     this.rules = structuredClone(rules);
     /** @type {Record<string, unknown> | null} */
     this.webauthnPolicy = normalizePolicyObject(webauthnPolicy);
-    /** @type {Map<string, [string, string]>} */
+    /** @type {string} */
+    this.expectedAud = expectedAud;
+    /** @type {number | null} */
+    this.maxTtlSecs =
+      maxTtlSecs === null || maxTtlSecs === undefined ? null : Number(toU64BigInt(maxTtlSecs, "maxTtlSecs"));
+    /** @type {Map<string, [string, string, number]>} */
     this._consumedNonces = new Map();
+    this._nonceStore = nonceStore ?? {
+      contains: (issuer, nonce, nowEpoch) => {
+        const entry = this._consumedNonces.get(JSON.stringify([issuer, nonce]));
+        if (!entry) return false;
+        return entry[2] > nowEpoch;
+      },
+      recordBatch: (entries, _nowEpoch) => {
+        const seen = new Set();
+        for (const [issuer, nonce] of entries) {
+          const k = JSON.stringify([issuer, nonce]);
+          if (this._consumedNonces.has(k) || seen.has(k)) {
+            return { ok: false, conflict: [issuer, nonce] };
+          }
+          seen.add(k);
+        }
+        for (const [issuer, nonce, exp] of entries) {
+          this._consumedNonces.set(JSON.stringify([issuer, nonce]), [issuer, nonce, exp]);
+        }
+        return { ok: true, conflict: null };
+      },
+    };
   }
 
   /**
-   * Read-only snapshot of consumed `[issuer, nonce]` pairs.
+   * Read-only snapshot of consumed `[issuer, nonce]` pairs in the built-in store.
    * @returns {Array<[string, string]>}
    */
   get consumedNonces() {
@@ -347,6 +402,9 @@ export class QadarWasmGuard {
    *   eventId?: string,
    *   actionHash?: string,
    *   contextEvents?: Array<Record<string, unknown>>,
+   *   webauthnPolicy?: Record<string, unknown> | null,
+   *   expectedAud?: string,
+   *   maxTtlSecs?: number | bigint | null,
    * }} params
    */
   verify({
@@ -360,6 +418,8 @@ export class QadarWasmGuard {
     actionHash = "",
     contextEvents = [],
     webauthnPolicy = undefined,
+    expectedAud = undefined,
+    maxTtlSecs = undefined,
   }) {
     const failClosed = (ruleId, message) => ({
       allowed: false,
@@ -414,12 +474,6 @@ export class QadarWasmGuard {
       return failClosed("invalid_context_events", "contextEvents must be an array");
     }
 
-    const sortedConsumed = [...this._consumedNonces.values()].sort((a, b) => {
-      if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
-      if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
-      return 0;
-    });
-
     let effectiveWebAuthnPolicy;
     try {
       effectiveWebAuthnPolicy =
@@ -428,6 +482,38 @@ export class QadarWasmGuard {
           : this.webauthnPolicy;
     } catch (err) {
       return failClosed("invalid_webauthn_policy", err.message);
+    }
+
+    const effectiveAud = expectedAud !== undefined ? String(expectedAud) : this.expectedAud;
+    let effectiveMaxTtl = this.maxTtlSecs;
+    if (maxTtlSecs !== undefined) {
+      if (maxTtlSecs === null) {
+        effectiveMaxTtl = null;
+      } else {
+        try {
+          effectiveMaxTtl = Number(toU64BigInt(maxTtlSecs, "maxTtlSecs"));
+        } catch (err) {
+          return failClosed("invalid_max_ttl", err.message);
+        }
+      }
+    }
+
+    // O(k) bundle-only replay pre-check against the nonce store.
+    const bundleConsumed = [];
+    const checkedKeys = new Set();
+    for (const att of attestations) {
+      const payload = att?.payload;
+      if (isPlainObject(payload)) {
+        const issuer = typeof payload.issuer === "string" ? payload.issuer : "";
+        const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
+        const key = JSON.stringify([issuer, nonce]);
+        if (issuer && nonce && !checkedKeys.has(key)) {
+          checkedKeys.add(key);
+          if (this._nonceStore.contains(issuer, nonce, effectiveNow)) {
+            bundleConsumed.push([issuer, nonce]);
+          }
+        }
+      }
     }
 
     const request = {
@@ -443,11 +529,17 @@ export class QadarWasmGuard {
       },
       rules: this.rules,
       now_epoch: effectiveNow,
-      consumed_nonces: sortedConsumed,
+      consumed_nonces: bundleConsumed,
       context_events: contextEvents,
     };
     if (effectiveWebAuthnPolicy !== null) {
       request.webauthn_policy = effectiveWebAuthnPolicy;
+    }
+    if (effectiveAud.length > 0) {
+      request.expected_aud = effectiveAud;
+    }
+    if (effectiveMaxTtl !== null) {
+      request.max_ttl_secs = effectiveMaxTtl;
     }
 
     let rawOutcome;
@@ -459,21 +551,59 @@ export class QadarWasmGuard {
 
     const outcome = JSON.parse(rawOutcome);
 
-    // Consume all accepted (issuer, nonce) pairs once the action is authorized
-    // so the same attestations can never be replayed on subsequent calls.
+    // Atomically consume all accepted (issuer, nonce, exp) tuples once the
+    // action is authorized so no sibling nonce is partially burned on race.
     if (outcome.allowed === true) {
       const rejectedIndices = new Set(
         (outcome.rejected_attestations ?? []).map((r) => r.index),
       );
+      const acceptedEntries = [];
       for (let idx = 0; idx < attestations.length; idx += 1) {
         if (rejectedIndices.has(idx)) continue;
         const payload = attestations[idx]?.payload;
         if (isPlainObject(payload)) {
           const issuer = typeof payload.issuer === "string" ? payload.issuer : "";
           const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
+          const predicate = typeof payload.predicate === "string" ? payload.predicate : "";
+          const exp = typeof payload.exp === "number" ? payload.exp : Number(payload.exp ?? 0);
           if (issuer && nonce) {
-            this._consumedNonces.set(JSON.stringify([issuer, nonce]), [issuer, nonce]);
+            acceptedEntries.push({ idx, issuer, predicate, nonce, exp });
           }
+        }
+      }
+      if (acceptedEntries.length > 0) {
+        const batchResult = this._nonceStore.recordBatch(
+          acceptedEntries.map((e) => [e.issuer, e.nonce, e.exp]),
+          effectiveNow,
+        );
+        if (!batchResult || batchResult.ok !== true) {
+          const conflict = batchResult?.conflict ?? [acceptedEntries[0].issuer, acceptedEntries[0].nonce];
+          const matched = acceptedEntries.find(
+            (e) => e.issuer === conflict[0] && e.nonce === conflict[1],
+          ) ?? acceptedEntries[0];
+          outcome.allowed = false;
+          outcome.accepted_attestation_count = Math.max(0, (outcome.accepted_attestation_count ?? 0) - 1);
+          outcome.rejected_attestations = [
+            ...(outcome.rejected_attestations ?? []),
+            {
+              index: matched.idx,
+              issuer: matched.issuer,
+              predicate: matched.predicate,
+              nonce: matched.nonce,
+              reason: "replay_nonce",
+            },
+          ];
+          outcome.violations = [
+            ...(outcome.violations ?? []),
+            {
+              rule_id: "replay_protection",
+              entity_key: String(entityKey ?? ""),
+              event_id: String(eventId ?? "target_action"),
+              seq: 0,
+              message: "Concurrent replay detected while committing consumed nonces; action rejected fail-closed",
+              witness_event_ids: [`att:${matched.issuer}:${matched.nonce}`],
+            },
+          ];
         }
       }
     }

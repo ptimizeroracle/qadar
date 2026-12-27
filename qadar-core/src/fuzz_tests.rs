@@ -131,6 +131,7 @@ proptest! {
             alg,
             kid,
             webauthn: None,
+            oidc_jwt: None,
         };
         let res = verify_attestation(&att, &hex::encode(&pk_bytes), now_epoch);
         prop_assert!(res.is_err());
@@ -228,6 +229,7 @@ proptest! {
             } else {
                 None
             },
+            oidc_jwt: None,
         };
 
         let forged_ctx = CanonicalEvent {
@@ -262,6 +264,9 @@ proptest! {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
 
         let out = verify_action(&req);

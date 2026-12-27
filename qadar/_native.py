@@ -128,10 +128,13 @@ evaluate_trace_json = _core.evaluate_trace_json
 keygen = _core.keygen
 payload_challenge_b64url_py = _core.payload_challenge_b64url_py
 sign_attestation_json = _core.sign_attestation_json
+sign_key_set_json = _core.sign_key_set_json
 sign_receipt_json = _core.sign_receipt_json
 verify_action_json = _core.verify_action_json
 verify_attestation_json = _core.verify_attestation_json
+verify_oidc_jwt_json = _core.verify_oidc_jwt_json
 verify_receipt_json = _core.verify_receipt_json
+verify_signed_key_set_json = _core.verify_signed_key_set_json
 verify_webauthn_json = _core.verify_webauthn_json
 
 __all__ = [
@@ -140,9 +143,12 @@ __all__ = [
     "keygen",
     "payload_challenge_b64url_py",
     "sign_attestation_json",
+    "sign_key_set_json",
     "sign_receipt_json",
     "verify_action_json",
     "verify_attestation_json",
+    "verify_oidc_jwt_json",
     "verify_receipt_json",
+    "verify_signed_key_set_json",
     "verify_webauthn_json",
 ]

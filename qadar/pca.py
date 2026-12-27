@@ -28,6 +28,14 @@ from qadar import _native as qadar_core
 from qadar.checker import RuleViolation
 from qadar.dsl import resolve_rules
 from qadar.ir import CanonicalEvent
+from qadar.oidc import (
+    GithubOidcPolicy,
+    JwksCache,
+    JwksFetchError,
+    coerce_oidc_policy_dict,
+    extract_unverified_jwt_kid,
+    verify_signed_key_set,
+)
 from qadar.store import InMemoryNonceStore, NonceStore
 from qadar.webauthn import WebAuthnPolicy, coerce_webauthn_policy_dict
 
@@ -333,6 +341,10 @@ class ActionGuard:
         webauthn_policy: WebAuthnPolicy | Mapping[str, Any] | None = None,
         expected_aud: str = "",
         max_ttl_secs: int | None = None,
+        revoked_kids: Iterable[str] | None = None,
+        oidc_policies: Mapping[str, GithubOidcPolicy | Mapping[str, Any]] | None = None,
+        jwks_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
+        jwks_provider: JwksCache | Mapping[str, JwksCache] | None = None,
     ) -> None:
         if max_ttl_secs is not None and (
             isinstance(max_ttl_secs, bool) or not isinstance(max_ttl_secs, int) or max_ttl_secs < 0
@@ -350,6 +362,72 @@ class ActionGuard:
         )
         self.expected_aud: str = str(expected_aud)
         self.max_ttl_secs: int | None = max_ttl_secs
+        self.revoked_kids: set[str] = {
+            str(k).strip() for k in (revoked_kids or ()) if str(k).strip()
+        }
+        self.oidc_policies: dict[str, dict[str, Any]] = {
+            str(issuer): coerce_oidc_policy_dict(pol)
+            for issuer, pol in (oidc_policies or {}).items()
+        }
+        self.jwks_snapshots: dict[str, dict[str, Any]] = {
+            str(k): dict(v) for k, v in (jwks_snapshots or {}).items()
+        }
+        self._jwks_providers: dict[str, JwksCache] = {}
+        if isinstance(jwks_provider, JwksCache):
+            self._jwks_providers[jwks_provider.issuer] = jwks_provider
+        elif isinstance(jwks_provider, Mapping):
+            for key, cache in jwks_provider.items():
+                if not isinstance(cache, JwksCache):
+                    raise TypeError("jwks_provider mapping values must be JwksCache instances")
+                self._jwks_providers[str(key)] = cache
+        elif jwks_provider is not None:
+            raise TypeError("jwks_provider must be a JwksCache, mapping, or None")
+        self._last_key_set_seq: dict[str, int] = {}
+
+    def apply_signed_key_set(
+        self,
+        signed_key_set: Mapping[str, Any],
+        authority_pubkey_hex: str,
+        *,
+        now_epoch: int | None = None,
+    ) -> tuple[bool, str | None]:
+        """Verify and atomically apply an Ed25519-signed dynamic key-set & revocation update.
+
+        Enforces strict Ed25519 verification (``verify_strict`` + ``is_weak()``),
+        fail-closed expiry, and monotonic per-authority ``seq`` numbers so an
+        older snapshot cannot roll back a newer revocation.
+        """
+        valid, err = verify_signed_key_set(
+            signed_key_set,
+            authority_pubkey_hex,
+            now_epoch=now_epoch,
+        )
+        if not valid:
+            return False, err
+
+        payload = signed_key_set.get("payload")
+        if not isinstance(payload, Mapping):
+            return False, "signed key set missing payload object"
+        authority_id = str(payload.get("issuer", ""))
+        seq = int(payload.get("seq", 0))
+        prev_seq = self._last_key_set_seq.get(authority_id)
+        if prev_seq is not None and seq <= prev_seq:
+            return False, f"stale signed key set seq={seq} <= last_applied={prev_seq}"
+
+        raw_trusted = payload.get("trusted_issuers") or {}
+        if isinstance(raw_trusted, Mapping):
+            for k, v in raw_trusted.items():
+                self.trusted_issuers[str(k)] = str(v)
+
+        raw_revoked = payload.get("revoked_kids") or []
+        if isinstance(raw_revoked, Sequence) and not isinstance(raw_revoked, (str, bytes)):
+            for kid in raw_revoked:
+                cleaned = str(kid).strip()
+                if cleaned:
+                    self.revoked_kids.add(cleaned)
+
+        self._last_key_set_seq[authority_id] = seq
+        return True, None
 
     @property
     def nonce_store(self) -> NonceStore:
@@ -451,6 +529,8 @@ class ActionGuard:
         webauthn_policy: WebAuthnPolicy | Mapping[str, Any] | None = None,
         expected_aud: str | None = None,
         max_ttl_secs: int | None = None,
+        revoked_kids: Iterable[str] | None = None,
+        jwks_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> Verdict:
         """Verify a proposed side-effecting tool action against its proof bundle."""
         effective_now = int(time.time()) if now_epoch is None else int(now_epoch)
@@ -530,6 +610,53 @@ class ActionGuard:
             request["expected_aud"] = effective_aud
         if effective_max_ttl is not None:
             request["max_ttl_secs"] = effective_max_ttl
+
+        effective_revoked = set(self.revoked_kids)
+        if revoked_kids is not None:
+            effective_revoked.update(str(k).strip() for k in revoked_kids if str(k).strip())
+        if effective_revoked:
+            request["revoked_kids"] = sorted(effective_revoked)
+
+        if self.oidc_policies:
+            request["oidc_policies"] = self.oidc_policies
+
+        effective_jwks: dict[str, dict[str, Any]] = {
+            k: dict(v) for k, v in self.jwks_snapshots.items()
+        }
+        if jwks_snapshots is not None:
+            for k, v in jwks_snapshots.items():
+                effective_jwks[str(k)] = dict(v)
+
+        if self._jwks_providers and any(
+            att.get("alg") == "github-oidc-rs256" for att in attestations
+        ):
+            oidc_kids_by_issuer: dict[str, str | None] = {}
+            for att in attestations:
+                if att.get("alg") != "github-oidc-rs256":
+                    continue
+                payload = att.get("payload")
+                att_issuer = str(payload.get("issuer", "")) if isinstance(payload, Mapping) else ""
+                raw_jwt = att.get("oidc_jwt")
+                kid = extract_unverified_jwt_kid(raw_jwt) if isinstance(raw_jwt, str) else None
+                if att_issuer in self._jwks_providers:
+                    oidc_kids_by_issuer[att_issuer] = kid
+                pol = self.oidc_policies.get(att_issuer)
+                pol_iss = str(pol.get("expected_issuer", "")) if isinstance(pol, Mapping) else ""
+                if pol_iss and pol_iss in self._jwks_providers:
+                    oidc_kids_by_issuer[pol_iss] = kid
+            for prov_key, cache in self._jwks_providers.items():
+                req_kid = oidc_kids_by_issuer.get(prov_key)
+                try:
+                    effective_jwks[prov_key] = cache.get_snapshot(
+                        now_epoch=effective_now,
+                        required_kid=req_kid,
+                    )
+                except JwksFetchError:
+                    # Fail-closed: never fall back to any stale snapshot on refresh error.
+                    effective_jwks.pop(prov_key, None)
+
+        if effective_jwks:
+            request["jwks_snapshots"] = effective_jwks
 
         raw_outcome = qadar_core.verify_action_json(json.dumps(request))
         parsed = json.loads(raw_outcome)

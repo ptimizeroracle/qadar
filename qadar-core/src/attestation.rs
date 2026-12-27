@@ -20,6 +20,9 @@ pub const ALG_ED25519: &str = "ed25519";
 /// Supported signature algorithm identifier for WebAuthn P-256 (ES256) hardware passkeys.
 pub const ALG_WEBAUTHN_ES256: &str = "webauthn-es256";
 
+/// Supported signature algorithm identifier for keyless GitHub Actions OIDC RS256 JWTs.
+pub const ALG_GITHUB_OIDC_RS256: &str = "github-oidc-rs256";
+
 /// Errors returned during attestation signing or verification.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AttestationError {
@@ -89,6 +92,8 @@ pub struct SignedAttestation {
     pub kid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webauthn: Option<WebAuthnAssertion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_jwt: Option<String>,
 }
 
 /// Produce deterministic sorted-key compact JSON bytes for signing/verifying.
@@ -132,6 +137,7 @@ pub fn sign_attestation(
         alg: String::new(),
         kid: String::new(),
         webauthn: None,
+        oidc_jwt: None,
     })
 }
 
@@ -406,6 +412,7 @@ mod tests {
             alg: ALG_WEBAUTHN_ES256.to_string(),
             kid: "hw-1".to_string(),
             webauthn: Some(assertion),
+            oidc_jwt: None,
         };
 
         // Missing policy fails closed.

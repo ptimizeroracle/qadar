@@ -102,6 +102,9 @@ fn build_verify_request(num_attestations: usize) -> VerifyActionRequest {
         webauthn_policy: None,
         expected_aud: String::new(),
         max_ttl_secs: None,
+        revoked_kids: vec![],
+        oidc_policies: BTreeMap::new(),
+        jwks_snapshots: BTreeMap::new(),
     }
 }
 

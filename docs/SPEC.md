@@ -417,3 +417,21 @@ assert (
     is False
 )
 ```
+
+---
+
+## 7. Keyless GitHub Actions OIDC / JWKS Federation & Key Revocation (`qadar#42`)
+
+### 7.1 `alg == "github-oidc-rs256"` Envelope & Binding Rules
+
+Instead of provisioning static Ed25519 private keys onto CI runners, CI jobs MAY carry a short-lived GitHub Actions OIDC RS256 JWT in `SignedAttestation.oidc_jwt` with `alg == "github-oidc-rs256"`:
+
+- **Transport & header hardening:** Raw JWT MUST be `<= 8192` bytes, strictly 3 unpadded base64url segments (5-part JWE and `zip`/`enc` rejected), duplicate JSON keys rejected, `alg` MUST be server-pinned `"RS256"` (`alg: none`, `NoNe`, `HS256`, `ES256` rejected), `jku`/`x5u`/`jwk` headers unconditionally rejected, and `kid` MUST match `^[A-Za-z0-9_-]{1,128}$`.
+- **JWKS pinning & fail-closed expiry:** Receivers supply time-bounded `JwksSnapshot` objects (`issuer`, `keys`, `expires_at`) fetched strictly over `https://` with redirects disabled and `Cache-Control: max-age` TTL. Snapshots with `expires_at <= now_epoch` fail closed; unknown `kid` triggers zero silent fallback and is rate-limited on refetch (`CVE-2026-48524`). Every RSA JWK MUST satisfy `kty == "RSA"`, `use` absent or `"sig"`, `alg` absent or `"RS256"`, and modulus `>= 2048` bits.
+- **Claim pinning & replay binding:** `iss` MUST be a scalar JSON string matching the pinned issuer (array `iss` rejected, `CVE-2025-30144`); `exp`, `nbf`, `iat`, `sub`, `jti`, and exact custom `aud` are mandatory; `leeway_secs` defaults to `0` and is capped at `300`. Receivers MAY pin `repository_owner`, immutable `repository_owner_id`, immutable `repository_id`, `repository`, `git_ref`, `sha`, and `job_workflow_ref`. Attestation `payload.nonce` MUST equal `claims.jti` (enforcing atomic replay consumption via `(issuer, jti)`), `payload.exp` MUST NOT exceed `claims.exp`, and any non-empty `payload.state_hash` MUST equal `claims.sha` when present.
+- **Zero secret leakage:** Verifiers MUST NEVER interpolate raw JWT bytes into error strings or logs (`GHSA-f9f8-rm49-7jv2`).
+
+### 7.2 Explicit Key Revocation (`revoked_kids`) & Signed Key-Set Refresh
+
+- `VerifyActionRequest.revoked_kids` accepts scoped `<issuer>#<kid>`, bare `<kid>`, or kid-less `<issuer>` entries. `evaluate_attestation_admission` checks `key_revoked` fail-closed BEFORE trusting any Ed25519, WebAuthn, or OIDC attestation (`AdmissionRejection::KeyRevoked` / `"key_revoked"`), formally verified in Kani Proof #4.
+- Receivers MAY refresh `trusted_issuers` and `revoked_kids` at runtime without redeployment using Ed25519-signed `SignedKeySet` snapshots (`qadar/v1/keyset\0` domain separation, `ed25519-dalek::verify_strict` + `vk.is_weak()`, fail-closed `exp <= now_epoch`, and monotonic per-authority `seq`).

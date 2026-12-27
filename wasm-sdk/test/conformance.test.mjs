@@ -12,7 +12,9 @@ import {
   evaluateTrace,
   parseProofHeader,
   verifyAttestation,
+  verifyOidcJwt,
   verifyReceipt,
+  verifySignedKeySet,
   verifyWebAuthn,
   wasmVersion,
 } from "../src/verifier.mjs";
@@ -72,6 +74,7 @@ function generateNodeEd25519Issuer(issuerId) {
 
   return {
     issuerId,
+    privateKey,
     publicKeyHex,
     signAttestation({
       predicate,
@@ -84,6 +87,7 @@ function generateNodeEd25519Issuer(issuerId) {
       status = "ok",
       action_hash = "",
       aud = "",
+      kid = "",
     }) {
       // Exact alphabetical order per docs/SPEC.md §2.1 & §2.2 (aud omitted when empty).
       const canonicalPayload = {
@@ -105,6 +109,7 @@ function generateNodeEd25519Issuer(issuerId) {
       return {
         payload: canonicalPayload,
         signature_hex: signatureHex,
+        ...(kid ? { kid } : {}),
       };
     },
   };
@@ -1166,4 +1171,213 @@ test("Test 5: @modelcontextprotocol/sdk middleware, Streamable HTTP header, and 
     { requestInfo: { headers: { "x-qadar-proof": headerVal } } },
   );
   assert.deepEqual(httpRes, { refunded: "ORD-100" });
+});
+
+test("Test 6: Keyless GitHub Actions OIDC RS256, revokedKids, and SignedKeySet in WASM", () => {
+  const { privateKey: rsa2048Sk, publicKey: rsa2048Pk } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  });
+  const { privateKey: rsa1024Sk, publicKey: rsa1024Pk } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 1024,
+  });
+  const pub2048 = rsa2048Pk.export({ format: "jwk" });
+  const pub1024 = rsa1024Pk.export({ format: "jwk" });
+
+  const signJwt = (sk, header, payload) => {
+    const h = Buffer.from(JSON.stringify(header), "utf8").toString("base64url");
+    const p = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+    const input = `${h}.${p}`;
+    const sig = crypto.sign("RSA-SHA256", Buffer.from(input, "ascii"), sk).toString("base64url");
+    return `${input}.${sig}`;
+  };
+
+  const now = 1_900_000_050;
+  const ghaIss = "https://token.actions.githubusercontent.com";
+  const snapshot = {
+    issuer: ghaIss,
+    expires_at: now + 3600,
+    keys: [
+      { kid: "gh-wasm-1", kty: "RSA", alg: "RS256", use: "sig", n: pub2048.n, e: pub2048.e },
+      { kid: "gh-weak-1", kty: "RSA", alg: "RS256", use: "sig", n: pub1024.n, e: pub1024.e },
+    ],
+  };
+  const oidcPolicy = {
+    expected_aud: "https://qadar.prod/deploy",
+    expected_issuer: ghaIss,
+    repository_owner: "ptimizeroracle",
+    repository_owner_id: "123456",
+    repository_id: "987654",
+    repository: "ptimizeroracle/qadar",
+    git_ref: "refs/heads/master",
+    sha: "deadbeef99",
+    job_workflow_ref: "ptimizeroracle/qadar/.github/workflows/ci.yml@refs/heads/master",
+    leeway_secs: 0,
+  };
+  const validClaims = {
+    iss: ghaIss,
+    aud: "https://qadar.prod/deploy",
+    sub: "repo:ptimizeroracle@123456/qadar@987654:ref:refs/heads/master",
+    jti: "wasm-jti-1",
+    exp: now + 200,
+    nbf: now - 50,
+    iat: now - 50,
+    repository: "ptimizeroracle/qadar",
+    repository_id: "987654",
+    repository_owner: "ptimizeroracle",
+    repository_owner_id: "123456",
+    ref: "refs/heads/master",
+    sha: "deadbeef99",
+    job_workflow_ref: "ptimizeroracle/qadar/.github/workflows/ci.yml@refs/heads/master",
+  };
+
+  const validJwt = signJwt(rsa2048Sk, { alg: "RS256", typ: "JWT", kid: "gh-wasm-1" }, validClaims);
+  const directOk = verifyOidcJwt(validJwt, snapshot, oidcPolicy, now);
+  assert.equal(directOk.valid, true);
+  assert.equal(directOk.claims.jti, "wasm-jti-1");
+  assert.equal(directOk.claims.parsed_sub.owner_id, "123456");
+
+  // Negative checks in WASM: alg:none, weak 1024-bit RSA, expired JWKS snapshot, revoked kid, spoofed owner_id
+  const algNone = signJwt(rsa2048Sk, { alg: "none", kid: "gh-wasm-1" }, validClaims);
+  assert.equal(verifyOidcJwt(algNone, snapshot, oidcPolicy, now).valid, false);
+
+  const weakJwt = signJwt(rsa1024Sk, { alg: "RS256", kid: "gh-weak-1" }, validClaims);
+  assert.equal(verifyOidcJwt(weakJwt, snapshot, oidcPolicy, now).valid, false);
+
+  assert.equal(
+    verifyOidcJwt(validJwt, { ...snapshot, expires_at: now }, oidcPolicy, now).valid,
+    false,
+  );
+  assert.equal(verifyOidcJwt(validJwt, snapshot, oidcPolicy, now, ["gh-wasm-1"]).valid, false);
+  const spoofJwt = signJwt(
+    rsa2048Sk,
+    { alg: "RS256", kid: "gh-wasm-1" },
+    { ...validClaims, repository_owner_id: "999999" },
+  );
+  assert.equal(verifyOidcJwt(spoofJwt, snapshot, oidcPolicy, now).valid, false);
+
+  // Full QadarWasmGuard with keyless OIDC CI + Ed25519 human approver + jti replay + SignedKeySet revocation.
+  const authority = generateNodeEd25519Issuer("sec-authority");
+  const human = generateNodeEd25519Issuer("human-approver");
+  const guard = new QadarWasmGuard({
+    trustedIssuers: { "human-approver#h1": human.publicKeyHex },
+    rules: [DEPLOY_PROD_RULE],
+    oidcPolicies: { "ci-runner": oidcPolicy },
+    jwksSnapshots: { [ghaIss]: snapshot },
+  });
+
+  const oidcAtt = {
+    alg: "github-oidc-rs256",
+    kid: "gh-wasm-1",
+    oidc_jwt: validJwt,
+    signature_hex: "",
+    payload: {
+      action_hash: "",
+      entity_key: "payments",
+      exp: now + 200,
+      issuer: "ci-runner",
+      nonce: "wasm-jti-1",
+      predicate: "tests_passed",
+      run_id: "gha-wasm",
+      seq: 1,
+      state_hash: "deadbeef99",
+      status: "ok",
+    },
+  };
+  const huAtt = human.signAttestation({
+    predicate: "human_approved",
+    entity_key: "payments",
+    state_hash: "deadbeef99",
+    seq: 2,
+    exp: now + 200,
+    nonce: "hu-wasm-1",
+    kid: "h1",
+  });
+
+  const v1 = guard.verify({
+    tool: "deploy.prod",
+    entityKey: "payments",
+    stateHash: "deadbeef99",
+    proof: { attestations: [oidcAtt, huAtt] },
+    nowEpoch: now,
+  });
+  assert.equal(v1.allowed, true);
+  assert.equal(v1.accepted_attestation_count, 2);
+
+  // Replay of same OIDC jti is rejected.
+  const huAtt2 = human.signAttestation({
+    predicate: "human_approved",
+    entity_key: "payments",
+    state_hash: "deadbeef99",
+    seq: 3,
+    exp: now + 200,
+    nonce: "hu-wasm-2",
+    kid: "h1",
+  });
+  const vReplay = guard.verify({
+    tool: "deploy.prod",
+    entityKey: "payments",
+    stateHash: "deadbeef99",
+    proof: { attestations: [oidcAtt, huAtt2] },
+    nowEpoch: now,
+  });
+  assert.equal(vReplay.allowed, false);
+  assert.equal(vReplay.rejected_attestations[0].reason, "replay_nonce");
+
+  // SignedKeySet dynamic revocation in WASM (using domain prefix "qadar/v1/keyset\0" || u64_be(len) || canonical_json).
+  const ksPayload = {
+    exp: now + 600,
+    issued_at: now,
+    issuer: "sec-authority",
+    revoked_kids: ["human-approver#h1"],
+    seq: 1,
+    trusted_issuers: {},
+  };
+  const ksCanon = Buffer.from(JSON.stringify(ksPayload), "utf8");
+  const lenBuf = Buffer.alloc(8);
+  lenBuf.writeBigUInt64BE(BigInt(ksCanon.length));
+  const framed = Buffer.concat([Buffer.from("qadar/v1/keyset\0", "utf8"), lenBuf, ksCanon]);
+  const ksSigHex = crypto.sign(null, framed, authority.privateKey).toString("hex");
+  const signedKs = { payload: ksPayload, signature_hex: ksSigHex };
+
+  assert.deepEqual(verifySignedKeySet(signedKs, authority.publicKeyHex, now), {
+    valid: true,
+    error: null,
+  });
+  assert.deepEqual(guard.applySignedKeySet(signedKs, authority.publicKeyHex, now), {
+    valid: true,
+    error: null,
+  });
+
+  // Stale seq <= 1 rejected.
+  assert.equal(guard.applySignedKeySet(signedKs, authority.publicKeyHex, now).valid, false);
+
+  // Human key h1 is now revoked fail-closed.
+  const jwt2 = signJwt(
+    rsa2048Sk,
+    { alg: "RS256", typ: "JWT", kid: "gh-wasm-1" },
+    { ...validClaims, jti: "wasm-jti-2" },
+  );
+  const oidcAtt2 = {
+    ...oidcAtt,
+    oidc_jwt: jwt2,
+    payload: { ...oidcAtt.payload, nonce: "wasm-jti-2" },
+  };
+  const huAtt3 = human.signAttestation({
+    predicate: "human_approved",
+    entity_key: "payments",
+    state_hash: "deadbeef99",
+    seq: 4,
+    exp: now + 200,
+    nonce: "hu-wasm-3",
+    kid: "h1",
+  });
+  const vRevoked = guard.verify({
+    tool: "deploy.prod",
+    entityKey: "payments",
+    stateHash: "deadbeef99",
+    proof: { attestations: [oidcAtt2, huAtt3] },
+    nowEpoch: now,
+  });
+  assert.equal(vRevoked.allowed, false);
+  assert.equal(vRevoked.rejected_attestations[0].reason, "key_revoked");
 });

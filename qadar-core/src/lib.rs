@@ -11,6 +11,7 @@
 
 pub mod attestation;
 pub mod ir;
+pub mod oidc;
 pub mod receipt;
 pub mod temporal;
 pub mod verify;
@@ -38,6 +39,13 @@ use crate::attestation::{
 use crate::attestation::{verify_attestation_with_policy, SignedAttestation};
 #[cfg(feature = "python")]
 use crate::ir::CanonicalEvent;
+#[cfg(any(feature = "python", feature = "wasm"))]
+use crate::oidc::{
+    verify_github_oidc_jwt, verify_signed_key_set, GithubOidcClaims, GithubOidcPolicy,
+    JwksSnapshot, SignedKeySet,
+};
+#[cfg(feature = "python")]
+use crate::oidc::{sign_key_set, KeySetPayload};
 #[cfg(feature = "python")]
 use crate::receipt::{sign_receipt, ExecutionReceiptPayload};
 #[cfg(any(feature = "python", feature = "wasm"))]
@@ -56,6 +64,102 @@ use crate::webauthn::{verify_webauthn_assertion, WebAuthnAssertion, WebAuthnPoli
 struct VerifyStatusResponse {
     valid: bool,
     error: Option<String>,
+}
+
+#[cfg(any(feature = "python", feature = "wasm"))]
+#[derive(Serialize)]
+struct VerifyOidcResponse {
+    valid: bool,
+    claims: Option<GithubOidcClaims>,
+    error: Option<String>,
+}
+
+#[cfg(any(feature = "python", feature = "wasm"))]
+fn verify_oidc_jwt_response(
+    raw_jwt: &str,
+    snapshot_json: &str,
+    policy_json: &str,
+    now_epoch: u64,
+    revoked_kids_json: Option<&str>,
+    issuer_alias: &str,
+) -> VerifyOidcResponse {
+    let snapshot = match serde_json::from_str::<JwksSnapshot>(snapshot_json) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return VerifyOidcResponse {
+                valid: false,
+                claims: None,
+                error: Some(format!("invalid jwks_snapshot_json: {err}")),
+            };
+        }
+    };
+    let policy = match serde_json::from_str::<GithubOidcPolicy>(policy_json) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return VerifyOidcResponse {
+                valid: false,
+                claims: None,
+                error: Some(format!("invalid oidc_policy_json: {err}")),
+            };
+        }
+    };
+    let revoked_kids: Vec<String> = match revoked_kids_json {
+        Some(raw) => match serde_json::from_str::<Vec<String>>(raw) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return VerifyOidcResponse {
+                    valid: false,
+                    claims: None,
+                    error: Some(format!("invalid revoked_kids_json: {err}")),
+                };
+            }
+        },
+        None => Vec::new(),
+    };
+
+    match verify_github_oidc_jwt(
+        raw_jwt,
+        &snapshot,
+        &policy,
+        now_epoch,
+        &revoked_kids,
+        issuer_alias,
+    ) {
+        Ok(verified) => VerifyOidcResponse {
+            valid: true,
+            claims: Some(verified.into_claims()),
+            error: None,
+        },
+        Err(err) => VerifyOidcResponse {
+            valid: false,
+            claims: None,
+            error: Some(err.to_string()),
+        },
+    }
+}
+
+#[cfg(any(feature = "python", feature = "wasm"))]
+fn verify_signed_key_set_response(
+    key_set_json: &str,
+    authority_pubkey_hex: &str,
+    now_epoch: u64,
+) -> VerifyStatusResponse {
+    match serde_json::from_str::<SignedKeySet>(key_set_json) {
+        Ok(key_set) => match verify_signed_key_set(&key_set, authority_pubkey_hex, now_epoch) {
+            Ok(()) => VerifyStatusResponse {
+                valid: true,
+                error: None,
+            },
+            Err(err) => VerifyStatusResponse {
+                valid: false,
+                error: Some(err.to_string()),
+            },
+        },
+        Err(err) => VerifyStatusResponse {
+            valid: false,
+            error: Some(format!("invalid key_set_json: {err}")),
+        },
+    }
 }
 
 #[cfg(any(feature = "python", feature = "wasm"))]
@@ -285,6 +389,56 @@ fn verify_action_json(request_json: &str) -> PyResult<String> {
         .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
 }
 
+/// Verify a GitHub Actions OIDC RS256 JWT against a pinned `JwksSnapshot` and
+/// `GithubOidcPolicy`. Returns JSON `{"valid": bool, "claims": {...}|null, "error": str|null}`.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (raw_jwt, jwks_snapshot_json, oidc_policy_json, now_epoch, revoked_kids_json=None, issuer_alias=""))]
+fn verify_oidc_jwt_json(
+    raw_jwt: &str,
+    jwks_snapshot_json: &str,
+    oidc_policy_json: &str,
+    now_epoch: u64,
+    revoked_kids_json: Option<&str>,
+    issuer_alias: &str,
+) -> PyResult<String> {
+    let resp = verify_oidc_jwt_response(
+        raw_jwt,
+        jwks_snapshot_json,
+        oidc_policy_json,
+        now_epoch,
+        revoked_kids_json,
+        issuer_alias,
+    );
+    serde_json::to_string(&resp)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Sign a JSON-encoded `KeySetPayload` with a 32-byte hex Ed25519 signing key.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn sign_key_set_json(signing_key_hex: &str, payload_json: &str) -> PyResult<String> {
+    let payload: KeySetPayload = serde_json::from_str(payload_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid payload_json: {e}")))?;
+    let signed = sign_key_set(signing_key_hex, &payload)
+        .map_err(|e| PyValueError::new_err(format!("key set signing failed: {e}")))?;
+    serde_json::to_string(&signed)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
+/// Verify a JSON-encoded `SignedKeySet` against an authority Ed25519 pubkey hex.
+#[cfg(feature = "python")]
+#[pyfunction]
+fn verify_signed_key_set_json(
+    key_set_json: &str,
+    authority_pubkey_hex: &str,
+    now_epoch: u64,
+) -> PyResult<String> {
+    let resp = verify_signed_key_set_response(key_set_json, authority_pubkey_hex, now_epoch);
+    serde_json::to_string(&resp)
+        .map_err(|e| PyValueError::new_err(format!("serialization failed: {e}")))
+}
+
 /// Module entrypoint. Maturin builds an importable native module `qadar_core`.
 #[cfg(feature = "python")]
 #[pymodule]
@@ -299,6 +453,9 @@ fn qadar_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(verify_receipt_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_trace_json, m)?)?;
     m.add_function(wrap_pyfunction!(verify_action_json, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_oidc_jwt_json, m)?)?;
+    m.add_function(wrap_pyfunction!(sign_key_set_json, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_signed_key_set_json, m)?)?;
     Ok(())
 }
 
@@ -310,7 +467,10 @@ pub mod wasm {
     use crate::ir::CanonicalEvent;
     use crate::temporal::{evaluate_trace_rules, RuleSpec};
     use crate::verify::{verify_action, VerifyActionRequest};
-    use crate::{verify_attestation_response, verify_receipt_response, verify_webauthn_response};
+    use crate::{
+        verify_attestation_response, verify_oidc_jwt_response, verify_receipt_response,
+        verify_signed_key_set_response, verify_webauthn_response,
+    };
 
     /// Verify a JSON-encoded `VerifyActionRequest` (Proof-Carrying Action mode).
     /// Returns JSON-encoded `VerifyOutcome`.
@@ -391,6 +551,41 @@ pub mod wasm {
     #[wasm_bindgen]
     pub fn wasm_verify_receipt_json(receipt_json: &str, pubkey_hex: &str) -> String {
         let resp = verify_receipt_response(receipt_json, pubkey_hex);
+        serde_json::to_string(&resp)
+            .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
+    }
+
+    /// Verify a GitHub Actions OIDC RS256 JWT against a pinned `JwksSnapshot`
+    /// and `GithubOidcPolicy` in WebAssembly.
+    #[wasm_bindgen]
+    pub fn wasm_verify_oidc_jwt_json(
+        raw_jwt: &str,
+        jwks_snapshot_json: &str,
+        oidc_policy_json: &str,
+        now_epoch: u64,
+        revoked_kids_json: Option<String>,
+        issuer_alias: Option<String>,
+    ) -> String {
+        let resp = verify_oidc_jwt_response(
+            raw_jwt,
+            jwks_snapshot_json,
+            oidc_policy_json,
+            now_epoch,
+            revoked_kids_json.as_deref(),
+            issuer_alias.as_deref().unwrap_or(""),
+        );
+        serde_json::to_string(&resp)
+            .unwrap_or_else(|_| r#"{"valid":false,"claims":null,"error":"serialization failed"}"#.to_string())
+    }
+
+    /// Verify a JSON-encoded `SignedKeySet` against an authority Ed25519 pubkey hex.
+    #[wasm_bindgen]
+    pub fn wasm_verify_signed_key_set_json(
+        key_set_json: &str,
+        authority_pubkey_hex: &str,
+        now_epoch: u64,
+    ) -> String {
+        let resp = verify_signed_key_set_response(key_set_json, authority_pubkey_hex, now_epoch);
         serde_json::to_string(&resp)
             .unwrap_or_else(|_| r#"{"valid":false,"error":"serialization failed"}"#.to_string())
     }

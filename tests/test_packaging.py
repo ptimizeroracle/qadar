@@ -91,7 +91,7 @@ def test_root_pyproject_uses_unified_maturin_config() -> None:
     assert any(req.startswith("maturin>=1.9.4,<2.0") for req in build_system["requires"])
 
     assert data["project"]["name"] == "qadar"
-    assert data["project"]["version"] == "0.2.0"
+    assert data["project"]["version"] == "0.3.0"
     assert "setuptools" not in data.get("tool", {})
 
     maturin = data["tool"]["maturin"]
@@ -333,10 +333,10 @@ def test_runtime_imports_and_native_kernel_parity() -> None:
     in_pkg_core = importlib.import_module("qadar.qadar_core")
     top_core = importlib.import_module("qadar_core")
 
-    assert qadar.__version__ == "0.2.0"
-    assert native.__version__ == "0.2.0"
-    assert in_pkg_core.__version__ == "0.2.0"
-    assert top_core.__version__ == "0.2.0"
+    assert qadar.__version__ == "0.3.0"
+    assert native.__version__ == "0.3.0"
+    assert in_pkg_core.__version__ == "0.3.0"
+    assert top_core.__version__ == "0.3.0"
 
     for fn_name in EXPECTED_CORE_FUNCTIONS:
         assert callable(getattr(native, fn_name)), f"qadar._native missing {fn_name}"

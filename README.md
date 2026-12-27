@@ -9,7 +9,7 @@
   <a href="https://github.com/ptimizeroracle/qadar/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ptimizeroracle/qadar/ci.yml?branch=master&style=flat-square&label=CI%20%2B%20Kani" alt="CI + Kani" /></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10--3.13-3776AB?style=flat-square" alt="Python 3.10-3.13" /></a>
   <a href="qadar-core/Cargo.toml"><img src="https://img.shields.io/badge/rust-forbid(unsafe__code)-DEA584?style=flat-square" alt="Rust forbid(unsafe_code)" /></a>
-  <a href="wasm-sdk/"><img src="https://img.shields.io/badge/wasm-624%20KiB%20zero--dep-654FF0?style=flat-square" alt="WASM 624 KiB" /></a>
+  <a href="wasm-sdk/"><img src="https://img.shields.io/badge/wasm-813%20KiB%20zero--dep-654FF0?style=flat-square" alt="WASM 813 KiB" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2EA043?style=flat-square" alt="Apache-2.0" /></a>
 </p>
 
@@ -18,7 +18,7 @@
   <a href="#30-second-quick-start"><b>Quick Start</b></a> &nbsp;·&nbsp;
   <a href="#live-demo-invert-the-boundary"><b>Live Demo</b></a> &nbsp;·&nbsp;
   <a href="#kani-formal-verification"><b>Kani Proofs</b></a> &nbsp;·&nbsp;
-  <a href="docs/SPEC.md"><b>PCAA v0.1 Spec</b></a> &nbsp;·&nbsp;
+  <a href="docs/SPEC.md"><b>PCAA v0.2 Spec</b></a> &nbsp;·&nbsp;
   <a href="#offline-cli-for-claude-code--otlp"><b>Offline CLI</b></a>
 </p>
 
@@ -32,9 +32,9 @@ Trying to stop a hijacked LLM by putting a smarter firewall *in front of the LLM
 
 <div align="center">
 
-| `56.6 µs` | `5 / 5` Kani Proofs | `0` `unsafe` Lines | `624 KiB` WASM |
+| `56.6 µs` | `5 / 5` Kani Proofs | `0` `unsafe` Lines | `813 KiB` WASM |
 | :---: | :---: | :---: | :---: |
-| Single-attestation verify (`43 ns/event` trace eval) | Live in CI + KaPilot vacuity probe (`1,619` CBMC checks) | Pure `#![forbid(unsafe_code)]` Rust core (`abi3` + WASM) | Zero-npm-dep Node.js MCP receiver (`wasm-bindgen 0.2.130`) |
+| Single-attestation verify (`43 ns/event` trace eval) | Live in CI + KaPilot vacuity probe (symbolic `revoked_kids`, `aud`, `ttl`) | Pure `#![forbid(unsafe_code)]` Rust core (`abi3` + WASM) | Zero-npm-dep Node.js MCP receiver & SDK (`wasm-bindgen 0.2.130`) |
 
 </div>
 
@@ -149,7 +149,7 @@ flowchart LR
 
     subgraph Receiver["3. Receiving Effect Server (Zero-Trust Boundary)"]
         DEC["@guard.require_proof / MCP Receiver\nX-Qadar-Proof · _meta.qadar_proof"]
-        CORE["qadar-core (#![forbid(unsafe_code)] Rust · 624 KiB WASM)\nEd25519 + WebAuthn L3 · SQLite WAL Replay · kid Pinning\n5/5 Kani-Verified Past-Time FO-LTL Monitor"]
+        CORE["qadar-core (#![forbid(unsafe_code)] Rust · 813 KiB WASM)\nEd25519 + WebAuthn L3 + GitHub OIDC RS256 · SQLite WAL Replay · revoked_kids\n5/5 Kani-Verified Past-Time FO-LTL Monitor"]
         EFF["Side Effect + Signed ExecutionReceipt\ndeploy.prod · refund · wire"]
     end
 
@@ -197,11 +197,11 @@ Qadar does **not** replace OS sandboxes, MCP routing proxies, or tracing dashboa
 
 ## Built for Real Production Threat Models
 
-- **Hardware-Backed Human Approval (W3C WebAuthn L3 §7.2):** Pure-Rust `p256` verification inside `qadar-core` runs identically in Python and WASM — constant-time `rpIdHash` and `challenge` checks (`subtle`), exact `(scheme, host, port)` origin allowlists, label-boundary subdomains, default-rejected `crossOrigin`/`topOrigin`, `UP`/`UV`/`BE`/`BS` flags, post-signature `signCount` clone detection (§7.2 step 20 → 21), and `#[serde(deny_unknown_fields)]` policy parsing. Mint real Touch ID / Passkey attestations locally via `qadar approve`.
-- **Strict Ed25519 + `<issuer>#<kid>` Key Rotation:** Rejects small-order weak public keys (`is_weak()`) and verifies exclusively with `ed25519-dalek::verify_strict`. Non-empty `kid` headers require an exact `<issuer>#<kid>` match with zero silent fallback.
-- **Crash-Durable SQLite Replay Store & Bilateral Receipts:** `SQLiteNonceStore` runs `PRAGMA journal_mode=WAL`, `synchronous=FULL`, `BEGIN IMMEDIATE`, and atomic `INSERT ... ON CONFLICT(issuer, nonce) DO NOTHING` surviving process restarts and 20-thread concurrency races. Receivers can emit Ed25519-signed `ExecutionReceipt`s persisted in SQLite.
-- **Git / Command Attester CLI (`qadar attest-cmd`):** `qadar keygen` writes `0600` Ed25519 keys; `qadar attest-cmd -- pytest -q` hashes git `HEAD` plus the working tree before and after execution with a fail-closed TOCTOU check (editing 1 byte invalidates `state_hash`).
-- **Zero-Dep Node.js WASM MCP Receiver (`wasm-sdk/`):** Loads `624 KiB` (`639,427` bytes) `qadar_core_bg.wasm` (`wasm-bindgen 0.2.130`, `[profile.wasm-release]` with `strip = "debuginfo"`) with zero npm runtime dependencies, including a live stdio JSON-RPC 2.0 MCP receiver (`wasm-sdk/src/mcp_receiver.mjs`).
+- **Keyless GitHub Actions OIDC / JWKS Federation (`qadar attest-oidc`):** Pure-Rust `rsa 0.9` RS256 verification inside `qadar-core` (zero Python/npm runtime deps) pins `alg == "RS256"`, RSA `>= 2048` bits, scalar `iss`, custom `aud`, immutable `repository_owner_id`/`repository_id`/`job_workflow_ref`, and atomic `jti` replay protection — backed by stdlib `JwksCache` (HTTPS-only, no redirects, fail-closed expiry, unknown-`kid` rate limit).
+- **Hardware-Backed Human Approval (W3C WebAuthn L3 §7.2):** Pure-Rust `p256` verification inside `qadar-core` runs identically in Python and WASM — constant-time `rpIdHash` and `challenge` checks (`subtle`), exact `(scheme, host, port)` origin allowlists, label-boundary subdomains, default-rejected `crossOrigin`/`topOrigin`, `UP`/`UV`/`BE`/`BS` flags, post-signature `signCount` clone detection (§7.2 step 20 → 21), and `#[serde(deny_unknown_fields)]` policy parsing. Enroll keys with `qadar enroll-passkey` and mint real Touch ID / Passkey attestations locally via `qadar approve`.
+- **Strict Ed25519, `revoked_kids` & Signed Key-Set Refresh:** Rejects small-order weak public keys (`is_weak()`) and verifies exclusively with `ed25519-dalek::verify_strict`. Non-empty `kid` headers require an exact `<issuer>#<kid>` match with zero silent fallback; `revoked_kids` and Ed25519-signed `SignedKeySet` snapshots enable zero-redeploy key rotation and offboarding revocation.
+- **PCAA v0.2 Binding, Atomic O(k) SQLite Replay & Bilateral Receipts:** Enforces `expected_aud`, strict parameter `match_action_hash` (`compute_action_hash`), and `max_ttl_secs`. `SQLiteNonceStore` runs `PRAGMA journal_mode=WAL`, `synchronous=FULL`, `BEGIN IMMEDIATE`, O(k) bundle-only lookup, and all-or-nothing `record_batch()` surviving restarts and 20-thread concurrency races.
+- **MCP Host Sidecar & Server Middleware (`qadar mcp-wrap` + `wasm-sdk/`):** Wrap any stdio MCP server out-of-band with `qadar mcp-wrap --proof proof.json -- <server>`, or guard `@modelcontextprotocol/sdk` tools in Node.js with zero-npm-dep `813 KiB` (`832,459` bytes) `qadar_core_bg.wasm` and full TypeScript declarations (`wasm-sdk/src/index.d.ts`).
 
 ---
 
@@ -212,7 +212,7 @@ Qadar does **not** replace OS sandboxes, MCP routing proxies, or tracing dashboa
 | Harness (`qadar-core/src/proofs/mod.rs`) | Property Proven (Proof Class & Bound) | Checks / Covers | Mutation Canary |
 |---|---|---|---|
 | `proof_inductive_temporal_transition_laws_unbounded` | **Proof Class 1 (code-to-recurrence faithfulness):** one-step recurrence faithfulness for all 8 operators (`Atom`, `Not`, `And`, `Or`, `Yesterday`, `Once`, `Historically`, `Since`), zero stale trailing slot state, and panic/overflow freedom from arbitrary symbolic `(has_prev, prev)` | `503` checks · `4/4` covers (`11.92s`) | Paired with Proof #1's `k <= 6` independent quantifier oracle (not claimed alone as an unbounded quantifier theorem) |
-| `proof_verify_gate_fail_closed_and_cwe915_clamping` | Biconditional fail-closed admission across all 9 symbolic inputs; `clamp_context_trust_tier` never emits `VerifiedSig`; untrusted context never flips `Once(VerifiedSig)` | `249` checks · `3/3` covers (`2.72s`) | Changing `exp <= now_epoch` to `exp < now_epoch` or dropping clamp fails immediately |
+| `proof_verify_gate_fail_closed_and_cwe915_clamping` | Biconditional fail-closed admission across all 14 symbolic inputs (`issuer_trusted`, `key_revoked`, `sig_valid`, `exp`, `now`, `max_ttl`, `aud`, `nonce`, `action_hash`, `state_hash`); `clamp_context_trust_tier` never emits `VerifiedSig`; untrusted context never flips `Once(VerifiedSig)` | `7/7` covers (`KeyRevoked`, `AudienceMismatch`, `TtlExceeded`, `ActionHashMismatch`, CWE-915) | Changing `exp <= now_epoch` to `exp < now_epoch` or dropping `key_revoked` / clamp fails immediately |
 | `proof_capacity_overflow_is_fail_closed` | Exceeding `MAX_ENTITIES` latches `overflow == true` and forces `step() == false` even for a tautology (`A \|\| !A`), never silently evicting | `233` checks · `1/1` cover (`2.53s`) | Evicting slot 0 on overflow fails both `is_overflow()` and `!v_overflow` |
 | `proof_entity_non_interference` | Arbitrary interleaved events for `entity B` never alter verdicts or `(has_prev, prev)` state bits of `entity A` (`A != B`) | `304` checks · `1/1` cover (`18.67s`) | Dropping `entity_id` check in slot lookup fails immediately |
 | `proof_streaming_matches_reference` | **Proof Class 2 (`k <= 6`):** O(1)-per-entity `StreamingMonitor` matches independent textbook quantifier oracle `eval_reference_bounded` at every prefix step | `330` checks · `1/1` cover (`44.86s`) | Dropping `curr[a]` guard in `Since` fails in `37.94s` with a 2-step counterexample |
@@ -230,7 +230,7 @@ Qadar does **not** replace OS sandboxes, MCP routing proxies, or tracing dashboa
 | `evaluate_trace_rules/1000` | **43.0 µs** | **~43 ns/event** |
 
 - **Adversarial Fuzzing:** `600` adversarial `proptest` fuzz cases across Ed25519, WebAuthn, `verify_action`, `evaluate_trace_rules`, `verify_receipt`, and single-bit-flip signatures (**0 panics, 100% fail-closed**), plus `4,000` temporal differential `proptest` cases.
-- **CI Totals (9 / 9 GitHub Actions CI jobs + CodeQL green):** **169 Python tests** (`83.29%` coverage across Python `3.10–3.13`), **40 Rust tests**, **4 Node.js WASM/MCP E2E tests**, and **5 / 5 Kani proofs** (+ live KaPilot vacuity probe).
+- **CI Totals (13 / 13 GitHub Actions CI checks + CodeQL green):** **188 Python tests** across Python `3.10–3.13`, **50 Rust tests**, **7 Node.js WASM/MCP E2E tests**, and **5 / 5 Kani proofs** (+ live KaPilot vacuity probe).
 
 </details>
 
@@ -252,18 +252,18 @@ Exit codes (fail-closed): `0` passed · `1` policy violation (with minimal `witn
 ## Honest Limitations
 
 > [!NOTE]
-> What Qadar `v0.2.0` does **not** solve yet:
-> - **Third-party MCP adoption:** External MCP servers do not emit signed causal attestations today. Proof-Carrying mode works right now wherever you wrap both the issuer (`qadar attest-cmd` / `qadar approve`) and the receiving endpoint; use `qadar check` offline meanwhile.
-> - **Key distribution:** Receivers pin keys explicitly via `<issuer>#<kid>`. Federated GitHub Actions OIDC / JWKS discovery is planned next.
-> - **Verification scope:** Kani verifies the temporal monitor and admission kernel (Proof Class 1 recurrence faithfulness + Proof Class 2 bounded `k <= 6` quantifier equivalence), not the elliptic-curve arithmetic inside `ed25519-dalek` / `p256`.
+> What Qadar `v0.3.0` does **not** solve yet:
+> - **Third-party MCP adoption:** External MCP servers do not emit signed causal attestations today. Proof-Carrying mode works right now wherever you control or wrap the issuer (`qadar attest-oidc` / `qadar attest-cmd` / `qadar approve`) and receiver (`@guard.require_proof`, `wrapMcpServer`, or `qadar mcp-wrap`); use `qadar check` offline meanwhile.
+> - **Distributed multi-region nonce stores:** Built-in persistence ships with single-node crash-durable `SQLiteNonceStore` and pluggable `NonceStore` / JS `nonceStore` interfaces; Redis/Postgres reference adapters are optional follow-ons.
+> - **Verification scope:** Kani verifies the temporal monitor and admission kernel (Proof Class 1 recurrence faithfulness + Proof Class 2 bounded `k <= 6` quantifier equivalence), not the elliptic-curve or RSA arithmetic inside `ed25519-dalek` / `p256` / `rsa`.
 
 ---
 
 ## Docs & Community
 
-- **Wire Specification (PCAA v0.1):** [docs/SPEC.md](docs/SPEC.md) — canonical JSON schemas, WebAuthn L3 binding, `<issuer>#<kid>` rotation, bilateral receipts, HTTP/MCP headers, and Ed25519 test vectors.
+- **Wire Specification (PCAA v0.2):** [docs/SPEC.md](docs/SPEC.md) — canonical JSON schemas, audience/action-hash/TTL binding, WebAuthn L3, GitHub OIDC/JWKS, `revoked_kids` & `SignedKeySet`, bilateral receipts, and Ed25519 test vectors.
 - **Architecture & Pivot Notes:** [docs/PLAN.md](docs/PLAN.md)
-- **Node.js WASM SDK & MCP Receiver:** [wasm-sdk/](wasm-sdk/) (`624 KiB` `qadar_core_bg.wasm`)
+- **Node.js WASM SDK & MCP Middleware:** [wasm-sdk/](wasm-sdk/) (`813 KiB` `qadar_core_bg.wasm`)
 - **Security, Contributing & Releases:** [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
 - **Legacy Archive:** Previous ToolGuard v1.3 MCP proxy & offline taint codebase is preserved on tag `archive/v1.3-toolguard-qadar`.
 

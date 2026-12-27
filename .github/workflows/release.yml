@@ -136,8 +136,8 @@ jobs:
           "$VENV_PIP" install --no-index --find-links dist --force-reinstall --no-deps qadar
           (
             cd "$RUNNER_TEMP"
-            "$VENV_PY" -c "import qadar_core; assert qadar_core.__version__ == '0.2.0'; print('standalone ok', qadar_core.__version__)"
-            "$VENV_PY" -c "import os, qadar, qadar.qadar_core as nc, qadar._native as nv, qadar_core; assert qadar.__version__ == '0.2.0' == nc.__version__ == nv.__version__ == qadar_core.__version__; ws = os.path.realpath(os.environ['GITHUB_WORKSPACE']); assert not os.path.realpath(nc.__file__).startswith(ws); print('unified ok', nc.__file__)"
+            "$VENV_PY" -c "import qadar_core; assert qadar_core.__version__ == '0.3.0'; print('standalone ok', qadar_core.__version__)"
+            "$VENV_PY" -c "import os, qadar, qadar.qadar_core as nc, qadar._native as nv, qadar_core; assert qadar.__version__ == '0.3.0' == nc.__version__ == nv.__version__ == qadar_core.__version__; ws = os.path.realpath(os.environ['GITHUB_WORKSPACE']); assert not os.path.realpath(nc.__file__).startswith(ws); print('unified ok', nc.__file__)"
           )
 
   publish:

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "qadar"
-version = "0.2.0"
+version = "0.3.0"
 description = "Deterministic Past-Time FO-LTL temporal verifier for multi-step AI agent trajectories (Rust + Kani + PyO3)."
 readme = "README.md"
 requires-python = ">=3.10,<3.14"

@@ -1,6 +1,6 @@
 {
   "name": "@qadar/wasm-sdk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency Node.js/WASM runtime and MCP Proof-Carrying Action verifier backed by qadar-core",
   "type": "module",
   "types": "./src/index.d.ts",

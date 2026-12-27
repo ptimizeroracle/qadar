@@ -5,7 +5,7 @@
 # so Kani verifies the streaming automaton without crossing the FFI boundary.
 [package]
 name = "qadar-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.83"
 publish = false

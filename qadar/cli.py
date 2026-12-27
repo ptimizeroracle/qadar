@@ -30,6 +30,7 @@ from qadar.attester import attest_command, load_issuer_from_key_file, save_keypa
 from qadar.checker import check_file
 from qadar.ir import TraceParseError
 from qadar.mcp_wrap import run_mcp_wrap
+from qadar.oidc import build_oidc_attestation, fetch_github_actions_oidc_jwt
 from qadar.pca import ProofBundle, compute_action_hash
 from qadar.webauthn import WebAuthnApprovalServer, build_approval_payload
 
@@ -276,6 +277,72 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=300.0,
         help="Seconds to wait for Touch ID / Passkey registration (default: 300).",
+    )
+
+    attest_oidc_parser = subparsers.add_parser(
+        "attest-oidc",
+        help="Wrap a keyless GitHub Actions OIDC RS256 JWT into a ProofBundle attestation.",
+    )
+    attest_oidc_parser.add_argument(
+        "--issuer",
+        required=True,
+        help="Qadar issuer identifier matching receiver oidc_policies (e.g. ci-runner).",
+    )
+    attest_oidc_parser.add_argument(
+        "--predicate",
+        required=True,
+        help="Attestation predicate (e.g. tests_passed, build_verified).",
+    )
+    attest_oidc_parser.add_argument(
+        "--entity",
+        required=True,
+        help="Entity key bound into the attestation (e.g. payments).",
+    )
+    attest_oidc_parser.add_argument(
+        "--jwt-file",
+        default=None,
+        help="Path to a raw OIDC JWT file (omit inside GitHub Actions to fetch via ACTIONS_ID_TOKEN_REQUEST_URL).",
+    )
+    attest_oidc_parser.add_argument(
+        "--audience",
+        default=None,
+        help="OIDC audience requested from GitHub Actions when --jwt-file is omitted.",
+    )
+    attest_oidc_parser.add_argument(
+        "--state-hash",
+        default="",
+        help="Explicit state hash (defaults to the JWT 'sha' claim when omitted).",
+    )
+    attest_oidc_parser.add_argument(
+        "--run-id",
+        default=None,
+        help="Run identifier embedded in the attestation (default: auto-generated).",
+    )
+    attest_oidc_parser.add_argument(
+        "--seq",
+        type=int,
+        default=1,
+        help="Logical sequence number for the attestation (default: 1).",
+    )
+    attest_oidc_parser.add_argument(
+        "--action-hash",
+        default=None,
+        help="Explicit target action hash bound into the attestation.",
+    )
+    attest_oidc_parser.add_argument(
+        "--action-json",
+        default=None,
+        help="JSON object of action parameters to hash canonically into action_hash.",
+    )
+    attest_oidc_parser.add_argument(
+        "--aud",
+        default="",
+        help="PCAA v0.2 attestation audience scope matching receiver expected_aud.",
+    )
+    attest_oidc_parser.add_argument(
+        "--out",
+        default=None,
+        help="Path to write or append the attestation into a ProofBundle JSON file.",
     )
 
     mcp_wrap_parser = subparsers.add_parser(
@@ -627,6 +694,71 @@ def _handle_enroll_passkey(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_attest_oidc(args: argparse.Namespace) -> int:
+    try:
+        resolved_action_hash = _resolve_action_hash_flags(args.action_hash, args.action_json)
+    except ValueError as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        if args.jwt_file is not None:
+            raw_jwt = Path(args.jwt_file).read_text(encoding="utf-8").strip()
+        else:
+            audience = args.audience or args.aud
+            if not audience:
+                print(
+                    "qadar: error: specify --jwt-file or --audience (or --aud) for GitHub Actions OIDC fetch",
+                    file=sys.stderr,
+                )
+                return 2
+            raw_jwt = fetch_github_actions_oidc_jwt(audience=audience)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    run_id = args.run_id if args.run_id is not None else f"oidc-{secrets.token_hex(8)}"
+    try:
+        envelope = build_oidc_attestation(
+            raw_jwt,
+            issuer=args.issuer,
+            predicate=args.predicate,
+            entity_key=args.entity,
+            state_hash=args.state_hash,
+            run_id=run_id,
+            seq=args.seq,
+            aud=args.aud,
+            action_hash=resolved_action_hash,
+        )
+    except ValueError as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.out is not None:
+        try:
+            _write_attestation_bundle(Path(args.out), envelope)
+        except (ValueError, OSError) as exc:
+            print(f"qadar: error: {exc}", file=sys.stderr)
+            return 2
+
+    # Never echo the raw OIDC JWT to stdout/stderr summary logs (GHSA-f9f8-rm49-7jv2).
+    summary: dict[str, Any] = {
+        "alg": envelope["alg"],
+        "attested": True,
+        "entity_key": envelope["payload"]["entity_key"],
+        "exp": envelope["payload"]["exp"],
+        "issuer": envelope["payload"]["issuer"],
+        "kid": envelope["kid"],
+        "nonce": envelope["payload"]["nonce"],
+        "predicate": envelope["payload"]["predicate"],
+        "state_hash": envelope["payload"]["state_hash"],
+    }
+    if args.out is not None:
+        summary["out"] = str(Path(args.out))
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
 def _handle_mcp_wrap(args: argparse.Namespace) -> int:
     cmd = list(args.cmd)
     if cmd and cmd[0] == "--":
@@ -665,6 +797,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _handle_approve(args)
     if args.command == "enroll-passkey":
         return _handle_enroll_passkey(args)
+    if args.command == "attest-oidc":
+        return _handle_attest_oidc(args)
     if args.command == "mcp-wrap":
         return _handle_mcp_wrap(args)
 

@@ -101,6 +101,9 @@ export function createMcpHandler({
   expectedAud = "",
   maxTtlSecs = null,
   nonceStore = null,
+  revokedKids = [],
+  oidcPolicies = {},
+  jwksSnapshots = {},
 }) {
   const guard = new QadarWasmGuard({
     trustedIssuers,
@@ -109,6 +112,9 @@ export function createMcpHandler({
     expectedAud,
     maxTtlSecs,
     nonceStore,
+    revokedKids,
+    oidcPolicies,
+    jwksSnapshots,
   });
   const version = wasmVersion();
 

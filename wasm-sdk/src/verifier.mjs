@@ -334,6 +334,90 @@ export function evaluateTrace(events, rules) {
 }
 
 /**
+ * Verify a GitHub Actions OIDC RS256 JWT against a pinned JWKS snapshot and
+ * GithubOidcPolicy in WebAssembly.
+ *
+ * @param {string} rawJwt
+ * @param {string | Record<string, unknown>} jwksSnapshot
+ * @param {string | Record<string, unknown>} oidcPolicy
+ * @param {number | bigint} nowEpoch
+ * @param {string[] | null} [revokedKids]
+ * @param {string} [issuerAlias]
+ * @returns {{ valid: boolean, claims: Record<string, unknown> | null, error: string | null }}
+ */
+export function verifyOidcJwt(
+  rawJwt,
+  jwksSnapshot,
+  oidcPolicy,
+  nowEpoch,
+  revokedKids = null,
+  issuerAlias = "",
+) {
+  if (typeof rawJwt !== "string") {
+    return { valid: false, claims: null, error: "invalid rawJwt: expected string" };
+  }
+  let snapshotJson;
+  let policyJson;
+  try {
+    snapshotJson = typeof jwksSnapshot === "string" ? jwksSnapshot : JSON.stringify(jwksSnapshot);
+    policyJson = typeof oidcPolicy === "string" ? oidcPolicy : JSON.stringify(oidcPolicy);
+  } catch (err) {
+    return { valid: false, claims: null, error: `invalid OIDC JSON input: ${err.message}` };
+  }
+  let epochBigInt;
+  try {
+    epochBigInt = toU64BigInt(nowEpoch, "nowEpoch");
+  } catch (err) {
+    return { valid: false, claims: null, error: err.message };
+  }
+  const revokedJson =
+    revokedKids === null || revokedKids === undefined
+      ? undefined
+      : JSON.stringify(revokedKids.map((k) => String(k)));
+  const raw = qadarCore.wasm_verify_oidc_jwt_json(
+    rawJwt,
+    snapshotJson,
+    policyJson,
+    epochBigInt,
+    revokedJson,
+    issuerAlias ? String(issuerAlias) : undefined,
+  );
+  return JSON.parse(raw);
+}
+
+/**
+ * Verify an Ed25519-signed dynamic key-set & revocation snapshot in WebAssembly.
+ *
+ * @param {string | Record<string, unknown>} signedKeySet
+ * @param {string} authorityPubkeyHex
+ * @param {number | bigint} nowEpoch
+ * @returns {{ valid: boolean, error: string | null }}
+ */
+export function verifySignedKeySet(signedKeySet, authorityPubkeyHex, nowEpoch) {
+  if (typeof authorityPubkeyHex !== "string") {
+    return { valid: false, error: "invalid authorityPubkeyHex: expected string" };
+  }
+  let keySetJson;
+  try {
+    keySetJson = typeof signedKeySet === "string" ? signedKeySet : JSON.stringify(signedKeySet);
+  } catch (err) {
+    return { valid: false, error: `invalid signedKeySet: ${err.message}` };
+  }
+  let epochBigInt;
+  try {
+    epochBigInt = toU64BigInt(nowEpoch, "nowEpoch");
+  } catch (err) {
+    return { valid: false, error: err.message };
+  }
+  const raw = qadarCore.wasm_verify_signed_key_set_json(
+    keySetJson,
+    authorityPubkeyHex,
+    epochBigInt,
+  );
+  return JSON.parse(raw);
+}
+
+/**
  * Receiver-side stateful Proof-Carrying Action guard backed by qadar-core WASM.
  *
  * Pins trusted issuer Ed25519 / P-256 public keys, tracks consumed
@@ -362,6 +446,9 @@ export class QadarWasmGuard {
     expectedAud = "",
     maxTtlSecs = null,
     nonceStore = null,
+    revokedKids = [],
+    oidcPolicies = {},
+    jwksSnapshots = {},
   } = {}) {
     if (!isPlainObject(trustedIssuers)) {
       throw new TypeError("trustedIssuers must be a plain object mapping issuerId -> pubkeyHex");
@@ -374,6 +461,15 @@ export class QadarWasmGuard {
     }
     if (maxTtlSecs !== null && maxTtlSecs !== undefined) {
       toU64BigInt(maxTtlSecs, "maxTtlSecs");
+    }
+    if (!Array.isArray(revokedKids)) {
+      throw new TypeError("revokedKids must be an array of strings");
+    }
+    if (!isPlainObject(oidcPolicies)) {
+      throw new TypeError("oidcPolicies must be a plain object mapping issuer -> GithubOidcPolicy");
+    }
+    if (!isPlainObject(jwksSnapshots)) {
+      throw new TypeError("jwksSnapshots must be a plain object mapping issuer -> JwksSnapshot");
     }
     if (
       nonceStore !== null &&
@@ -397,6 +493,14 @@ export class QadarWasmGuard {
     /** @type {number | null} */
     this.maxTtlSecs =
       maxTtlSecs === null || maxTtlSecs === undefined ? null : Number(toU64BigInt(maxTtlSecs, "maxTtlSecs"));
+    /** @type {Set<string>} */
+    this.revokedKids = new Set(revokedKids.map((k) => String(k).trim()).filter(Boolean));
+    /** @type {Record<string, Record<string, unknown>>} */
+    this.oidcPolicies = structuredClone(oidcPolicies);
+    /** @type {Record<string, Record<string, unknown>>} */
+    this.jwksSnapshots = structuredClone(jwksSnapshots);
+    /** @type {Map<string, number>} */
+    this._lastKeySetSeq = new Map();
     /** @type {Map<string, [string, string, number]>} */
     this._consumedNonces = new Map();
     this._nonceStore = nonceStore ?? {
@@ -428,6 +532,44 @@ export class QadarWasmGuard {
    */
   get consumedNonces() {
     return [...this._consumedNonces.values()].map(([iss, nonce]) => [iss, nonce]);
+  }
+
+  /**
+   * Verify and apply an Ed25519-signed dynamic key-set & revocation snapshot.
+   *
+   * @param {Record<string, unknown>} signedKeySet
+   * @param {string} authorityPubkeyHex
+   * @param {number | bigint} [nowEpoch]
+   * @returns {{ valid: boolean, error: string | null }}
+   */
+  applySignedKeySet(signedKeySet, authorityPubkeyHex, nowEpoch = Math.floor(Date.now() / 1000)) {
+    const status = verifySignedKeySet(signedKeySet, authorityPubkeyHex, nowEpoch);
+    if (!status.valid) {
+      return status;
+    }
+    const payload = signedKeySet?.payload;
+    if (!isPlainObject(payload)) {
+      return { valid: false, error: "signedKeySet missing payload object" };
+    }
+    const authorityId = String(payload.issuer ?? "");
+    const seq = Number(payload.seq ?? 0);
+    const prevSeq = this._lastKeySetSeq.get(authorityId);
+    if (prevSeq !== undefined && seq <= prevSeq) {
+      return { valid: false, error: `stale signed key set seq=${seq} <= last_applied=${prevSeq}` };
+    }
+    if (isPlainObject(payload.trusted_issuers)) {
+      for (const [k, v] of Object.entries(payload.trusted_issuers)) {
+        this.trustedIssuers[String(k)] = String(v);
+      }
+    }
+    if (Array.isArray(payload.revoked_kids)) {
+      for (const kid of payload.revoked_kids) {
+        const cleaned = String(kid).trim();
+        if (cleaned) this.revokedKids.add(cleaned);
+      }
+    }
+    this._lastKeySetSeq.set(authorityId, seq);
+    return { valid: true, error: null };
   }
 
   /**
@@ -464,6 +606,8 @@ export class QadarWasmGuard {
     webauthnPolicy = undefined,
     expectedAud = undefined,
     maxTtlSecs = undefined,
+    revokedKids = undefined,
+    jwksSnapshots = undefined,
   }) {
     const failClosed = (ruleId, message) => ({
       allowed: false,
@@ -584,6 +728,29 @@ export class QadarWasmGuard {
     }
     if (effectiveMaxTtl !== null) {
       request.max_ttl_secs = effectiveMaxTtl;
+    }
+
+    const effectiveRevoked = new Set(this.revokedKids);
+    if (Array.isArray(revokedKids)) {
+      for (const k of revokedKids) {
+        const cleaned = String(k).trim();
+        if (cleaned) effectiveRevoked.add(cleaned);
+      }
+    }
+    if (effectiveRevoked.size > 0) {
+      request.revoked_kids = [...effectiveRevoked].sort();
+    }
+    if (Object.keys(this.oidcPolicies).length > 0) {
+      request.oidc_policies = this.oidcPolicies;
+    }
+    const effectiveJwks = { ...this.jwksSnapshots };
+    if (isPlainObject(jwksSnapshots)) {
+      for (const [k, v] of Object.entries(jwksSnapshots)) {
+        effectiveJwks[String(k)] = v;
+      }
+    }
+    if (Object.keys(effectiveJwks).length > 0) {
+      request.jwks_snapshots = effectiveJwks;
     }
 
     let rawOutcome;

@@ -16,8 +16,13 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::attestation::{verify_attestation_with_policy, AttestationError, SignedAttestation};
+use crate::attestation::{
+    verify_attestation_with_policy, AttestationError, SignedAttestation, ALG_GITHUB_OIDC_RS256,
+};
 use crate::ir::{CanonicalEvent, EventKind, EventStatus, TrustTier};
+use crate::oidc::{
+    is_kid_revoked, verify_github_oidc_jwt, GithubOidcPolicy, JwksSnapshot, OidcError,
+};
 use crate::temporal::{evaluate_trace_rules, RuleSpec, RuleViolation};
 use crate::webauthn::WebAuthnPolicy;
 
@@ -77,6 +82,20 @@ pub struct VerifyActionRequest {
     /// Prevents over-long attestations from bloating replay-store retention windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ttl_secs: Option<u64>,
+    /// Optional explicit key revocation list (`<issuer>#<kid>`, bare `<kid>`, or
+    /// `<issuer>` for kid-less legacy keys). Checked fail-closed BEFORE trusting
+    /// any Ed25519, WebAuthn, or GitHub OIDC attestation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked_kids: Vec<String>,
+    /// Optional GitHub Actions OIDC issuer policies keyed by attestation `issuer`
+    /// (e.g., `"ci-runner"` -> `GithubOidcPolicy`). Enables keyless CI proofs via
+    /// `alg == "github-oidc-rs256"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub oidc_policies: BTreeMap<String, GithubOidcPolicy>,
+    /// Optional time-bounded JWKS snapshots keyed by attestation `issuer` or
+    /// canonical OIDC issuer URL (`https://token.actions.githubusercontent.com`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub jwks_snapshots: BTreeMap<String, JwksSnapshot>,
 }
 
 /// Record of an attestation rejected during cryptographic/freshness validation.
@@ -102,6 +121,7 @@ pub struct VerifyOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionRejection {
     UnknownIssuer,
+    KeyRevoked,
     EmptyNonce,
     InvalidSignature,
     AudienceMismatch,
@@ -117,6 +137,7 @@ impl AdmissionRejection {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::UnknownIssuer => "unknown_issuer",
+            Self::KeyRevoked => "key_revoked",
             Self::EmptyNonce => "empty_nonce",
             Self::InvalidSignature => "invalid_signature",
             Self::AudienceMismatch => "audience_mismatch",
@@ -132,14 +153,15 @@ impl AdmissionRejection {
 /// Pure, allocation-free authorization-gate kernel for attestation admission.
 ///
 /// Strictly fail-closed: returns `Ok(())` if and only if every precondition
-/// holds simultaneously (trusted issuer, non-empty non-replayed nonce, valid
-/// signature, matching audience, `exp > now_epoch`, remaining TTL within
-/// `max_ttl_secs` when `max_ttl_active` is `true`, matching `action_hash`
-/// whenever `action_hash_required` is `true`, and matching `state_hash`
-/// whenever `state_hash_required` is `true`).
+/// holds simultaneously (trusted issuer, key not revoked, non-empty
+/// non-replayed nonce, valid signature, matching audience, `exp > now_epoch`,
+/// remaining TTL within `max_ttl_secs` when `max_ttl_active` is `true`,
+/// matching `action_hash` whenever `action_hash_required` is `true`, and
+/// matching `state_hash` whenever `state_hash_required` is `true`).
 #[allow(clippy::too_many_arguments)]
 pub const fn evaluate_attestation_admission(
     issuer_trusted: bool,
+    key_revoked: bool,
     sig_valid: bool,
     exp: u64,
     now_epoch: u64,
@@ -155,6 +177,9 @@ pub const fn evaluate_attestation_admission(
 ) -> Result<(), AdmissionRejection> {
     if !issuer_trusted {
         return Err(AdmissionRejection::UnknownIssuer);
+    }
+    if key_revoked {
+        return Err(AdmissionRejection::KeyRevoked);
     }
     if !nonce_present {
         return Err(AdmissionRejection::EmptyNonce);
@@ -209,39 +234,135 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
         let issuer = &att.payload.issuer;
         let predicate = &att.payload.predicate;
         let nonce = &att.payload.nonce;
-
-        // Key rotation lookup: if `att.kid` is non-empty, require an exact
-        // `<issuer>#<kid>` entry in `trusted_issuers` (never silently falling
-        // back to `<issuer>`). Fall back to `<issuer>` ONLY when `att.kid` is empty.
-        let lookup_key = if !att.kid.is_empty() {
-            format!("{issuer}#{}", att.kid)
-        } else {
-            issuer.clone()
-        };
-        let expected_pubkey_hex = req.trusted_issuers.get(&lookup_key);
-        let issuer_trusted = expected_pubkey_hex.is_some();
         let nonce_present = !nonce.trim().is_empty();
 
-        // Cryptographic signature verification (only invoked when issuer is
-        // pinned and nonce is non-empty; expiry is checked by the kernel gate).
-        let (sig_valid, crypto_error_detail) = if let Some(pk) = expected_pubkey_hex {
-            if nonce_present {
-                match verify_attestation_with_policy(
-                    att,
-                    pk,
-                    req.now_epoch,
-                    req.webauthn_policy.as_ref(),
-                ) {
-                    Ok(()) | Err(AttestationError::Expired { .. }) => (true, None),
-                    Err(AttestationError::SignatureVerificationFailed) => (false, None),
-                    Err(other) => (false, Some(other.to_string())),
+        let (issuer_trusted, key_revoked, sig_valid, crypto_error_detail) =
+            if att.alg == ALG_GITHUB_OIDC_RS256 {
+                let policy = req.oidc_policies.get(issuer);
+                let trusted = policy.is_some();
+                let envelope_revoked = if !att.kid.is_empty() {
+                    is_kid_revoked(&req.revoked_kids, issuer, &att.kid)
+                } else {
+                    req.revoked_kids.iter().any(|r| r.trim() == issuer)
+                };
+                if let Some(pol) = policy {
+                    if envelope_revoked {
+                        (true, true, false, None)
+                    } else if !nonce_present {
+                        (true, false, false, None)
+                    } else if let Some(jwt) = att.oidc_jwt.as_deref() {
+                        let snapshot = req
+                            .jwks_snapshots
+                            .get(issuer)
+                            .or_else(|| req.jwks_snapshots.get(&pol.expected_issuer));
+                        if let Some(snap) = snapshot {
+                            match verify_github_oidc_jwt(
+                                jwt,
+                                snap,
+                                pol,
+                                req.now_epoch,
+                                &req.revoked_kids,
+                                issuer,
+                            ) {
+                                Ok(verified) => {
+                                    let claims = verified.claims();
+                                    // Bind attestation metadata to verified OIDC JWT claims so an
+                                    // untrusted agent cannot forge nonce/jti, exp, kid, or commit sha.
+                                    if att.payload.nonce != claims.jti {
+                                        (
+                                            true,
+                                            false,
+                                            false,
+                                            Some("oidc_jti_nonce_mismatch".to_string()),
+                                        )
+                                    } else if att.payload.exp > claims.exp {
+                                        (
+                                            true,
+                                            false,
+                                            false,
+                                            Some("oidc_exp_exceeds_jwt".to_string()),
+                                        )
+                                    } else if !att.kid.is_empty() && att.kid != claims.kid {
+                                        (
+                                            true,
+                                            false,
+                                            false,
+                                            Some("oidc_kid_mismatch".to_string()),
+                                        )
+                                    } else if let Some(jwt_sha) = claims.sha.as_deref() {
+                                        if !att.payload.state_hash.is_empty()
+                                            && att.payload.state_hash != jwt_sha
+                                        {
+                                            (
+                                                true,
+                                                false,
+                                                false,
+                                                Some("oidc_sha_state_hash_mismatch".to_string()),
+                                            )
+                                        } else {
+                                            (true, false, true, None)
+                                        }
+                                    } else {
+                                        (true, false, true, None)
+                                    }
+                                }
+                                Err(OidcError::KeyRevoked) => (true, true, false, None),
+                                Err(err) => (true, false, false, Some(err.to_string())),
+                            }
+                        } else {
+                            (
+                                true,
+                                false,
+                                false,
+                                Some("missing_jwks_snapshot".to_string()),
+                            )
+                        }
+                    } else {
+                        (true, false, false, Some("missing_oidc_jwt".to_string()))
+                    }
+                } else {
+                    (trusted, false, false, None)
                 }
             } else {
-                (false, None)
-            }
-        } else {
-            (false, None)
-        };
+                // Key rotation lookup: if `att.kid` is non-empty, require an exact
+                // `<issuer>#<kid>` entry in `trusted_issuers` (never silently falling
+                // back to `<issuer>`). Fall back to `<issuer>` ONLY when `att.kid` is empty.
+                let lookup_key = if !att.kid.is_empty() {
+                    format!("{issuer}#{}", att.kid)
+                } else {
+                    issuer.clone()
+                };
+                let expected_pubkey_hex = req.trusted_issuers.get(&lookup_key);
+                let trusted = expected_pubkey_hex.is_some();
+                let revoked = if !att.kid.is_empty() {
+                    is_kid_revoked(&req.revoked_kids, issuer, &att.kid)
+                } else {
+                    req.revoked_kids.iter().any(|r| r.trim() == issuer)
+                };
+
+                // Cryptographic signature verification (only invoked when issuer is
+                // pinned, key is not revoked, and nonce is non-empty; expiry is
+                // checked by the kernel gate).
+                let (sig_ok, err_detail) = if let Some(pk) = expected_pubkey_hex {
+                    if !revoked && nonce_present {
+                        match verify_attestation_with_policy(
+                            att,
+                            pk,
+                            req.now_epoch,
+                            req.webauthn_policy.as_ref(),
+                        ) {
+                            Ok(()) | Err(AttestationError::Expired { .. }) => (true, None),
+                            Err(AttestationError::SignatureVerificationFailed) => (false, None),
+                            Err(other) => (false, Some(other.to_string())),
+                        }
+                    } else {
+                        (false, None)
+                    }
+                } else {
+                    (false, None)
+                };
+                (trusted, revoked, sig_ok, err_detail)
+            };
 
         let nonce_key = (issuer.clone(), nonce.clone());
         let nonce_replayed = seen_nonces.contains(&nonce_key);
@@ -251,6 +372,7 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
 
         if let Err(rej) = evaluate_attestation_admission(
             issuer_trusted,
+            key_revoked,
             sig_valid,
             att.payload.exp,
             req.now_epoch,
@@ -330,6 +452,7 @@ pub fn verify_action(req: &VerifyActionRequest) -> VerifyOutcome {
                 !target_action_hash.is_empty() && ev_action_hash.as_str() == target_action_hash;
             if evaluate_attestation_admission(
                 true,
+                false,
                 true,
                 ev.ts_epoch,
                 req.now_epoch,
@@ -522,6 +645,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
 
         let out = verify_action(&req);
@@ -580,6 +706,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
 
         let out = verify_action(&req);
@@ -636,6 +765,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
 
         let out = verify_action(&req);
@@ -697,6 +829,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
 
         let out = verify_action(&req);
@@ -757,6 +892,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
         let out_ok = verify_action(&req_ok);
         assert!(out_ok.allowed);
@@ -793,6 +931,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
         let out_bad = verify_action(&req_bad);
         assert!(!out_bad.allowed);
@@ -848,6 +989,7 @@ mod tests {
             alg: ALG_WEBAUTHN_ES256.to_string(),
             kid: "yubikey-1".to_string(),
             webauthn: Some(assertion),
+            oidc_jwt: None,
         };
 
         let policy = WebAuthnPolicy::new("qadar.local", vec!["https://qadar.local".to_string()]);
@@ -883,6 +1025,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
         let out_missing = verify_action(&req_missing_policy);
         assert!(!out_missing.allowed);
@@ -921,6 +1066,9 @@ mod tests {
             webauthn_policy: Some(policy.clone()),
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
 
         let out = verify_action(&req);
@@ -960,6 +1108,9 @@ mod tests {
             webauthn_policy: Some(policy),
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
         let out_tampered = verify_action(&req_tampered);
         assert!(!out_tampered.allowed);
@@ -1015,6 +1166,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: "https://deploy.prod".to_string(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
         assert!(verify_action(&req_ok).allowed);
 
@@ -1119,6 +1273,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
 
         // 1. Exact matching action_hash -> ALLOWED.
@@ -1189,6 +1346,9 @@ mod tests {
             webauthn_policy: None,
             expected_aud: String::new(),
             max_ttl_secs: Some(cap),
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
         };
         assert!(verify_action(&req_boundary).allowed);
 
@@ -1222,5 +1382,241 @@ mod tests {
         assert!(!out_over.allowed);
         assert_eq!(out_over.rejected_attestations.len(), 1);
         assert_eq!(out_over.rejected_attestations[0].reason, "ttl_exceeded");
+    }
+
+    #[test]
+    fn revoked_kids_blocks_ed25519_and_oidc_keys_fail_closed() {
+        let (ci_sk, ci_pk) = generate_keypair();
+        let (hu_sk, hu_pk) = generate_keypair();
+        let mut trusted = BTreeMap::new();
+        trusted.insert("ci-runner#ci-k1".to_string(), ci_pk);
+        trusted.insert("human-approver#hu-k1".to_string(), hu_pk);
+
+        let mut ci_att = mk_att(AttSpec {
+            sk: &ci_sk,
+            issuer: "ci-runner",
+            predicate: "tests_passed",
+            entity_key: "payments",
+            state_hash: "sha:rev1",
+            seq: 1,
+            exp: 2_000_000_000,
+            nonce: "n-rev-1",
+        });
+        ci_att.kid = "ci-k1".to_string();
+
+        let mut hu_att = mk_att(AttSpec {
+            sk: &hu_sk,
+            issuer: "human-approver",
+            predicate: "human_approved",
+            entity_key: "payments",
+            state_hash: "sha:rev1",
+            seq: 2,
+            exp: 2_000_000_000,
+            nonce: "n-rev-2",
+        });
+        hu_att.kid = "hu-k1".to_string();
+
+        let base = VerifyActionRequest {
+            trusted_issuers: trusted,
+            attestations: vec![ci_att, hu_att],
+            target_action: TargetAction {
+                tool: "deploy.prod".to_string(),
+                entity_key: "payments".to_string(),
+                state_hash: "sha:rev1".to_string(),
+                run_id: "r1".to_string(),
+                event_id: "deploy-rev".to_string(),
+                action_hash: String::new(),
+            },
+            rules: vec![deploy_rule()],
+            now_epoch: 1_765_000_000,
+            consumed_nonces: vec![],
+            context_events: vec![],
+            webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::new(),
+            jwks_snapshots: BTreeMap::new(),
+        };
+        assert!(verify_action(&base).allowed);
+
+        // Scoped <issuer>#<kid> revocation fails closed with key_revoked.
+        let scoped_revoked = VerifyActionRequest {
+            revoked_kids: vec!["human-approver#hu-k1".to_string()],
+            ..base.clone()
+        };
+        let out_scoped = verify_action(&scoped_revoked);
+        assert!(!out_scoped.allowed);
+        assert_eq!(out_scoped.rejected_attestations.len(), 1);
+        assert_eq!(out_scoped.rejected_attestations[0].reason, "key_revoked");
+
+        // Bare <kid> revocation also fails closed with key_revoked.
+        let bare_revoked = VerifyActionRequest {
+            revoked_kids: vec!["ci-k1".to_string()],
+            ..base
+        };
+        let out_bare = verify_action(&bare_revoked);
+        assert!(!out_bare.allowed);
+        assert_eq!(out_bare.rejected_attestations.len(), 1);
+        assert_eq!(out_bare.rejected_attestations[0].reason, "key_revoked");
+    }
+
+    #[test]
+    fn keyless_github_oidc_rs256_attestation_end_to_end_and_binding_checks() {
+        use crate::oidc::{GithubOidcPolicy, JwkKey, JwksSnapshot, GITHUB_OIDC_ISS};
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        use rand_core::OsRng;
+        use rsa::pkcs1v15::SigningKey as RsaSigningKey;
+        use rsa::sha2::Sha256 as RsaSha256;
+        use rsa::signature::{SignatureEncoding, Signer as RsaSigner};
+        use rsa::traits::PublicKeyParts;
+        use rsa::{RsaPrivateKey, RsaPublicKey};
+
+        let (hu_sk, hu_pk) = generate_keypair();
+        let mut trusted = BTreeMap::new();
+        trusted.insert("human-approver".to_string(), hu_pk);
+
+        let rsa_sk = RsaPrivateKey::new(&mut OsRng, 2048).expect("rsa keygen");
+        let rsa_pk = RsaPublicKey::from(&rsa_sk);
+        let jwk = JwkKey {
+            kid: "gh-ci-2026".to_string(),
+            kty: "RSA".to_string(),
+            alg: Some("RS256".to_string()),
+            key_use: Some("sig".to_string()),
+            n: URL_SAFE_NO_PAD.encode(rsa_pk.n().to_bytes_be()),
+            e: URL_SAFE_NO_PAD.encode(rsa_pk.e().to_bytes_be()),
+        };
+
+        let now = 1_900_000_050u64;
+        let hdr_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT","kid":"gh-ci-2026"}"#);
+        let pay_b64 = URL_SAFE_NO_PAD.encode(
+            br#"{"iss":"https://token.actions.githubusercontent.com","aud":"https://qadar.prod/deploy","sub":"repo:ptimizeroracle@123/qadar@456:ref:refs/heads/master","jti":"oidc-jti-42","exp":1900000300,"nbf":1900000000,"iat":1900000000,"repository":"ptimizeroracle/qadar","repository_id":"456","repository_owner":"ptimizeroracle","repository_owner_id":"123","ref":"refs/heads/master","sha":"abc1234567890","job_workflow_ref":"ptimizeroracle/qadar/.github/workflows/ci.yml@refs/heads/master"}"#,
+        );
+        let signing_input = format!("{hdr_b64}.{pay_b64}");
+        let sig = RsaSigningKey::<RsaSha256>::new(rsa_sk).sign(signing_input.as_bytes());
+        let jwt = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()));
+
+        let oidc_att = SignedAttestation {
+            payload: AttestationPayload {
+                action_hash: String::new(),
+                aud: String::new(),
+                entity_key: "payments".to_string(),
+                exp: 1_900_000_300,
+                issuer: "ci-runner".to_string(),
+                nonce: "oidc-jti-42".to_string(),
+                predicate: "tests_passed".to_string(),
+                run_id: "gha-1".to_string(),
+                seq: 1,
+                state_hash: "abc1234567890".to_string(),
+                status: EventStatus::Ok,
+            },
+            signature_hex: String::new(),
+            alg: ALG_GITHUB_OIDC_RS256.to_string(),
+            kid: "gh-ci-2026".to_string(),
+            webauthn: None,
+            oidc_jwt: Some(jwt),
+        };
+        let hu_att = mk_att(AttSpec {
+            sk: &hu_sk,
+            issuer: "human-approver",
+            predicate: "human_approved",
+            entity_key: "payments",
+            state_hash: "abc1234567890",
+            seq: 2,
+            exp: 1_900_000_300,
+            nonce: "hu-1",
+        });
+
+        let policy = GithubOidcPolicy {
+            expected_aud: "https://qadar.prod/deploy".to_string(),
+            expected_issuer: GITHUB_OIDC_ISS.to_string(),
+            repository_owner: Some("ptimizeroracle".to_string()),
+            repository_owner_id: Some("123".to_string()),
+            repository_id: Some("456".to_string()),
+            repository: Some("ptimizeroracle/qadar".to_string()),
+            git_ref: Some("refs/heads/master".to_string()),
+            sha: Some("abc1234567890".to_string()),
+            job_workflow_ref: Some(
+                "ptimizeroracle/qadar/.github/workflows/ci.yml@refs/heads/master".to_string(),
+            ),
+            leeway_secs: 0,
+        };
+        let snap = JwksSnapshot {
+            issuer: GITHUB_OIDC_ISS.to_string(),
+            keys: vec![jwk],
+            expires_at: 1_900_003_600,
+        };
+
+        let req_ok = VerifyActionRequest {
+            trusted_issuers: trusted,
+            attestations: vec![oidc_att.clone(), hu_att.clone()],
+            target_action: TargetAction {
+                tool: "deploy.prod".to_string(),
+                entity_key: "payments".to_string(),
+                state_hash: "abc1234567890".to_string(),
+                run_id: "gha-1".to_string(),
+                event_id: "deploy-oidc".to_string(),
+                action_hash: String::new(),
+            },
+            rules: vec![deploy_rule()],
+            now_epoch: now,
+            consumed_nonces: vec![],
+            context_events: vec![],
+            webauthn_policy: None,
+            expected_aud: String::new(),
+            max_ttl_secs: None,
+            revoked_kids: vec![],
+            oidc_policies: BTreeMap::from([("ci-runner".to_string(), policy)]),
+            jwks_snapshots: BTreeMap::from([(GITHUB_OIDC_ISS.to_string(), snap)]),
+        };
+        assert!(verify_action(&req_ok).allowed);
+
+        // Tampered nonce != jti -> rejected (prevents replay-nonce rotation around a valid JWT).
+        let mut bad_nonce_att = oidc_att.clone();
+        bad_nonce_att.payload.nonce = "forged-nonce".to_string();
+        let out_bad_nonce = verify_action(&VerifyActionRequest {
+            attestations: vec![bad_nonce_att, hu_att.clone()],
+            ..req_ok.clone()
+        });
+        assert!(!out_bad_nonce.allowed);
+        assert_eq!(
+            out_bad_nonce.rejected_attestations[0].reason,
+            "oidc_jti_nonce_mismatch"
+        );
+
+        // Attestation exp > JWT exp -> rejected.
+        let mut bad_exp_att = oidc_att.clone();
+        bad_exp_att.payload.exp = 1_900_000_301;
+        let out_bad_exp = verify_action(&VerifyActionRequest {
+            attestations: vec![bad_exp_att, hu_att.clone()],
+            ..req_ok.clone()
+        });
+        assert!(!out_bad_exp.allowed);
+        assert_eq!(
+            out_bad_exp.rejected_attestations[0].reason,
+            "oidc_exp_exceeds_jwt"
+        );
+
+        // State hash != JWT sha -> rejected.
+        let mut bad_sha_att = oidc_att;
+        bad_sha_att.payload.state_hash = "different-commit-sha".to_string();
+        let out_bad_sha = verify_action(&VerifyActionRequest {
+            attestations: vec![bad_sha_att, hu_att],
+            ..req_ok.clone()
+        });
+        assert!(!out_bad_sha.allowed);
+        assert_eq!(
+            out_bad_sha.rejected_attestations[0].reason,
+            "oidc_sha_state_hash_mismatch"
+        );
+
+        // Revoked OIDC kid -> rejected with key_revoked.
+        let out_rev = verify_action(&VerifyActionRequest {
+            revoked_kids: vec!["gh-ci-2026".to_string()],
+            ..req_ok
+        });
+        assert!(!out_rev.allowed);
+        assert_eq!(out_rev.rejected_attestations[0].reason, "key_revoked");
     }
 }

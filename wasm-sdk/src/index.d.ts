@@ -21,9 +21,58 @@ export interface WebAuthnAssertion {
 export interface SignedAttestation {
   payload: AttestationPayload;
   signature_hex: string;
-  alg?: "" | "ed25519" | "webauthn-es256";
+  alg?: "" | "ed25519" | "webauthn-es256" | "github-oidc-rs256";
   kid?: string;
   webauthn?: WebAuthnAssertion | null;
+  oidc_jwt?: string | null;
+}
+
+export interface JwkKey {
+  kid: string;
+  kty: string;
+  alg?: string;
+  use?: string;
+  n: string;
+  e: string;
+}
+
+export interface JwksSnapshot {
+  issuer: string;
+  keys: JwkKey[];
+  expires_at: number;
+}
+
+export interface GithubOidcPolicy {
+  expected_aud: string;
+  expected_issuer?: string;
+  repository_owner?: string;
+  repository_owner_id?: string;
+  repository_id?: string;
+  repository?: string;
+  git_ref?: string;
+  sha?: string;
+  job_workflow_ref?: string;
+  leeway_secs?: number;
+}
+
+export interface KeySetPayload {
+  exp: number;
+  issued_at: number;
+  issuer: string;
+  revoked_kids: string[];
+  seq: number;
+  trusted_issuers: Record<string, string>;
+}
+
+export interface SignedKeySet {
+  payload: KeySetPayload;
+  signature_hex: string;
+}
+
+export interface VerifyOidcStatus {
+  valid: boolean;
+  claims: Record<string, unknown> | null;
+  error: string | null;
 }
 
 export interface ProofBundle {
@@ -92,6 +141,9 @@ export interface QadarWasmGuardOptions {
   expectedAud?: string;
   maxTtlSecs?: number | bigint | null;
   nonceStore?: NonceStoreAdapter | null;
+  revokedKids?: string[];
+  oidcPolicies?: Record<string, GithubOidcPolicy>;
+  jwksSnapshots?: Record<string, JwksSnapshot>;
 }
 
 export interface VerifyParams {
@@ -107,6 +159,8 @@ export interface VerifyParams {
   webauthnPolicy?: WebAuthnPolicy | null;
   expectedAud?: string;
   maxTtlSecs?: number | bigint | null;
+  revokedKids?: string[];
+  jwksSnapshots?: Record<string, JwksSnapshot>;
 }
 
 export function wasmVersion(): string;
@@ -132,6 +186,19 @@ export function evaluateTrace(
   events: Array<Record<string, unknown>> | string,
   rules: Array<Record<string, unknown>> | string,
 ): TraceEvalResult;
+export function verifyOidcJwt(
+  rawJwt: string,
+  jwksSnapshot: string | JwksSnapshot,
+  oidcPolicy: string | GithubOidcPolicy,
+  nowEpoch: number | bigint,
+  revokedKids?: string[] | null,
+  issuerAlias?: string,
+): VerifyOidcStatus;
+export function verifySignedKeySet(
+  signedKeySet: string | SignedKeySet,
+  authorityPubkeyHex: string,
+  nowEpoch: number | bigint,
+): VerifyStatus;
 
 export class QadarWasmGuard {
   trustedIssuers: Record<string, string>;
@@ -139,8 +206,16 @@ export class QadarWasmGuard {
   webauthnPolicy: Record<string, unknown> | null;
   expectedAud: string;
   maxTtlSecs: number | null;
+  revokedKids: Set<string>;
+  oidcPolicies: Record<string, GithubOidcPolicy>;
+  jwksSnapshots: Record<string, JwksSnapshot>;
   readonly consumedNonces: Array<[string, string]>;
   constructor(options?: QadarWasmGuardOptions);
+  applySignedKeySet(
+    signedKeySet: SignedKeySet,
+    authorityPubkeyHex: string,
+    nowEpoch?: number | bigint,
+  ): VerifyStatus;
   verify(params: VerifyParams): VerifyOutcome;
 }
 

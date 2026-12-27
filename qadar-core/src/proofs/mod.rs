@@ -325,6 +325,7 @@ fn proof_capacity_overflow_is_fail_closed() {
 #[kani::unwind(6)]
 fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
     let issuer_trusted: bool = kani::any();
+    let key_revoked: bool = kani::any();
     let sig_valid: bool = kani::any();
     let exp: u64 = kani::any();
     let now_epoch: u64 = kani::any();
@@ -340,6 +341,7 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
 
     let decision = evaluate_attestation_admission(
         issuer_trusted,
+        key_revoked,
         sig_valid,
         exp,
         now_epoch,
@@ -356,6 +358,7 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
 
     let ttl_ok = !max_ttl_active || (exp > now_epoch && (exp - now_epoch) <= max_ttl_secs);
     let all_preconditions_hold = issuer_trusted
+        && !key_revoked
         && sig_valid
         && aud_matches
         && (exp > now_epoch)
@@ -367,6 +370,7 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
 
     // Every single failure condition must fail closed (Err).
     if !issuer_trusted
+        || key_revoked
         || !sig_valid
         || !aud_matches
         || exp <= now_epoch
@@ -377,6 +381,11 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
         || (state_hash_required && !state_hash_matches)
     {
         assert!(decision.is_err());
+    }
+
+    // Revoked key on a trusted issuer MUST return Err(AdmissionRejection::KeyRevoked).
+    if issuer_trusted && key_revoked {
+        assert_eq!(decision, Err(crate::verify::AdmissionRejection::KeyRevoked));
     }
 
     // Exact biconditional: Ok(()) holds IFF every precondition holds simultaneously.
@@ -463,6 +472,7 @@ fn proof_verify_gate_fail_closed_and_cwe915_clamping() {
     // are genuinely reachable.
     kani::cover!(decision.is_ok() && v_att_target);
     kani::cover!(decision.is_err() && !v_att_target);
+    kani::cover!(matches!(decision, Err(crate::verify::AdmissionRejection::KeyRevoked)));
     kani::cover!(matches!(decision, Err(crate::verify::AdmissionRejection::AudienceMismatch)));
     kani::cover!(matches!(decision, Err(crate::verify::AdmissionRejection::TtlExceeded)));
     kani::cover!(matches!(decision, Err(crate::verify::AdmissionRejection::ActionHashMismatch)));

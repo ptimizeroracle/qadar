@@ -134,13 +134,40 @@ export interface NonceStoreAdapter {
   ): { ok: boolean; conflict?: [string, string] | null };
 }
 
+/** One admitted attestation nonce: `[issuer, nonce, exp]` (exp in Unix epoch seconds). */
+export type NonceEntry = [issuer: string, nonce: string, exp: number];
+
+/**
+ * Result of an atomic `ExternalNonceStore.claimBatch` call. `ok` is `true`
+ * only when the store claimed every entry atomically; on `ok: false` the store
+ * must hold zero entries of the batch and may report the conflicting pair.
+ */
+export interface BatchClaimResult {
+  ok: boolean;
+  conflict?: [string, string] | null;
+}
+
+/**
+ * External, possibly async, replay store shared by many processes or pods
+ * (e.g. Redis or PostgreSQL). `claimBatch` is the only replay authority: it
+ * must claim all entries of one bundle atomically, or none. A throw, a
+ * rejection, or any result other than `{ ok: true }` denies the action.
+ */
+export interface ExternalNonceStore {
+  claimBatch(
+    entries: NonceEntry[],
+    nowEpoch: number,
+  ): BatchClaimResult | Promise<BatchClaimResult>;
+  contains?(issuer: string, nonce: string, nowEpoch: number): boolean | Promise<boolean>;
+}
+
 export interface QadarWasmGuardOptions {
   trustedIssuers?: Record<string, string>;
   rules?: Array<Record<string, unknown>>;
   webauthnPolicy?: WebAuthnPolicy | null;
   expectedAud?: string;
   maxTtlSecs?: number | bigint | null;
-  nonceStore?: NonceStoreAdapter | null;
+  nonceStore?: NonceStoreAdapter | ExternalNonceStore | null;
   revokedKids?: string[];
   oidcPolicies?: Record<string, GithubOidcPolicy>;
   jwksSnapshots?: Record<string, JwksSnapshot>;
@@ -200,6 +227,11 @@ export function verifySignedKeySet(
   nowEpoch: number | bigint,
 ): VerifyStatus;
 
+/** Rule id of the denial that sync `verify()` returns when an external async store is set. */
+export const ASYNC_NONCE_STORE_RULE_ID: "async_nonce_store_requires_async_verify";
+/** True when `store` has a `claimBatch` function (external async store mode). */
+export function isExternalNonceStore(store: unknown): store is ExternalNonceStore;
+
 export class QadarWasmGuard {
   trustedIssuers: Record<string, string>;
   rules: Array<Record<string, unknown>>;
@@ -210,13 +242,28 @@ export class QadarWasmGuard {
   oidcPolicies: Record<string, GithubOidcPolicy>;
   jwksSnapshots: Record<string, JwksSnapshot>;
   readonly consumedNonces: Array<[string, string]>;
+  /** True when an `ExternalNonceStore` (`claimBatch`) is configured. */
+  readonly hasExternalNonceStore: boolean;
   constructor(options?: QadarWasmGuardOptions);
   applySignedKeySet(
     signedKeySet: SignedKeySet,
     authorityPubkeyHex: string,
     nowEpoch?: number | bigint,
   ): VerifyStatus;
+  /**
+   * Synchronous verification with the built-in or a `NonceStoreAdapter` store.
+   * With an `ExternalNonceStore` it always denies (rule id
+   * `async_nonce_store_requires_async_verify`); use `verifyAndClaimAsync`.
+   */
   verify(params: VerifyParams): VerifyOutcome;
+  /**
+   * Verify in WASM, then atomically claim all admitted nonces with one awaited
+   * `ExternalNonceStore.claimBatch` call. Without an external store it resolves
+   * to the same outcome as `verify`. Never rejects.
+   */
+  verifyAndClaimAsync(params: VerifyParams): Promise<VerifyOutcome>;
+  /** Alias of `verifyAndClaimAsync`. */
+  verifyAsync(params: VerifyParams): Promise<VerifyOutcome>;
 }
 
 export type FieldResolver =
@@ -264,3 +311,60 @@ export function wrapMcpServer<TServer extends Record<string, unknown>>(
   guard: QadarWasmGuard,
   toolConfigs: Record<string, Omit<GuardToolConfig, "tool"> & { tool?: string }>,
 ): TServer;
+
+/** JSON-RPC 2.0 error code returned when a tool call is denied (`ProofRejected`). */
+export const PROOF_REJECTED_CODE: -32001;
+/** Built-in `deploy.prod` Proof-Carrying Action rule used by `createMcpHandler`. */
+export const DEPLOY_PROD_RULE: Readonly<Record<string, unknown>>;
+
+export type JsonRpcId = string | number | null;
+
+export interface JsonRpcErrorObject {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+export interface JsonRpcSuccessResponse {
+  jsonrpc: "2.0";
+  id: JsonRpcId;
+  result: unknown;
+}
+
+export interface JsonRpcErrorResponse {
+  jsonrpc: "2.0";
+  id: JsonRpcId;
+  error: JsonRpcErrorObject;
+}
+
+export type JsonRpcResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
+
+export interface McpHandlerConfig {
+  trustedIssuers: Record<string, string>;
+  nowEpoch?: number | null;
+  rules?: Array<Record<string, unknown>>;
+  webauthnPolicy?: WebAuthnPolicy | null;
+  expectedAud?: string;
+  maxTtlSecs?: number | bigint | null;
+  nonceStore?: NonceStoreAdapter | ExternalNonceStore | null;
+  revokedKids?: string[];
+  oidcPolicies?: Record<string, GithubOidcPolicy>;
+  jwksSnapshots?: Record<string, JwksSnapshot>;
+}
+
+export type McpMessageHandler = (
+  msg: unknown,
+) => JsonRpcResponse | null | Promise<JsonRpcResponse | null>;
+
+/**
+ * Create a JSON-RPC 2.0 MCP receiver handler. With an `ExternalNonceStore` the
+ * handler returns a Promise (that never rejects) for every message; otherwise
+ * it returns its response synchronously.
+ */
+export function createMcpHandler(
+  config: McpHandlerConfig & { nonceStore: ExternalNonceStore },
+): (msg: unknown) => Promise<JsonRpcResponse | null>;
+export function createMcpHandler(
+  config: McpHandlerConfig & { nonceStore?: NonceStoreAdapter | null },
+): (msg: unknown) => JsonRpcResponse | null;
+export function createMcpHandler(config: McpHandlerConfig): McpMessageHandler;

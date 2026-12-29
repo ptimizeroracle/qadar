@@ -17,12 +17,14 @@ import functools
 import hashlib
 import inspect
 import json
+import logging
+import re
 import secrets
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeGuard, TypeVar, cast
 
 from qadar import _native as qadar_core
 from qadar.checker import RuleViolation
@@ -36,8 +38,15 @@ from qadar.oidc import (
     extract_unverified_jwt_kid,
     verify_signed_key_set,
 )
+from qadar.sinks import ReceiptSigner, ReceiptSink
 from qadar.store import InMemoryNonceStore, NonceStore
 from qadar.webauthn import WebAuthnPolicy, coerce_webauthn_policy_dict
+
+_LOGGER = logging.getLogger(__name__)
+
+GuardMode = Literal["enforce", "audit"]
+_GUARD_MODES: frozenset[str] = frozenset({"enforce", "audit"})
+_SIGNATURE_HEX_RE = re.compile(r"[0-9a-fA-F]{128}")
 
 
 @dataclass(frozen=True)
@@ -63,13 +72,25 @@ class RejectedAttestation:
 
 @dataclass(frozen=True)
 class Verdict:
-    """Structured authorization verdict returned by :meth:`ActionGuard.verify`."""
+    """Structured authorization verdict returned by :meth:`ActionGuard.verify`.
+
+    ``allowed`` is always the truthful verification result: it is ``False``
+    for every denied action, also when the guard runs in ``"audit"`` mode.
+    ``mode`` records the guard mode that produced the verdict and
+    :attr:`would_block` tells whether ``"enforce"`` mode blocks the action.
+    """
 
     allowed: bool
     violations: list[RuleViolation] = field(default_factory=list)
     rejected_attestations: list[RejectedAttestation] = field(default_factory=list)
     accepted_attestation_count: int = 0
     receipt: dict[str, Any] | None = None
+    mode: str = "enforce"
+
+    @property
+    def would_block(self) -> bool:
+        """``True`` when enforcement blocks this action (``not allowed``)."""
+        return not self.allowed
 
 
 def compute_action_hash(params: Mapping[str, Any]) -> str:
@@ -115,6 +136,53 @@ def verify_receipt(
     valid = bool(parsed.get("valid", False))
     error = parsed.get("error")
     return valid, (None if error is None else str(error))
+
+
+def canonical_receipt_payload_bytes(receipt_payload: Mapping[str, Any]) -> bytes:
+    """Return the exact bytes an Ed25519 receipt signature covers.
+
+    Sorted-key compact JSON in UTF-8, byte-identical to ``qadar_core``'s
+    ``canonical_receipt_bytes`` (``serde_json`` writes non-ASCII characters
+    as raw UTF-8, hence ``ensure_ascii=False``; for ASCII payloads this equals
+    ``json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")``).
+    """
+    return json.dumps(
+        dict(receipt_payload),
+        separators=(",", ":"),
+        sort_keys=True,
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+def _validate_signature_hex(raw_signature: object) -> str:
+    """Fail closed unless ``raw_signature`` is exactly 128 hex chars (64 bytes)."""
+    if not isinstance(raw_signature, str) or not _SIGNATURE_HEX_RE.fullmatch(raw_signature):
+        shown = len(raw_signature) if isinstance(raw_signature, str) else type(raw_signature)
+        raise ValueError(
+            f"receipt_signer must return a 128-char hex Ed25519 signature (64 bytes); got {shown!r}"
+        )
+    return raw_signature.lower()
+
+
+def _resolve_receipt_signer(
+    receipt_signer: ReceiptSigner | Callable[[bytes], str],
+) -> Callable[[bytes], str]:
+    sign_method = getattr(receipt_signer, "sign_receipt_bytes", None)
+    if callable(sign_method):
+        return cast(Callable[[bytes], str], sign_method)
+    if callable(receipt_signer):
+        return cast(Callable[[bytes], str], receipt_signer)
+    raise TypeError(
+        "receipt_signer must implement sign_receipt_bytes(bytes) -> str or be a callable"
+    )
+
+
+def _is_conflict_pair(value: object) -> TypeGuard[tuple[str, str] | list[str]]:
+    return (
+        isinstance(value, (tuple, list))
+        and len(value) == 2
+        and all(isinstance(item, str) and item for item in value)
+    )
 
 
 def _format_rejection_message(verdict: Verdict) -> str:
@@ -328,6 +396,23 @@ class ActionGuard:
     Pins trusted issuer Ed25519 public keys, enforces cross-call replay
     protection on ``(issuer, nonce)`` pairs, and delegates cryptographic and
     Past-Time FO-LTL verification directly to ``qadar_core.verify_action_json``.
+
+    Rollout and compliance options:
+
+    - ``mode``: ``"enforce"`` (default) blocks denied actions; ``"audit"``
+      (shadow mode) records truthful denied verdicts and receipts but lets
+      :meth:`require_proof`-wrapped callables run. Any other value raises
+      :class:`ValueError`.
+    - ``on_audit_violation(verdict)``: called once per denied call in audit
+      mode. Exceptions it raises are logged and contained.
+    - ``receipt_sink``: :class:`~qadar.sinks.ReceiptSink` receiving every
+      minted receipt (allowed or denied, both modes) after it is stored.
+      Exceptions it raises propagate from :meth:`verify`.
+    - ``receipt_signer``: KMS/HSM :class:`~qadar.sinks.ReceiptSigner` (or
+      ``Callable[[bytes], str]``) signing the canonical receipt payload bytes
+      instead of ``receiver_signing_key``; setting both raises
+      :class:`ValueError`, and a result that is not 128 hex chars raises
+      :class:`ValueError`.
     """
 
     def __init__(
@@ -345,7 +430,19 @@ class ActionGuard:
         oidc_policies: Mapping[str, GithubOidcPolicy | Mapping[str, Any]] | None = None,
         jwks_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
         jwks_provider: JwksCache | Mapping[str, JwksCache] | None = None,
+        mode: GuardMode = "enforce",
+        on_audit_violation: Callable[[Verdict], Any] | None = None,
+        receipt_sink: ReceiptSink | None = None,
+        receipt_signer: ReceiptSigner | Callable[[bytes], str] | None = None,
     ) -> None:
+        if not isinstance(mode, str) or mode not in _GUARD_MODES:
+            raise ValueError(f"mode must be 'enforce' or 'audit', got {mode!r}")
+        if on_audit_violation is not None and not callable(on_audit_violation):
+            raise TypeError("on_audit_violation must be callable or None")
+        if receipt_sink is not None and not callable(getattr(receipt_sink, "emit", None)):
+            raise TypeError("receipt_sink must provide a callable emit(receipt)")
+        if receipt_signer is not None and str(receiver_signing_key):
+            raise ValueError("specify at most one of receiver_signing_key or receipt_signer")
         if max_ttl_secs is not None and (
             isinstance(max_ttl_secs, bool) or not isinstance(max_ttl_secs, int) or max_ttl_secs < 0
         ):
@@ -383,6 +480,22 @@ class ActionGuard:
         elif jwks_provider is not None:
             raise TypeError("jwks_provider must be a JwksCache, mapping, or None")
         self._last_key_set_seq: dict[str, int] = {}
+        self._mode: GuardMode = mode
+        self._on_audit_violation: Callable[[Verdict], Any] | None = on_audit_violation
+        self._receipt_sink: ReceiptSink | None = receipt_sink
+        self._receipt_signer: Callable[[bytes], str] | None = (
+            None if receipt_signer is None else _resolve_receipt_signer(receipt_signer)
+        )
+
+    @property
+    def mode(self) -> GuardMode:
+        """Guard mode: ``"enforce"`` (block denied actions) or ``"audit"`` (record only)."""
+        return self._mode
+
+    @property
+    def receipt_sink(self) -> ReceiptSink | None:
+        """Configured :class:`~qadar.sinks.ReceiptSink`, or ``None``."""
+        return self._receipt_sink
 
     def apply_signed_key_set(
         self,
@@ -506,12 +619,22 @@ class ActionGuard:
             "tool": tool,
             "verdict_hash": verdict_hash,
         }
-        signed_json = qadar_core.sign_receipt_json(
-            self._receiver_signing_key,
-            json.dumps(receipt_payload, separators=(",", ":"), sort_keys=True),
-        )
-        signed_receipt: dict[str, Any] = json.loads(signed_json)
+        signed_receipt: dict[str, Any]
+        if self._receipt_signer is not None:
+            signature_hex = _validate_signature_hex(
+                self._receipt_signer(canonical_receipt_payload_bytes(receipt_payload))
+            )
+            signed_receipt = {"payload": receipt_payload, "signature_hex": signature_hex}
+        else:
+            signed_json = qadar_core.sign_receipt_json(
+                self._receiver_signing_key,
+                json.dumps(receipt_payload, separators=(",", ":"), sort_keys=True),
+            )
+            signed_receipt = json.loads(signed_json)
         self._nonce_store.store_receipt(receipt_nonce, signed_receipt, executed_at)
+        if self._receipt_sink is not None:
+            # Sink errors propagate to the caller; the receipt is already stored.
+            self._receipt_sink.emit(copy.deepcopy(signed_receipt))
         return signed_receipt
 
     def verify(
@@ -532,7 +655,70 @@ class ActionGuard:
         revoked_kids: Iterable[str] | None = None,
         jwks_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> Verdict:
-        """Verify a proposed side-effecting tool action against its proof bundle."""
+        """Verify a proposed side-effecting tool action against its proof bundle.
+
+        The returned :class:`Verdict` is truthful in both modes: ``allowed`` is
+        ``False`` for every denied action. Nonces are consumed only when the
+        action is allowed. When a ``receiver_signing_key`` or ``receipt_signer``
+        is configured, one signed receipt is minted, stored in the nonce store
+        and then emitted to ``receipt_sink``; an exception raised by
+        ``receipt_sink.emit`` propagates from this method after the receipt is
+        stored. In ``"audit"`` mode a denied verdict is also passed to
+        ``on_audit_violation``; an exception raised by that callback is logged
+        and contained, and never changes the verdict.
+        """
+        return self._evaluate(
+            tool=tool,
+            entity_key=entity_key,
+            state_hash=state_hash,
+            proof=proof,
+            now_epoch=now_epoch,
+            run_id=run_id,
+            event_id=event_id,
+            action_hash=action_hash,
+            context_events=context_events,
+            webauthn_policy=webauthn_policy,
+            expected_aud=expected_aud,
+            max_ttl_secs=max_ttl_secs,
+            revoked_kids=revoked_kids,
+            jwks_snapshots=jwks_snapshots,
+            forced_denial=None,
+        )
+
+    def _notify_audit_violation(self, verdict: Verdict) -> None:
+        """Invoke ``on_audit_violation`` for a denied audit-mode verdict, containing errors."""
+        if self._mode != "audit" or verdict.allowed or self._on_audit_violation is None:
+            return
+        try:
+            self._on_audit_violation(verdict)
+        except Exception:
+            _LOGGER.exception("qadar ActionGuard on_audit_violation callback raised; ignored")
+
+    def _evaluate(
+        self,
+        *,
+        tool: str,
+        entity_key: str,
+        state_hash: str,
+        proof: ProofBundle | Mapping[str, Any] | Sequence[Mapping[str, Any]] | None,
+        now_epoch: int | None,
+        run_id: str = "",
+        event_id: str = "target_action",
+        action_hash: str = "",
+        context_events: Sequence[CanonicalEvent | Mapping[str, Any]] | None = None,
+        webauthn_policy: WebAuthnPolicy | Mapping[str, Any] | None = None,
+        expected_aud: str | None = None,
+        max_ttl_secs: int | None = None,
+        revoked_kids: Iterable[str] | None = None,
+        jwks_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
+        forced_denial: tuple[str, str] | None = None,
+    ) -> Verdict:
+        """Shared verification path; ``forced_denial=(rule_id, message)`` denies the call.
+
+        A forced denial (missing or malformed proof in ``require_proof`` audit
+        mode) still runs the rules for the record, then sets ``allowed=False``
+        before any nonce is committed.
+        """
         effective_now = int(time.time()) if now_epoch is None else int(now_epoch)
 
         if proof is None:
@@ -668,6 +854,20 @@ class ActionGuard:
         allowed = bool(parsed["allowed"])
         accepted_count = int(parsed.get("accepted_attestation_count", 0))
 
+        if forced_denial is not None:
+            forced_rule_id, forced_message = forced_denial
+            allowed = False
+            violations.append(
+                RuleViolation(
+                    rule_id=forced_rule_id,
+                    entity_key=entity_key,
+                    violating_event_id=event_id,
+                    seq=0,
+                    message=forced_message,
+                    witness_event_ids=[],
+                )
+            )
+
         # Atomically record all accepted (issuer, nonce, exp) tuples as a single
         # all-or-nothing batch once the action is authorized. If a concurrent
         # thread or process already claimed any nonce in the bundle, roll back
@@ -694,16 +894,22 @@ class ActionGuard:
                         [(iss, n, exp) for _, iss, _, n, exp in accepted_entries],
                         now_epoch=effective_now,
                     )
-                    if not ok and conflict is not None:
-                        c_issuer, c_nonce = conflict
-                        matched = next(
-                            (
-                                (idx, pred)
-                                for idx, iss, pred, n, _ in accepted_entries
-                                if iss == c_issuer and n == c_nonce
-                            ),
-                            (0, ""),
-                        )
+                    if not ok:
+                        # Fail closed on any `ok` false result, also when a custom
+                        # store reports no conflict pair: blame the first entry.
+                        if _is_conflict_pair(conflict):
+                            c_issuer, c_nonce = str(conflict[0]), str(conflict[1])
+                            matched = next(
+                                (
+                                    (idx, pred)
+                                    for idx, iss, pred, n, _ in accepted_entries
+                                    if iss == c_issuer and n == c_nonce
+                                ),
+                                (0, ""),
+                            )
+                        else:
+                            first_idx, c_issuer, first_pred, c_nonce, _ = accepted_entries[0]
+                            matched = (first_idx, first_pred)
                         race_rejected.append(
                             RejectedAttestation(
                                 index=matched[0],
@@ -751,7 +957,7 @@ class ActionGuard:
                 )
 
         receipt: dict[str, Any] | None = None
-        if self._receiver_signing_key:
+        if self._receiver_signing_key or self._receipt_signer is not None:
             receipt = self._mint_and_store_receipt(
                 tool=tool,
                 entity_key=entity_key,
@@ -765,13 +971,16 @@ class ActionGuard:
                 accepted_count=accepted_count,
             )
 
-        return Verdict(
+        verdict = Verdict(
             allowed=allowed,
             violations=violations,
             rejected_attestations=rejected,
             accepted_attestation_count=accepted_count,
             receipt=receipt,
+            mode=self._mode,
         )
+        self._notify_audit_violation(verdict)
+        return verdict
 
     def require_proof(
         self,
@@ -787,9 +996,17 @@ class ActionGuard:
         Works on both synchronous (``def``) and asynchronous (``async def``)
         functions. Extracts the proof from ``proof_arg`` (a :class:`ProofBundle`,
         serialized JSON/header ``str``, or ``None``) and verifies it via
-        ``qadar_core`` before executing the wrapped callable. On missing,
-        malformed, or rejected proofs, raises :class:`ProofRejectedError` and
-        the wrapped callable never executes.
+        ``qadar_core`` before executing the wrapped callable.
+
+        In ``"enforce"`` mode (default), missing, malformed, or rejected proofs
+        raise :class:`ProofRejectedError` and the wrapped callable never
+        executes. In ``"audit"`` mode the same calls record exactly one
+        truthful denied :class:`Verdict` (``allowed=False``, ``mode="audit"``),
+        mint/store/emit its signed receipt when a key or signer is configured,
+        consume no nonce, invoke ``on_audit_violation`` (errors contained), and
+        then execute the wrapped callable without raising. A missing or
+        malformed proof is always denied in audit mode, even when the rules
+        alone would pass. Errors raised by ``receipt_sink.emit`` propagate.
         """
 
         entity_resolver = _build_field_resolver(entity, proof_arg)
@@ -824,6 +1041,21 @@ class ActionGuard:
                 resolved_state_hash = state_hash_resolver(args, kwargs)
                 resolved_action_hash = action_hash_resolver(args, kwargs)
 
+                audit = self._mode == "audit"
+
+                def _audit_denial(rule_id: str, message: str) -> dict[str, Any]:
+                    # One truthful denied verdict + receipt; no nonce is consumed.
+                    self._evaluate(
+                        tool=tool,
+                        entity_key=resolved_entity,
+                        state_hash=resolved_state_hash,
+                        action_hash=resolved_action_hash,
+                        proof=None,
+                        now_epoch=now_epoch() if now_epoch is not None else None,
+                        forced_denial=(rule_id, message),
+                    )
+                    return call_kwargs
+
                 parsed_proof: ProofBundle | Sequence[Mapping[str, Any]] | None
                 if raw_proof is None:
                     parsed_proof = None
@@ -833,24 +1065,27 @@ class ActionGuard:
                     try:
                         parsed_proof = ProofBundle.from_header(raw_proof)
                     except ValueError as exc:
-                        raise ProofRejectedError(
-                            Verdict(allowed=False),
-                            f"Malformed proof bundle: {exc}",
-                        ) from exc
+                        message = f"Malformed proof bundle: {exc}"
+                        if audit:
+                            return _audit_denial("malformed_proof", message)
+                        raise ProofRejectedError(Verdict(allowed=False), message) from exc
                 elif isinstance(raw_proof, Sequence) and not isinstance(
                     raw_proof, (bytes, bytearray)
                 ):
                     if not all(isinstance(item, Mapping) for item in raw_proof):
-                        raise ProofRejectedError(
-                            Verdict(allowed=False),
-                            "Malformed proof bundle: sequence elements must be mappings",
-                        )
+                        message = "Malformed proof bundle: sequence elements must be mappings"
+                        if audit:
+                            return _audit_denial("malformed_proof", message)
+                        raise ProofRejectedError(Verdict(allowed=False), message)
                     parsed_proof = raw_proof
                 else:
-                    raise ProofRejectedError(
-                        Verdict(allowed=False),
-                        f"Malformed proof bundle: unsupported type {type(raw_proof).__name__}",
-                    )
+                    message = f"Malformed proof bundle: unsupported type {type(raw_proof).__name__}"
+                    if audit:
+                        return _audit_denial("malformed_proof", message)
+                    raise ProofRejectedError(Verdict(allowed=False), message)
+
+                if audit and raw_proof is None:
+                    return _audit_denial("missing_proof", "Missing required proof bundle")
 
                 verdict = self.verify(
                     tool=tool,
@@ -861,6 +1096,9 @@ class ActionGuard:
                     now_epoch=now_epoch() if now_epoch is not None else None,
                 )
                 if not verdict.allowed:
+                    if audit:
+                        # verify() already recorded the receipt and fired the callback.
+                        return call_kwargs
                     raise ProofRejectedError(verdict)
                 if raw_proof is None:
                     raise ProofRejectedError(

@@ -11,6 +11,11 @@
  * that mode the handler returns a Promise and awaits
  * `QadarWasmGuard.verifyAndClaimAsync` before any side effect.
  *
+ * `createMcpHandler({ mode: "audit", onAuditViolation })` is a shadow rollout:
+ * denied calls (missing proof or denied verdict) are reported to
+ * `onAuditViolation` and still execute, returning `structuredContent` with
+ * `audit_mode: true`, `would_block: true` and a truthful `allowed: false`.
+ *
  * Configuration via environment variables:
  * - `QADAR_TRUSTED_ISSUERS`: JSON object mapping issuer_id -> 64-char hex Ed25519 pubkey
  * - `QADAR_NOW_EPOCH`: optional Unix epoch seconds override for deterministic testing
@@ -19,7 +24,12 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { QadarWasmGuard, wasmVersion } from "./verifier.mjs";
+import {
+  QadarWasmGuard,
+  invokeAuditCallback,
+  validateAuditCallback,
+  wasmVersion,
+} from "./verifier.mjs";
 
 export const PROOF_REJECTED_CODE = -32001;
 
@@ -111,11 +121,21 @@ function errorText(err) {
  * side effect runs only when every admitted nonce was claimed. The Promise
  * never rejects: a denied verdict is JSON-RPC error `-32001` (`ProofRejected`).
  *
+ * `mode` (`"enforce"` default, or `"audit"`; anything else throws `TypeError`):
+ * in audit mode a missing proof or denied verdict does not return `-32001`.
+ * `onAuditViolation(outcome)` is called once per denied call (a throwing
+ * callback is contained) and the tool runs, returning `structuredContent`
+ * with `audit_mode: true`, `would_block`, `allowed` (truthful),
+ * `missing_proof`, `violations` and `rejected_attestations`. Nonces are
+ * claimed only for allowed verdicts, exactly as in enforce mode.
+ *
  * @param {{
  *   trustedIssuers: Record<string, string>,
  *   nowEpoch?: number | null,
  *   rules?: Array<Record<string, unknown>>,
  *   nonceStore?: object | null,
+ *   mode?: "enforce" | "audit",
+ *   onAuditViolation?: ((outcome: Record<string, unknown>) => unknown) | null,
  * }} config
  */
 export function createMcpHandler({
@@ -129,7 +149,12 @@ export function createMcpHandler({
   revokedKids = [],
   oidcPolicies = {},
   jwksSnapshots = {},
+  mode = "enforce",
+  onAuditViolation = null,
 }) {
+  const auditCallback = validateAuditCallback(onAuditViolation);
+  // The handler (not the guard) fires onAuditViolation, so a denied call is
+  // reported exactly once, including a call with no proof at all.
   const guard = new QadarWasmGuard({
     trustedIssuers,
     rules,
@@ -140,15 +165,19 @@ export function createMcpHandler({
     revokedKids,
     oidcPolicies,
     jwksSnapshots,
+    mode,
   });
+  const auditMode = guard.mode === "audit";
   const version = wasmVersion();
   const asyncMode = guard.hasExternalNonceStore;
 
   function toolCallResponse(id, verdict, { hasProof, t0, service, commitSha, runId }) {
     const verifyLatencyUs = Number(process.hrtime.bigint() - t0) / 1000;
 
+    const denied = !hasProof || verdict.allowed !== true;
+
     // Fail closed if either proof was absent or verification denied the action.
-    if (!hasProof || verdict.allowed !== true) {
+    if (denied && !auditMode) {
       return makeError(id, PROOF_REJECTED_CODE, formatRejectionSummary(verdict), {
         code: "ProofRejected",
         allowed: false,
@@ -160,16 +189,57 @@ export function createMcpHandler({
       });
     }
 
-    // Side effect executes ONLY when verdict.allowed === true.
+    let audit = null;
+    if (auditMode) {
+      const violations = Array.isArray(verdict.violations) ? [...verdict.violations] : [];
+      if (!hasProof) {
+        violations.push({
+          rule_id: "missing_proof",
+          entity_key: service,
+          event_id: "target_action",
+          seq: 0,
+          message: "Missing required proof bundle (params._meta.qadar_proof)",
+          witness_event_ids: [],
+        });
+      }
+      audit = {
+        audit_mode: true,
+        would_block: denied,
+        allowed: !denied,
+        missing_proof: !hasProof,
+        violations,
+        rejected_attestations: Array.isArray(verdict.rejected_attestations)
+          ? verdict.rejected_attestations
+          : [],
+      };
+      if (denied) {
+        // Report a denied snapshot; the callback cannot alter the response.
+        invokeAuditCallback(auditCallback, {
+          ...structuredClone(verdict),
+          allowed: false,
+          mode: "audit",
+          wouldBlock: true,
+          missing_proof: !hasProof,
+          violations: structuredClone(violations),
+          tool: "deploy.prod",
+          entity_key: service,
+          state_hash: commitSha,
+        });
+      }
+    }
+
+    // Enforce mode: the side effect executes ONLY when verdict.allowed === true.
+    // Audit mode: it also executes after a denial, which is recorded above.
     const payload = {
       deployed: true,
       service,
       commit_sha: commitSha,
       run_id: runId,
-      accepted_attestation_count: verdict.accepted_attestation_count,
+      accepted_attestation_count: verdict.accepted_attestation_count ?? 0,
       verify_latency_us: verifyLatencyUs,
       kernel: "qadar-core-wasm",
       kernel_version: version,
+      ...(audit ?? {}),
     };
 
     return makeResult(id, {

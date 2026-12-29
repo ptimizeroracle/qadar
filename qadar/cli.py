@@ -7,10 +7,13 @@ Usage::
     qadar keygen --issuer ci-runner --out-dir ./keys
     qadar attest-cmd --key ./keys/ci-runner.key --issuer ci-runner \\
         --predicate tests_passed --entity payments --out proof.json -- pytest
+    qadar verify-receipt --pubkey-file ./keys/receiver.pub --ndjson receipts.ndjson
 
 Exit codes:
-- ``0``: Trace passed all temporal policy rules / keygen or attestation succeeded.
-- ``1``: Policy violation detected, or attested command failed / mutated working tree.
+- ``0``: Trace passed all temporal policy rules / keygen or attestation succeeded /
+  every receipt verified and matched every ``--expect-*`` assertion.
+- ``1``: Policy violation detected, attested command failed / mutated working tree,
+  or a receipt failed signature verification or an expectation.
 - ``2``: Parse error, unreadable file, missing/invalid key, invalid rules, or CLI usage error.
 """
 
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import secrets
 import sys
 import time
@@ -31,7 +35,7 @@ from qadar.checker import check_file
 from qadar.ir import TraceParseError
 from qadar.mcp_wrap import run_mcp_wrap
 from qadar.oidc import build_oidc_attestation, fetch_github_actions_oidc_jwt
-from qadar.pca import ProofBundle, compute_action_hash
+from qadar.pca import ProofBundle, compute_action_hash, verify_receipt
 from qadar.webauthn import WebAuthnApprovalServer, build_approval_payload
 
 
@@ -52,6 +56,18 @@ def _resolve_action_hash_flags(action_hash: str | None, action_json: str | None)
             raise ValueError("--action-hash must be non-empty when provided")
         return stripped
     return ""
+
+
+_PUBKEY_HEX_RE = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _parse_bool_flag(raw: str) -> bool:
+    lowered = raw.strip().lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    raise argparse.ArgumentTypeError(f"expected true or false, got {raw!r}")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -370,6 +386,59 @@ def _build_parser() -> argparse.ArgumentParser:
         "cmd",
         nargs=argparse.REMAINDER,
         help="Downstream MCP server command to wrap (separate from flags with --).",
+    )
+
+    verify_receipt_parser = subparsers.add_parser(
+        "verify-receipt",
+        help="Verify signed execution receipts (single JSON or NDJSON log) for auditors.",
+    )
+    verify_receipt_parser.add_argument(
+        "receipt_path",
+        help="Path to a signed receipt JSON file (or an NDJSON receipt log with --ndjson).",
+    )
+    pubkey_group = verify_receipt_parser.add_mutually_exclusive_group(required=True)
+    pubkey_group.add_argument(
+        "--pubkey",
+        default=None,
+        help="Receiver Ed25519 public key as 64 hex characters.",
+    )
+    pubkey_group.add_argument(
+        "--pubkey-file",
+        default=None,
+        help="File holding the 64-hex public key or a JSON keyfile with public_key_hex/pubkey_hex.",
+    )
+    verify_receipt_parser.add_argument(
+        "--ndjson",
+        action="store_true",
+        help="Treat receipt_path as newline-delimited JSON receipts (blank lines ignored).",
+    )
+    verify_receipt_parser.add_argument(
+        "--expect-receiver",
+        default=None,
+        help="Require payload.receiver_id to equal this value.",
+    )
+    verify_receipt_parser.add_argument(
+        "--expect-tool",
+        default=None,
+        help="Require payload.tool to equal this value.",
+    )
+    verify_receipt_parser.add_argument(
+        "--expect-entity",
+        default=None,
+        help="Require payload.entity_key to equal this value.",
+    )
+    verify_receipt_parser.add_argument(
+        "--expect-allowed",
+        type=_parse_bool_flag,
+        default=None,
+        metavar="{true,false}",
+        help="Require payload.allowed to equal true or false.",
+    )
+    verify_receipt_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit a machine-readable JSON audit report.",
     )
 
     return parser
@@ -778,6 +847,155 @@ def _handle_mcp_wrap(args: argparse.Namespace) -> int:
         return 2
 
 
+class _ReceiptInputError(ValueError):
+    """Input problem for ``verify-receipt`` that maps to exit code 2."""
+
+
+def _validate_pubkey_hex(raw: object, source: str) -> str:
+    if not isinstance(raw, str) or not _PUBKEY_HEX_RE.fullmatch(raw.strip()):
+        raise _ReceiptInputError(f"{source} must be a 64-char hex Ed25519 public key")
+    return raw.strip().lower()
+
+
+def _load_receipt_pubkey(args: argparse.Namespace) -> str:
+    if args.pubkey is not None:
+        return _validate_pubkey_hex(args.pubkey, "--pubkey")
+    try:
+        raw = Path(args.pubkey_file).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _ReceiptInputError(f"cannot read --pubkey-file: {exc}") from exc
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise _ReceiptInputError(f"--pubkey-file is not valid JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise _ReceiptInputError("--pubkey-file JSON must be an object")
+        for field_name in ("public_key_hex", "pubkey_hex"):
+            if field_name in parsed:
+                return _validate_pubkey_hex(parsed[field_name], f"--pubkey-file {field_name}")
+        raise _ReceiptInputError("--pubkey-file JSON must contain public_key_hex or pubkey_hex")
+    return _validate_pubkey_hex(raw, "--pubkey-file")
+
+
+def _load_receipt_records(path: str, ndjson: bool) -> list[tuple[int, dict[str, Any]]]:
+    """Return ``(line_number, receipt)`` records; line 0 marks a single-JSON file."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _ReceiptInputError(f"cannot read receipt file: {exc}") from exc
+
+    raw_records: list[tuple[int, str]] = []
+    if ndjson:
+        # Split only on LF (and CRLF). str.splitlines() would also split on
+        # U+0085 / U+2028 / U+2029, which JSON strings may contain unescaped.
+        for lineno, raw_line in enumerate(text.split("\n"), start=1):
+            line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+            if line.strip():
+                raw_records.append((lineno, line))
+        if not raw_records:
+            raise _ReceiptInputError("NDJSON receipt stream is empty")
+    else:
+        raw_records.append((0, text))
+
+    records: list[tuple[int, dict[str, Any]]] = []
+    for lineno, raw in raw_records:
+        where = f"line {lineno}" if ndjson else "receipt file"
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise _ReceiptInputError(f"invalid JSON in {where}: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise _ReceiptInputError(f"{where} must hold a JSON object receipt")
+        records.append((lineno, parsed))
+    return records
+
+
+def _check_receipt(
+    receipt: dict[str, Any],
+    pubkey_hex: str,
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    signature_valid, error = verify_receipt(receipt, pubkey_hex)
+    payload = receipt.get("payload")
+    fields: dict[str, Any] = payload if isinstance(payload, dict) else {}
+
+    expectations: list[tuple[str, str, Any]] = [
+        ("receiver_id", "--expect-receiver", args.expect_receiver),
+        ("tool", "--expect-tool", args.expect_tool),
+        ("entity_key", "--expect-entity", args.expect_entity),
+        ("allowed", "--expect-allowed", args.expect_allowed),
+    ]
+    failures: list[str] = []
+    for field_name, flag, expected in expectations:
+        if expected is None:
+            continue
+        actual = fields.get(field_name)
+        matches = actual is expected if isinstance(expected, bool) else actual == expected
+        if not matches:
+            failures.append(f"{flag}: expected {json.dumps(expected)}, got {json.dumps(actual)}")
+
+    return {
+        "valid": bool(signature_valid) and not failures,
+        "signature_valid": bool(signature_valid),
+        "error": error,
+        "expectation_failures": failures,
+        "receipt_nonce": fields.get("receipt_nonce"),
+        "receiver_id": fields.get("receiver_id"),
+        "tool": fields.get("tool"),
+        "entity_key": fields.get("entity_key"),
+        "allowed": fields.get("allowed"),
+    }
+
+
+def _handle_verify_receipt(args: argparse.Namespace) -> int:
+    try:
+        pubkey_hex = _load_receipt_pubkey(args)
+        records = _load_receipt_records(args.receipt_path, args.ndjson)
+    except _ReceiptInputError as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    results: list[dict[str, Any]] = []
+    for index, (lineno, receipt) in enumerate(records):
+        result: dict[str, Any] = {"index": index}
+        if args.ndjson:
+            result["line"] = lineno
+        result.update(_check_receipt(receipt, pubkey_hex, args))
+        results.append(result)
+
+    passed = sum(1 for r in results if r["valid"])
+    failed = len(results) - passed
+    all_valid = failed == 0
+
+    if args.as_json:
+        report = {
+            "valid": all_valid,
+            "checked": len(results),
+            "passed": passed,
+            "failed": failed,
+            "results": results,
+        }
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        for r in results:
+            where = f"line {r['line']}" if "line" in r else f"receipt {r['index']}"
+            label = f"{where} nonce={r['receipt_nonce']} tool={r['tool']} allowed={r['allowed']}"
+            if r["valid"]:
+                print(f"PASS {label}")
+                continue
+            reasons: list[str] = []
+            if not r["signature_valid"]:
+                reasons.append(f"signature invalid ({r['error']})")
+            reasons.extend(r["expectation_failures"])
+            print(f"FAIL {label}: {'; '.join(reasons)}")
+        verdict_word = "PASS" if all_valid else "FAIL"
+        counts = f"{len(results)} receipt(s) checked, {passed} passed, {failed} failed"
+        print(f"{verdict_word} ({counts})")
+
+    return 0 if all_valid else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the ``qadar`` CLI."""
     parser = _build_parser()
@@ -801,6 +1019,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _handle_attest_oidc(args)
     if args.command == "mcp-wrap":
         return _handle_mcp_wrap(args)
+    if args.command == "verify-receipt":
+        return _handle_verify_receipt(args)
 
     return 2
 

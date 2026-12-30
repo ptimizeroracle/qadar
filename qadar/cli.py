@@ -8,6 +8,8 @@ Usage::
     qadar attest-cmd --key ./keys/ci-runner.key --issuer ci-runner \\
         --predicate tests_passed --entity payments --out proof.json -- pytest
     qadar verify-receipt --pubkey-file ./keys/receiver.pub --ndjson receipts.ndjson
+    QADAR_APPROVAL_API_TOKEN=... qadar approval-server --approvers-file approvers.json \\
+        --rp-id approvals.example.com --public-origin https://approvals.example.com
 
 Exit codes:
 - ``0``: Trace passed all temporal policy rules / keygen or attestation succeeded /
@@ -21,9 +23,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import secrets
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -36,7 +40,8 @@ from qadar.ir import TraceParseError
 from qadar.mcp_wrap import run_mcp_wrap
 from qadar.oidc import build_oidc_attestation, fetch_github_actions_oidc_jwt
 from qadar.pca import ProofBundle, compute_action_hash, verify_receipt
-from qadar.webauthn import WebAuthnApprovalServer, build_approval_payload
+from qadar.remote_approval import RemoteApprovalServer
+from qadar.webauthn import WebAuthnApprovalServer, _no_duplicate_keys_hook, build_approval_payload
 
 
 def _resolve_action_hash_flags(action_hash: str | None, action_json: str | None) -> str:
@@ -293,6 +298,71 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=300.0,
         help="Seconds to wait for Touch ID / Passkey registration (default: 300).",
+    )
+
+    approval_server_parser = subparsers.add_parser(
+        "approval-server",
+        help="Serve the self-hostable multi-request remote WebAuthn approval micro-UI.",
+    )
+    approval_server_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Interface to bind (default: 127.0.0.1).",
+    )
+    approval_server_parser.add_argument(
+        "--port",
+        type=int,
+        default=8443,
+        help="TCP port to listen on (default: 8443).",
+    )
+    approval_server_parser.add_argument(
+        "--rp-id",
+        default="localhost",
+        help="WebAuthn Relying Party ID: a domain name, never an IP (default: localhost).",
+    )
+    approval_server_parser.add_argument(
+        "--public-origin",
+        default=None,
+        help="Approval page origin (default: http://<rp-id>:<port> on a loopback --host).",
+    )
+    approval_server_parser.add_argument(
+        "--approvers-file",
+        required=True,
+        help='JSON file mapping "<issuer>#<kid>" (or "<issuer>") to 130-char SEC1 P-256 hex keys.',
+    )
+    approval_server_parser.add_argument(
+        "--api-token-env",
+        dest="env_var_name",
+        default="QADAR_APPROVAL_API_TOKEN",
+        help="Env var holding the API bearer token (default: QADAR_APPROVAL_API_TOKEN).",
+    )
+    approval_server_parser.add_argument(
+        "--default-ttl",
+        type=int,
+        default=300,
+        help="Default request lifetime in seconds (default: 300).",
+    )
+    approval_server_parser.add_argument(
+        "--max-ttl",
+        type=int,
+        default=3600,
+        help="Largest ttl_secs a request may ask for (default: 3600).",
+    )
+    approval_server_parser.add_argument(
+        "--max-pending",
+        type=int,
+        default=256,
+        help="Most pending requests held at once; more get HTTP 429 (default: 256).",
+    )
+    approval_server_parser.add_argument(
+        "--allow-insecure-http",
+        action="store_true",
+        help="Allow an http:// --public-origin on a non-loopback host (testing only).",
+    )
+    approval_server_parser.add_argument(
+        "--check-config",
+        action="store_true",
+        help="Validate the configuration, approvers file and token, print a summary and exit.",
     )
 
     attest_oidc_parser = subparsers.add_parser(
@@ -763,6 +833,99 @@ def _handle_enroll_passkey(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_approvers_file(path: str) -> dict[str, Any]:
+    """Load ``{"<issuer>#<kid>": "<sec1_hex>"}`` (or ``enroll-passkey`` output) from ``path``."""
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"cannot read --approvers-file: {exc}") from exc
+    try:
+        parsed = json.loads(raw, object_pairs_hook=_no_duplicate_keys_hook)
+    except ValueError as exc:
+        raise ValueError(f"--approvers-file is not valid JSON: {exc}") from exc
+    if isinstance(parsed, dict):
+        # Accept the JSON summary printed by `qadar enroll-passkey` unchanged.
+        enrolled_map = next(
+            (
+                val
+                for field, val in parsed.items()
+                if field == "trusted_issuers" and isinstance(val, dict)
+            ),
+            None,
+        )
+        if enrolled_map is not None:
+            parsed = enrolled_map
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("--approvers-file must hold a non-empty JSON object of approver keys")
+    return parsed
+
+
+def _handle_approval_server(args: argparse.Namespace) -> int:
+    env_var_name = str(args.env_var_name).strip()
+    if not env_var_name:
+        print("qadar: error: --api-token-env must name an environment variable", file=sys.stderr)
+        return 2
+    api_token = os.environ.get(env_var_name, "")
+    if not api_token.strip():
+        print(
+            f"qadar: error: environment variable {env_var_name} must hold the API bearer token",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        approvers = _load_approvers_file(args.approvers_file)
+        server = RemoteApprovalServer(
+            trusted_approvers=approvers,
+            api_token=api_token,
+            rp_id=args.rp_id,
+            host=args.host,
+            port=args.port,
+            public_origin=args.public_origin,
+            default_ttl_secs=args.default_ttl,
+            max_ttl_secs=args.max_ttl,
+            max_pending_requests=args.max_pending,
+            allow_insecure_http=args.allow_insecure_http,
+        )
+    except (ValueError, TypeError) as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.check_config:
+        # Never echo the bearer token itself: only the variable name and approver IDs.
+        approver_ids = sorted(approvers)
+        summary: dict[str, Any] = {
+            "api_token_env": env_var_name,
+            "approvers": approver_ids,
+            "config_ok": True,
+            "default_ttl_secs": server.default_ttl_secs,
+            "host": server.host,
+            "max_pending_requests": server.max_pending_requests,
+            "max_ttl_secs": server.max_ttl_secs,
+            "port": server.port,
+            "public_origin": server.public_origin,
+            "rp_id": server.rp_id,
+        }
+        print(json.dumps(summary, indent=2, sort_keys=True))
+        return 0
+
+    try:
+        with server:
+            print(
+                f"Qadar remote approval server listening on {server.host}:{server.port}\n"
+                f"Public origin: {server.public_origin}",
+                file=sys.stderr,
+                flush=True,
+            )
+            threading.Event().wait()
+    except KeyboardInterrupt:
+        return 0
+    except OSError as exc:
+        print(f"qadar: error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _handle_attest_oidc(args: argparse.Namespace) -> int:
     try:
         resolved_action_hash = _resolve_action_hash_flags(args.action_hash, args.action_json)
@@ -1015,6 +1178,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _handle_approve(args)
     if args.command == "enroll-passkey":
         return _handle_enroll_passkey(args)
+    if args.command == "approval-server":
+        return _handle_approval_server(args)
     if args.command == "attest-oidc":
         return _handle_attest_oidc(args)
     if args.command == "mcp-wrap":

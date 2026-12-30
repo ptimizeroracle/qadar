@@ -41,6 +41,7 @@ from qadar.pca import (
     compute_action_hash,
     verify_receipt,
 )
+from qadar.remote_approval import ApprovalRequest, RemoteApprovalServer
 from qadar.sinks import (
     CompositeReceiptSink,
     NdjsonFileReceiptSink,
@@ -70,6 +71,7 @@ __all__ = [
     "GITHUB_JWKS_URL",
     "GITHUB_OIDC_ISS",
     "ActionGuard",
+    "ApprovalRequest",
     "AttestCommandResult",
     "AttestationIssuer",
     "AuthBeforeActionMonitor",
@@ -94,6 +96,7 @@ __all__ = [
     "ReceiptSink",
     "RedisNonceStore",
     "RejectedAttestation",
+    "RemoteApprovalServer",
     "RuleViolation",
     "S3ReceiptSink",
     "SQLiteNonceStore",

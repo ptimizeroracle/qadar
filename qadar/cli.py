@@ -332,6 +332,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     approval_server_parser.add_argument(
         "--api-token-env",
+        dest="env_var_name",
         default="QADAR_APPROVAL_API_TOKEN",
         help="Env var holding the API bearer token (default: QADAR_APPROVAL_API_TOKEN).",
     )
@@ -851,14 +852,14 @@ def _load_approvers_file(path: str) -> dict[str, Any]:
 
 
 def _handle_approval_server(args: argparse.Namespace) -> int:
-    token_env = str(args.api_token_env).strip()
-    if not token_env:
+    env_var_name = str(args.env_var_name).strip()
+    if not env_var_name:
         print("qadar: error: --api-token-env must name an environment variable", file=sys.stderr)
         return 2
-    api_token = os.environ.get(token_env, "")
+    api_token = os.environ.get(env_var_name, "")
     if not api_token.strip():
         print(
-            f"qadar: error: environment variable {token_env} must hold the API bearer token",
+            f"qadar: error: environment variable {env_var_name} must hold the API bearer token",
             file=sys.stderr,
         )
         return 2
@@ -882,10 +883,11 @@ def _handle_approval_server(args: argparse.Namespace) -> int:
         return 2
 
     if args.check_config:
-        # Never echo the bearer token itself: only the variable that holds it.
+        # Never echo the bearer token itself: only the variable name and approver IDs.
+        approver_ids = sorted(approvers)
         summary: dict[str, Any] = {
-            "api_token_env": token_env,
-            "approvers": sorted(server.trusted_approvers),
+            "api_token_env": env_var_name,
+            "approvers": approver_ids,
             "config_ok": True,
             "default_ttl_secs": server.default_ttl_secs,
             "host": server.host,

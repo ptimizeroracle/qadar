@@ -843,9 +843,18 @@ def _load_approvers_file(path: str) -> dict[str, Any]:
         parsed = json.loads(raw, object_pairs_hook=_no_duplicate_keys_hook)
     except ValueError as exc:
         raise ValueError(f"--approvers-file is not valid JSON: {exc}") from exc
-    if isinstance(parsed, dict) and isinstance(parsed.get("trusted_issuers"), dict):
+    if isinstance(parsed, dict):
         # Accept the JSON summary printed by `qadar enroll-passkey` unchanged.
-        parsed = parsed["trusted_issuers"]
+        enrolled_map = next(
+            (
+                val
+                for field, val in parsed.items()
+                if field == "trusted_issuers" and isinstance(val, dict)
+            ),
+            None,
+        )
+        if enrolled_map is not None:
+            parsed = enrolled_map
     if not isinstance(parsed, dict) or not parsed:
         raise ValueError("--approvers-file must hold a non-empty JSON object of approver keys")
     return parsed
